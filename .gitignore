@@ -1,8 +1,4 @@
-.venv/
-__pycache__/
-*.pyc
-build/
-dist/
-*.spec
-.test-data/
-.maigret-venv/
+/target/
+/benchmarks/ground_truth.json
+/benchmarks/ground_truth.sha256
+/benchmarks/results/
