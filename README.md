@@ -4,6 +4,8 @@ Vidocq is a native Windows desktop tool for checking public profiles by username
 
 Open Vidocq.exe, enter your usernames, choose platforms by name, and run Sherlock. The Results view supports filtering, platform sorting, copying URLs, and JSON export. Treat matches as unverified identities. History is stored at %LOCALAPPDATA%\Vidocq\history.sqlite.
 
+Instagram is checked directly against its public profile page. A match requires metadata for the exact username. Login walls and pages without enough evidence are reported as unavailable or indeterminate.
+
 ## Build and test
 
 Use 64-bit Windows with Rust (MSVC), the Visual Studio C++ build tools, PowerShell 7, and Python 3.12. Run the following from the repository root.

@@ -1,8 +1,21 @@
 import unittest
+from unittest.mock import patch
+
+import requests
 
 from sherlock_project.result import QueryStatus
 
-from worker import classify
+from worker import classify, instagram_check, instagram_outcome, search
+
+
+def response(code, html="", location=None):
+    result = requests.Response()
+    result.status_code = code
+    result.encoding = "utf-8"
+    result._content = html.encode()
+    if location:
+        result.headers["Location"] = location
+    return result
 
 
 class ClassifyTests(unittest.TestCase):
@@ -22,6 +35,40 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(classify(QueryStatus.CLAIMED, 200), "match")
         self.assertEqual(classify(QueryStatus.AVAILABLE, 404), "not_found")
         self.assertEqual(classify(QueryStatus.WAF, 200), "blocked")
+
+
+class InstagramTests(unittest.TestCase):
+    def test_requires_profile_specific_evidence(self):
+        html = """
+            <meta property="og:url" content="https://www.instagram.com/example/">
+            <meta property="og:title" content="Example (&#064;example)">
+            <script type="application/json">{"profile_id":"12345"}</script>
+        """
+        self.assertEqual(instagram_outcome(response(200, html), "Example"), "match")
+        self.assertEqual(instagram_outcome(response(200, html), "other"), "indeterminate")
+        self.assertEqual(instagram_outcome(response(200, "<title>Instagram</title>"), "example"), "indeterminate")
+        self.assertEqual(instagram_outcome(response(200, html.replace("www.instagram.com", "example.com")), "example"), "indeterminate")
+
+    def test_no_login_or_challenge_redirect_is_followed(self):
+        login = response(302, location="/accounts/login/?next=/example/")
+        with patch("worker.requests.get", return_value=login) as getter:
+            self.assertEqual(instagram_check("example", 120)[:2], ("blocked", 302))
+        getter.assert_called_once_with("https://www.instagram.com/example/", timeout=20, allow_redirects=False)
+
+    def test_instagram_is_removed_from_sherlocks_probe_list(self):
+        request = {"usernames": ["example"], "platforms": [], "timeout_seconds": 120}
+        with patch("worker.instagram_check", return_value=("blocked", 403, "")) as direct:
+            with patch("worker.sherlock", return_value={}) as sherlock:
+                result = search(request, {"Instagram": {}, "GitHub": {}})
+        direct.assert_called_once_with("example", 120)
+        self.assertEqual(sherlock.call_args.args[1], {"GitHub": {}})
+        self.assertEqual(result["checks"][0]["probe"], "instagram_public_page")
+        self.assertEqual(result["unavailable"], 1)
+
+    def test_blocked_and_missing_pages_are_distinct(self):
+        self.assertEqual(instagram_outcome(response(403), "example"), "blocked")
+        self.assertEqual(instagram_outcome(response(429), "example"), "rate_limited")
+        self.assertEqual(instagram_outcome(response(404), "example"), "not_found")
 
 
 if __name__ == "__main__":

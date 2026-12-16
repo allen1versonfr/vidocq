@@ -1,5 +1,10 @@
 import contextlib
 import json
+import re
+from html.parser import HTMLParser
+from urllib.parse import urlsplit
+
+import requests
 from pathlib import Path
 import sys
 
@@ -61,6 +66,50 @@ def classify(status, http_status):
     return "indeterminate"
 
 
+class ProfileMetadata(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.values = {}
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "meta":
+            fields = dict(attrs)
+            if fields.get("property") in ("og:url", "og:title"):
+                self.values[fields["property"]] = fields.get("content") or ""
+
+
+def instagram_outcome(response, username):
+    code = response.status_code
+    if 300 <= code < 400:
+        location = urlsplit(response.headers.get("Location", "")).path
+        if location.startswith(("/accounts/login", "/challenge/")):
+            return "blocked"
+        return "indeterminate"
+    if code != 200:
+        return classify(QueryStatus.UNKNOWN, code)
+    metadata = ProfileMetadata()
+    metadata.feed(response.text)
+    url = urlsplit(metadata.values.get("og:url", ""))
+    label = metadata.values.get("og:title", "")
+    if (url.scheme == "https" and url.netloc in {"www.instagram.com", "instagram.com"}
+            and url.path.casefold() == f"/{username.casefold()}/"
+            and f"(@{username.casefold()})" in label.casefold()
+            and re.search(r'"profile_id"\s*:\s*"\d+"', response.text)):
+        return "match"
+    return "indeterminate"
+
+
+def instagram_check(username, timeout):
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._]{0,29}", username):
+        return "unsupported_username", None, ""
+    url = f"https://www.instagram.com/{username}/"
+    try:
+        response = requests.get(url, timeout=min(timeout, 20), allow_redirects=False)
+        return instagram_outcome(response, username), response.status_code, url
+    except requests.RequestException:
+        return "network_error", None, url
+
+
 def search(request, catalog):
     wanted = {name.casefold() for name in request["platforms"]}
     sites = {name: site for name, site in catalog.items()
@@ -70,7 +119,20 @@ def search(request, catalog):
     profiles = []
     inactive = 0
     checks = []
+    check_instagram = sites.pop("Instagram", None) is not None
     for username in request["usernames"]:
+        if check_instagram:
+            outcome, http_status, url = instagram_check(username, request["timeout_seconds"])
+            checks.append({
+                "platform": "Instagram", "username": username, "outcome": outcome,
+                "http_status": http_status, "probe": "instagram_public_page",
+            })
+            if outcome == "match":
+                profiles.append({"platform": "Instagram", "username": username, "url": url})
+            elif outcome != "not_found":
+                inactive += 1
+        if not sites:
+            continue
         results = sherlock(username, sites, QueryNotify(), timeout=request["timeout_seconds"])
         for name, result in results.items():
             status = result["status"].status
