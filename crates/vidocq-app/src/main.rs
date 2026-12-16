@@ -22,11 +22,17 @@ use vidocq_core::{
     EngineSource, ProfileMatch, SearchRequest, normalize_discoveries, normalize_username,
 };
 
+struct SearchOutput {
+    rows: Vec<Value>,
+    unavailable: u64,
+    checks: Vec<Value>,
+}
+
 fn search(
     request: &SearchRequest,
     cancel: &AtomicBool,
     fixture: bool,
-) -> Result<(Vec<Value>, u64), String> {
+) -> Result<SearchOutput, String> {
     let mut input = serde_json::to_value(request).map_err(|error| error.to_string())?;
     input["fixture"] = json!(fixture);
     let budget = Duration::from_secs(
@@ -49,7 +55,17 @@ fn search(
     let Value::Array(rows) = rows else {
         return Err("Invalid results.".into());
     };
-    Ok((rows, reply["unavailable"].as_u64().unwrap_or_default()))
+    let unavailable = reply["unavailable"]
+        .as_u64()
+        .ok_or("Missing Sherlock availability count.")?;
+    let Value::Array(checks) = reply["checks"].take() else {
+        return Err("Invalid Sherlock check diagnostics.".into());
+    };
+    Ok(SearchOutput {
+        rows,
+        unavailable,
+        checks,
+    })
 }
 
 fn smoke(report: &Path) -> Result<(), String> {
@@ -67,7 +83,9 @@ fn smoke(report: &Path) -> Result<(), String> {
         platforms: vec!["GitHub".into()],
         timeout_seconds: 5,
     };
-    let (rows, unavailable) = search(&request, &stop, true)?;
+    let SearchOutput {
+        rows, unavailable, ..
+    } = search(&request, &stop, true)?;
     if rows.len() != 1
         || rows[0]["profile"]["url"] != "https://www.github.com/vidocqfixture"
         || rows[0]["identity_status"] != "unverified"
@@ -111,7 +129,7 @@ enum Page {
     Diagnostics,
 }
 
-type SearchResult = Result<(Vec<Value>, u64), String>;
+type SearchResult = Result<SearchOutput, String>;
 
 struct Task {
     started: Instant,
@@ -221,7 +239,9 @@ impl App {
         let task = self.task.take().unwrap();
         let _ = task.thread.join();
         match result {
-            Ok((rows, unavailable)) => {
+            Ok(SearchOutput {
+                rows, unavailable, ..
+            }) => {
                 self.status = format!(
                     "{} matches · {} unavailable checks",
                     rows.len(),

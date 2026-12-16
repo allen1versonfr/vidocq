@@ -37,6 +37,30 @@ def execute(request):
     return search(request, catalog)
 
 
+def classify(status, http_status):
+    if status == QueryStatus.ILLEGAL:
+        return "unsupported_username"
+    if status == QueryStatus.WAF:
+        return "blocked"
+    if not isinstance(http_status, int):
+        return "network_error"
+    if http_status in (401, 403, 407, 451):
+        return "blocked"
+    if http_status == 429:
+        return "rate_limited"
+    if http_status in (405, 501):
+        return "unsupported_method"
+    if http_status in (408, 425) or http_status >= 500:
+        return "unavailable"
+    if http_status in (404, 410):
+        return "not_found"
+    if status == QueryStatus.CLAIMED and 200 <= http_status < 300:
+        return "match"
+    if status == QueryStatus.AVAILABLE:
+        return "not_found"
+    return "indeterminate"
+
+
 def search(request, catalog):
     wanted = {name.casefold() for name in request["platforms"]}
     sites = {name: site for name, site in catalog.items()
@@ -45,15 +69,24 @@ def search(request, catalog):
         raise ValueError("Unknown platform or empty catalog")
     profiles = []
     inactive = 0
+    checks = []
     for username in request["usernames"]:
         results = sherlock(username, sites, QueryNotify(), timeout=request["timeout_seconds"])
         for name, result in results.items():
             status = result["status"].status
-            if status == QueryStatus.CLAIMED:
+            http_status = result.get("http_status")
+            outcome = classify(status, http_status)
+            checks.append({
+                "platform": name,
+                "username": username,
+                "outcome": outcome,
+                "http_status": http_status if isinstance(http_status, int) else None,
+            })
+            if outcome == "match":
                 profiles.append({"platform": name, "username": username, "url": result["url_user"]})
-            elif status != QueryStatus.AVAILABLE:
+            elif outcome != "not_found":
                 inactive += 1
-    return {"profiles": profiles, "unavailable": inactive}
+    return {"profiles": profiles, "unavailable": inactive, "checks": checks}
 
 
 if __name__ == "__main__":

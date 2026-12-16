@@ -35,13 +35,17 @@ fn array<'a>(value: &'a Value, field: &str) -> Result<&'a [Value], String> {
         .ok_or_else(|| format!("Missing or invalid {field}."))
 }
 
-fn key(value: &Value) -> Result<Key, String> {
-    let platform = text(value, "platform")?.trim().to_lowercase();
-    let platform = match platform.as_str() {
+fn platform_key(platform: &str) -> String {
+    let platform = platform.trim().to_lowercase();
+    match platform.as_str() {
         "twitter" | "x (twitter)" | "x/twitter" => "x".into(),
-        "youtube" => "youtube".into(),
+        "last.fm" => "lastfm".into(),
         _ => platform,
-    };
+    }
+}
+
+fn key(value: &Value) -> Result<Key, String> {
+    let platform = platform_key(text(value, "platform")?);
     let name = if value["tier"] == "phone_lookup" {
         text(value, "value")?
             .chars()
@@ -199,21 +203,68 @@ pub fn run(dataset: &Path, checksum: &Path, output: &Path) -> Result<(), String>
     let mut complete = 0;
     let mut skipped = 0;
     let cancel = AtomicBool::new(false);
+    let health = super::worker::run(
+        json!({"health":true}),
+        &cancel,
+        std::time::Duration::from_secs(45),
+    )?;
+    let catalog: BTreeSet<_> = array(&health, "platforms")?
+        .iter()
+        .filter_map(Value::as_str)
+        .map(platform_key)
+        .collect();
     for case in cases {
         let start = Instant::now();
-        let (rows, unavailable, status) = if case.request.usernames.is_empty() {
+        let (rows, unavailable, checks, status) = if case.request.usernames.is_empty() {
             skipped += 1;
-            (Vec::new(), 0, "no_exact_handle_input".to_owned())
+            (
+                Vec::new(),
+                0,
+                Vec::new(),
+                "no_exact_handle_input".to_owned(),
+            )
         } else {
             match super::search(&case.request, &cancel, false) {
-                Ok((rows, unavailable)) => {
+                Ok(super::SearchOutput {
+                    rows,
+                    unavailable,
+                    checks,
+                }) => {
                     complete += 1;
-                    (rows, unavailable, "complete".to_owned())
+                    (rows, unavailable, checks, "complete".to_owned())
                 }
-                Err(error) => (Vec::new(), 0, error),
+                Err(error) => (Vec::new(), 0, Vec::new(), error),
             }
         };
-        let (counts, matches) = score(&case, &rows)?;
+        let (counts, mut matches) = score(&case, &rows)?;
+        let check_by_profile: BTreeMap<_, _> = checks
+            .iter()
+            .map(|check| Ok((key(check)?, check)))
+            .collect::<Result<_, String>>()?;
+        for missed in matches["missed"].as_array_mut().unwrap() {
+            let profile = (
+                text(missed, "platform")?.to_owned(),
+                text(missed, "identifier")?.to_owned(),
+            );
+            let reason = if missed["tier"] != "exact_handle" {
+                "tier_disabled"
+            } else if !case
+                .request
+                .usernames
+                .iter()
+                .any(|name| name.to_lowercase() == profile.1)
+            {
+                "username_not_in_inputs"
+            } else if !catalog.contains(&profile.0) {
+                "platform_not_in_catalog"
+            } else if let Some(check) = check_by_profile.get(&profile) {
+                missed["http_status"] = check["http_status"].clone();
+                text(check, "outcome")?
+            } else {
+                "check_missing"
+            };
+            missed["reason"] = json!(reason);
+        }
         total.eligible_confirmed += counts.eligible_confirmed;
         total.eligible_active += counts.eligible_active;
         total.confirmed_found += counts.confirmed_found;
@@ -223,7 +274,7 @@ pub fn run(dataset: &Path, checksum: &Path, output: &Path) -> Result<(), String>
         total.trap_violations += counts.trap_violations;
         reports.push(json!({
             "id":case.id, "counts":counts, "scores":counts.scores(), "matches":matches,
-            "status":status, "unavailable_checks":unavailable, "elapsed_seconds":start.elapsed().as_secs_f64()
+            "status":status, "unavailable_checks":unavailable, "checks":checks, "elapsed_seconds":start.elapsed().as_secs_f64()
         }));
     }
     let result = json!({
