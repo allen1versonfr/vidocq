@@ -313,7 +313,7 @@ impl eframe::App for App {
             ui.add_space(9.0);
             ui.horizontal(|ui| {
                 ui.heading("Vidocq");
-                ui.weak("v0.1.0");
+                ui.weak(concat!("v", env!("CARGO_PKG_VERSION")));
             });
             ui.add_space(9.0);
         });
