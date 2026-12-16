@@ -12,8 +12,14 @@ try {
     & $Python -m venv "$build/venv"
     $pythonCommand = "$build/venv/Scripts/python.exe"
     & $pythonCommand -m pip install -r workers/sherlock/requirements.txt
+    # Compiled tomli wheels can import a generated top-level mypyc module.
+    $tomliExtensionModules = & $pythonCommand -c "from importlib.metadata import files; print(' '.join(p.name.split('.')[0] for p in files('tomli') if '__mypyc.' in p.name))"
+    $tomliImports = @()
+    foreach ($module in ($tomliExtensionModules -split ' ' | Where-Object { $_ })) {
+        $tomliImports += @('--hidden-import', $module)
+    }
     & $pythonCommand -m PyInstaller --noconfirm --onefile --name sherlock-worker `
-        --collect-data sherlock_project --distpath "$build/dist" `
+        --collect-data sherlock_project --copy-metadata sherlock-project @tomliImports --distpath "$build/dist" `
         --workpath "$build/work" --specpath "$build" workers/sherlock/worker.py
     $env:VIDOCQ_WORKER = "$build/dist/sherlock-worker.exe"
     cargo build --release --locked -p vidocq-app

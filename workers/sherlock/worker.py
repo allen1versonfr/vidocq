@@ -18,7 +18,7 @@ def execute(request):
         if not site.is_nsfw
     }
     if request.get("health"):
-        return {"version": "0.16.0", "platforms": sorted(catalog, key=str.casefold)}
+        return {"version": sherlock_project.__version__, "platforms": sorted(catalog, key=str.casefold)}
     if request.get("fixture"):
         from unittest.mock import patch
         import requests

@@ -43,7 +43,7 @@ fn search(
         serde_json::from_value(reply["profiles"].take()).map_err(|error| error.to_string())?;
     let source = EngineSource {
         name: "sherlock".into(),
-        version: "0.16.0".into(),
+        version: "0.16.2".into(),
     };
     let results = normalize_discoveries(
         profiles
@@ -71,7 +71,7 @@ fn search(
 fn smoke(report: &Path) -> Result<(), String> {
     let stop = AtomicBool::new(false);
     let health = worker::run(json!({"health": true}), &stop, Duration::from_secs(45))?;
-    if health["version"] != "0.16.0"
+    if health["version"] != "0.16.2"
         || !health["platforms"]
             .as_array()
             .is_some_and(|sites| sites.len() > 100)
@@ -476,7 +476,7 @@ impl eframe::App for App {
             }
             Page::Diagnostics => {
                 ui.heading("Diagnostics");
-                ui.label("Discovery engine · Sherlock 0.16.0");
+                ui.label("Discovery engine · Sherlock 0.16.2");
                 ui.label(if self.db.is_some() {
                     "SQLite history · Connected"
                 } else {

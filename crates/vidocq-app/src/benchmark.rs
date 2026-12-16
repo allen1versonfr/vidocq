@@ -278,7 +278,7 @@ pub fn run(dataset: &Path, checksum: &Path, output: &Path) -> Result<(), String>
         }));
     }
     let result = json!({
-        "application_version":env!("CARGO_PKG_VERSION"), "engine":"Sherlock 0.16.0",
+        "application_version":env!("CARGO_PKG_VERSION"), "engine":"Sherlock 0.16.2",
         "dataset_sha256":actual, "active_tiers":["exact_handle"], "request_timeout_seconds":120,
         "counts":total, "scores":total.scores(), "completed_cases":complete,
         "skipped_cases":skipped, "cases":reports
