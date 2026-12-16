@@ -15,4 +15,10 @@ The package script builds a standalone executable with the pinned Sherlock worke
 
     python scripts/smoke-windows.py dist/Vidocq.exe
 
-The Benchmarks page is a placeholder while the private dataset runner is implemented.
+## Private accuracy benchmark
+
+Pin the SHA-256 digest of the authorized source file once. Keep the source file, digest, and reports outside the checkout.
+
+    Start-Process ./dist/Vidocq.exe -Wait -PassThru -ArgumentList 'benchmark "C:/private/ground_truth.json" "C:/private/ground_truth.sha256" "C:/private/baseline.json"'
+
+The digest file begins with the 64-character SHA-256 value. The runner validates the file before any discovery requests and refuses to overwrite reports. The discovery request contains only exact usernames from seed accounts and generic search settings. The report contains sensitive case detail. Keep it local. Unlabeled discoveries count as unexpected for the precision calculation. Cases without seed usernames are scored against the fixed denominator and recorded as skipped.

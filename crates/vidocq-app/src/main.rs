@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod benchmark;
 mod history;
 mod worker;
 
@@ -445,7 +446,7 @@ impl eframe::App for App {
             }
             Page::Benchmarks => {
                 ui.heading("Benchmarks");
-                ui.label("The permanent benchmark runner is pending.");
+                ui.label("Run the private benchmark with the benchmark command.");
             }
             Page::Settings => {
                 ui.heading("Settings");
@@ -468,6 +469,18 @@ impl eframe::App for App {
 
 fn main() -> eframe::Result {
     let args: Vec<_> = std::env::args_os().collect();
+    if args.get(1).is_some_and(|arg| arg == "benchmark") {
+        if args.len() != 5 {
+            std::process::exit(2);
+        }
+        let output = Path::new(&args[4]);
+        if let Err(error) = benchmark::run(Path::new(&args[2]), Path::new(&args[3]), output) {
+            let diagnostic = output.with_extension("error.txt");
+            let _ = std::fs::write(diagnostic, error);
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if args.get(1).is_some_and(|arg| arg == "--smoke-test") {
         let Some(path) = args.get(2).map(Path::new) else {
             std::process::exit(2);

@@ -13,3 +13,5 @@ rusqlite = { version = "0.34", features = ["bundled"] }
 serde_json = "1"
 tempfile = "3"
 vidocq-core = { path = "../vidocq-core" }
+sha2 = "0.10"
+vidocq-benchmark = { path = "../vidocq-benchmark" }

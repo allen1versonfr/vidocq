@@ -1,0 +1,284 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Write,
+    path::Path,
+    sync::atomic::AtomicBool,
+    time::Instant,
+};
+
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use vidocq_benchmark::Counts;
+use vidocq_core::{SearchRequest, normalize_username};
+
+const TIERS: &[&str] = &[
+    "exact_handle",
+    "handle_variant",
+    "name_geo_search",
+    "pivot_or_history",
+    "phone_lookup",
+];
+
+type Key = (String, String);
+
+fn text<'a>(value: &'a Value, field: &str) -> Result<&'a str, String> {
+    value[field]
+        .as_str()
+        .filter(|word| !word.trim().is_empty())
+        .ok_or_else(|| format!("Missing or invalid {field}."))
+}
+
+fn array<'a>(value: &'a Value, field: &str) -> Result<&'a [Value], String> {
+    value[field]
+        .as_array()
+        .map(Vec::as_slice)
+        .ok_or_else(|| format!("Missing or invalid {field}."))
+}
+
+fn key(value: &Value) -> Result<Key, String> {
+    let platform = text(value, "platform")?.trim().to_lowercase();
+    let platform = match platform.as_str() {
+        "twitter" | "x (twitter)" | "x/twitter" => "x".into(),
+        "youtube" => "youtube".into(),
+        _ => platform,
+    };
+    let name = if value["tier"] == "phone_lookup" {
+        text(value, "value")?
+            .chars()
+            .filter(char::is_ascii_digit)
+            .collect::<String>()
+    } else {
+        normalize_username(text(value, "username")?).to_lowercase()
+    };
+    if name.is_empty() {
+        return Err("Empty profile identifier.".into());
+    }
+    Ok((platform, name))
+}
+
+struct Case {
+    id: String,
+    seeds: BTreeSet<Key>,
+    request: SearchRequest,
+    confirmed: BTreeMap<Key, String>,
+    uncertain: BTreeSet<Key>,
+    traps: BTreeSet<Key>,
+}
+
+impl Case {
+    fn parse(case: &Value) -> Result<Self, String> {
+        let id = text(case, "id")?.to_owned();
+        let mut seeds = BTreeSet::new();
+        let mut usernames = BTreeSet::new();
+        for seed in array(&case["inputs"], "seed_accounts")? {
+            let username = normalize_username(text(seed, "username")?);
+            if !username
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+                || matches!(username, "" | "." | "..")
+            {
+                return Err("A benchmark seed is not a valid exact username.".into());
+            }
+            seeds.insert(key(seed)?);
+            usernames.insert(username.to_owned());
+        }
+        let request = SearchRequest {
+            usernames: usernames.into_iter().collect(),
+            platforms: Vec::new(),
+            timeout_seconds: 120,
+        };
+        let truth = &case["ground_truth"];
+        let mut labels = BTreeSet::new();
+        let mut confirmed = BTreeMap::new();
+        let mut uncertain = BTreeSet::new();
+        let mut traps = BTreeSet::new();
+        for label in ["confirmed", "uncertain", "false_positives"] {
+            for row in array(truth, label)? {
+                let profile = key(row)?;
+                if !labels.insert(profile.clone()) {
+                    return Err(format!(
+                        "Duplicate or contradictory profile label in case {id}."
+                    ));
+                }
+                if label == "false_positives" {
+                    traps.insert(profile);
+                    continue;
+                }
+                let tier = text(row, "tier")?;
+                if !TIERS.contains(&tier) {
+                    return Err(format!("Unsupported tier in case {id}."));
+                }
+                if label == "uncertain" {
+                    uncertain.insert(profile);
+                } else if !seeds.contains(&profile) {
+                    confirmed.insert(profile, tier.to_owned());
+                }
+            }
+        }
+        Ok(Self {
+            id,
+            seeds,
+            request,
+            confirmed,
+            uncertain,
+            traps,
+        })
+    }
+}
+
+fn score(case: &Case, rows: &[Value]) -> Result<(Counts, Value), String> {
+    let found = rows
+        .iter()
+        .map(|row| key(&row["profile"]))
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    let mut counts = Counts {
+        eligible_confirmed: case.confirmed.len() as u64,
+        eligible_active: case
+            .confirmed
+            .values()
+            .filter(|tier| *tier == "exact_handle")
+            .count() as u64,
+        ..Counts::default()
+    };
+    let mut output = json!({"confirmed": [], "missed": [], "uncertain": [], "unexpected": [], "traps": [], "seed_echoes": []});
+    let mut add = |label: &str, profile: &Key, tier: Option<&str>| {
+        output[label].as_array_mut().unwrap().push(json!({
+            "platform": profile.0, "identifier": profile.1, "tier": tier
+        }));
+    };
+    for (profile, tier) in &case.confirmed {
+        if !found.contains(profile) {
+            add("missed", profile, Some(tier));
+        }
+    }
+    for profile in found {
+        if case.seeds.contains(&profile) {
+            add("seed_echoes", &profile, None);
+        } else if let Some(tier) = case.confirmed.get(&profile) {
+            counts.confirmed_found += 1;
+            counts.active_found += u64::from(tier == "exact_handle");
+            add("confirmed", &profile, Some(tier));
+        } else if case.uncertain.contains(&profile) {
+            counts.uncertain_found += 1;
+            add("uncertain", &profile, None);
+        } else {
+            counts.unexpected += 1;
+            add("unexpected", &profile, None);
+            if case.traps.contains(&profile) {
+                counts.trap_violations += 1;
+                add("traps", &profile, None);
+            }
+        }
+    }
+    Ok((counts, output))
+}
+
+pub fn run(dataset: &Path, checksum: &Path, output: &Path) -> Result<(), String> {
+    let bytes = std::fs::read(dataset).map_err(|error| error.to_string())?;
+    let actual = format!("{:x}", Sha256::digest(&bytes));
+    let expected = std::fs::read_to_string(checksum).map_err(|error| error.to_string())?;
+    if !actual.eq_ignore_ascii_case(expected.split_whitespace().next().unwrap_or_default()) {
+        return Err("Ground-truth SHA-256 mismatch.".into());
+    }
+    let data: Vec<Value> =
+        serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes))
+            .map_err(|error| error.to_string())?;
+    let cases = data
+        .iter()
+        .map(Case::parse)
+        .collect::<Result<Vec<_>, _>>()?;
+    let ids: BTreeSet<_> = cases.iter().map(|case| &case.id).collect();
+    if cases.is_empty() || ids.len() != cases.len() {
+        return Err("Benchmark requires unique case IDs.".into());
+    }
+    if output.exists() {
+        return Err("Choose a new report path.".into());
+    }
+    let mut total = Counts::default();
+    let mut reports = Vec::new();
+    let mut complete = 0;
+    let mut skipped = 0;
+    let cancel = AtomicBool::new(false);
+    for case in cases {
+        let start = Instant::now();
+        let (rows, unavailable, status) = if case.request.usernames.is_empty() {
+            skipped += 1;
+            (Vec::new(), 0, "no_exact_handle_input".to_owned())
+        } else {
+            match super::search(&case.request, &cancel, false) {
+                Ok((rows, unavailable)) => {
+                    complete += 1;
+                    (rows, unavailable, "complete".to_owned())
+                }
+                Err(error) => (Vec::new(), 0, error),
+            }
+        };
+        let (counts, matches) = score(&case, &rows)?;
+        total.eligible_confirmed += counts.eligible_confirmed;
+        total.eligible_active += counts.eligible_active;
+        total.confirmed_found += counts.confirmed_found;
+        total.active_found += counts.active_found;
+        total.uncertain_found += counts.uncertain_found;
+        total.unexpected += counts.unexpected;
+        total.trap_violations += counts.trap_violations;
+        reports.push(json!({
+            "id":case.id, "counts":counts, "scores":counts.scores(), "matches":matches,
+            "status":status, "unavailable_checks":unavailable, "elapsed_seconds":start.elapsed().as_secs_f64()
+        }));
+    }
+    let result = json!({
+        "application_version":env!("CARGO_PKG_VERSION"), "engine":"Sherlock 0.16.0",
+        "dataset_sha256":actual, "active_tiers":["exact_handle"], "request_timeout_seconds":120,
+        "counts":total, "scores":total.scores(), "completed_cases":complete,
+        "skipped_cases":skipped, "cases":reports
+    });
+    let directory = output
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut staged =
+        tempfile::NamedTempFile::new_in(directory).map_err(|error| error.to_string())?;
+    serde_json::to_writer_pretty(&mut staged, &result).map_err(|error| error.to_string())?;
+    staged.flush().map_err(|error| error.to_string())?;
+    staged
+        .persist_noclobber(output)
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_and_free_text_are_absent_from_worker_request() {
+        let case = Case::parse(&json!({
+            "id":"fixture",
+            "inputs":{"full_name":"NAME", "locations":["LOCATION"], "notes":"SECRET",
+              "seed_accounts":[{"platform":"github","username":"@allowed","url":"https://github.com/allowed"}]},
+            "ground_truth":{
+                "confirmed":[{"platform":"x","username":"CONFIRMED","tier":"exact_handle"}],
+                "uncertain":[{"platform":"reddit","username":"UNCERTAIN","tier":"pivot_or_history"}],
+                "false_positives":[{"platform":"github","username":"TRAP"}]
+            }
+        })).unwrap();
+        assert_eq!(
+            serde_json::to_value(&case.request).unwrap(),
+            json!({
+                "usernames":["allowed"], "platforms":[], "timeout_seconds":120
+            })
+        );
+        let rows = [
+            json!({"profile":{"platform":"GitHub","username":"allowed"}}),
+            json!({"profile":{"platform":"Twitter","username":"confirmed"}}),
+            json!({"profile":{"platform":"Reddit","username":"uncertain"}}),
+            json!({"profile":{"platform":"GitHub","username":"trap"}}),
+        ];
+        let (counts, report) = score(&case, &rows).unwrap();
+        assert_eq!(counts.confirmed_found, 1);
+        assert_eq!(counts.uncertain_found, 1);
+        assert_eq!(counts.unexpected, 1);
+        assert_eq!(counts.trap_violations, 1);
+        assert_eq!(report["seed_echoes"].as_array().unwrap().len(), 1);
+    }
+}
