@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod benchmark;
+mod dashboard;
 mod history;
 mod worker;
 
@@ -174,10 +175,11 @@ struct App {
     db: Option<Connection>,
     status: String,
     export_path: String,
+    dashboard: dashboard::Dashboard,
 }
 
 impl App {
-    fn new() -> Self {
+    fn new(report_folder: Option<std::path::PathBuf>) -> Self {
         let db = (|| -> Result<Connection, String> {
             let dir = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is unavailable.")?;
             let dir = std::path::PathBuf::from(dir).join("Vidocq");
@@ -185,8 +187,20 @@ impl App {
             history::open(&dir.join("history.sqlite")).map_err(|error| error.to_string())
         })();
         let status = db.as_ref().err().cloned().unwrap_or_default();
+        let page = if report_folder.is_some() {
+            Page::Benchmarks
+        } else {
+            Page::Search
+        };
+        let report_folder = report_folder.unwrap_or_else(|| {
+            std::env::var_os("LOCALAPPDATA")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| std::path::PathBuf::from("."))
+                .join("Vidocq")
+                .join("benchmarks")
+        });
         Self {
-            page: Page::Search,
+            page,
             names: String::new(),
             platforms: "GitHub, Reddit".into(),
             timeout: 10,
@@ -197,6 +211,7 @@ impl App {
             db: db.ok(),
             status,
             export_path: String::new(),
+            dashboard: dashboard::Dashboard::new(report_folder),
         }
     }
 
@@ -495,10 +510,7 @@ impl eframe::App for App {
                     ui.label("Local history is unavailable.");
                 }
             }
-            Page::Benchmarks => {
-                ui.heading("Benchmarks");
-                ui.label("Run the private benchmark with the benchmark command.");
-            }
+            Page::Benchmarks => self.dashboard.show(ui),
             Page::Settings => {
                 ui.heading("Settings");
                 ui.add(
@@ -536,12 +548,25 @@ fn main() -> eframe::Result {
         let Some(path) = args.get(2).map(Path::new) else {
             std::process::exit(2);
         };
-        if let Err(error) = smoke(path) {
+        if let Err(error) = smoke(path).and_then(|()| {
+            if let Some(folder) = args.get(3).map(Path::new) {
+                dashboard::verify_loaded(folder, path)?;
+            }
+            Ok(())
+        }) {
             let _ = std::fs::write(path, error);
             std::process::exit(1);
         }
         return Ok(());
     }
+    let report_folder = if args.get(1).is_some_and(|arg| arg == "--reports") {
+        let Some(folder) = args.get(2) else {
+            std::process::exit(2);
+        };
+        Some(std::path::PathBuf::from(folder))
+    } else {
+        None
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([960.0, 630.0])
@@ -551,9 +576,9 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Vidocq",
         options,
-        Box::new(|creation| {
+        Box::new(move |creation| {
             creation.egui_ctx.set_visuals(egui::Visuals::dark());
-            Ok(Box::new(App::new()))
+            Ok(Box::new(App::new(report_folder)))
         }),
     )
 }

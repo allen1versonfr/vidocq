@@ -17,6 +17,14 @@ The package script builds a standalone executable with the pinned Sherlock worke
 
     python scripts/smoke-windows.py dist/Vidocq.exe
 
+## Benchmark dashboard
+
+Open Benchmarks and enter a local folder containing saved benchmark JSON reports, then select Load reports. You can also open the dashboard directly.
+
+    .\Vidocq.exe --reports "C:/private/benchmarks"
+
+Select a run to see overall and exact-handle recall, benchmark precision, and case timeouts. The summary shows percentage-point changes from the preceding comparable run. The selectable trend uses runs with the same dataset checksum, active tiers, and request timeout. Runs are ordered by file modification time. Skipped cases are excluded from the timeout rate. Older reports can omit unfinished-check counts.
+
 ## Private accuracy benchmark
 
 Pin the SHA-256 digest of the authorized source file once. Keep the source file, digest, and reports outside the checkout.
