@@ -1,7 +1,18 @@
 # Vidocq
 
-Rust foundation for the Windows desktop rebuild. The core defines the discovery engine contract and normalizes public profile matches with seed exclusion and engine provenance.
+Vidocq is a native Windows desktop tool for checking public profiles by username.
 
-Run `cargo test --workspace --locked` to verify the core.
+Open Vidocq.exe, enter your usernames, choose platforms by name, and run Sherlock. The Results view supports filtering, platform sorting, copying URLs, and JSON export. Treat matches as unverified identities. History is stored at %LOCALAPPDATA%\Vidocq\history.sqlite.
 
-The first release still requires a native desktop workflow, the bundled Sherlock worker, local history, and evaluation against the owner's original authorized ground truth.
+## Build and test
+
+Use 64-bit Windows with Rust (MSVC), the Visual Studio C++ build tools, PowerShell 7, and Python 3.12. Run the following from the repository root.
+
+    cargo test --workspace --locked
+    pwsh -File scripts/package-windows.ps1
+
+The package script builds a standalone executable with the pinned Sherlock worker and writes it and its SHA-256 digest to dist. Run the desktop smoke test from an interactive Windows session.
+
+    python scripts/smoke-windows.py dist/Vidocq.exe
+
+The Benchmarks page is a placeholder while the private dataset runner is implemented.

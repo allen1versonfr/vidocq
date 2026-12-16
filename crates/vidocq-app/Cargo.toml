@@ -1,0 +1,15 @@
+[package]
+name = "vidocq-app"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "Vidocq"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
+rusqlite = { version = "0.34", features = ["bundled"] }
+serde_json = "1"
+tempfile = "3"
+vidocq-core = { path = "../vidocq-core" }

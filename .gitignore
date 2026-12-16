@@ -2,3 +2,4 @@
 /benchmarks/ground_truth.json
 /benchmarks/ground_truth.sha256
 /benchmarks/results/
+/dist/

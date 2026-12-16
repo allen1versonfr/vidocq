@@ -1,0 +1,495 @@
+#![windows_subsystem = "windows"]
+
+mod history;
+mod worker;
+
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use eframe::egui;
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use vidocq_core::{
+    EngineSource, ProfileMatch, SearchRequest, normalize_discoveries, normalize_username,
+};
+
+fn search(
+    request: &SearchRequest,
+    cancel: &AtomicBool,
+    fixture: bool,
+) -> Result<(Vec<Value>, u64), String> {
+    let mut input = serde_json::to_value(request).map_err(|error| error.to_string())?;
+    input["fixture"] = json!(fixture);
+    let budget = Duration::from_secs(
+        30 + u64::from(request.timeout_seconds) * request.usernames.len() as u64,
+    );
+    let mut reply = worker::run(input, cancel, budget)?;
+    let profiles: Vec<ProfileMatch> =
+        serde_json::from_value(reply["profiles"].take()).map_err(|error| error.to_string())?;
+    let source = EngineSource {
+        name: "sherlock".into(),
+        version: "0.16.0".into(),
+    };
+    let results = normalize_discoveries(
+        profiles
+            .into_iter()
+            .map(|profile| (profile, source.clone())),
+        &[],
+    );
+    let rows = serde_json::to_value(results).map_err(|error| error.to_string())?;
+    let Value::Array(rows) = rows else {
+        return Err("Invalid results.".into());
+    };
+    Ok((rows, reply["unavailable"].as_u64().unwrap_or_default()))
+}
+
+fn smoke(report: &Path) -> Result<(), String> {
+    let stop = AtomicBool::new(false);
+    let health = worker::run(json!({"health": true}), &stop, Duration::from_secs(45))?;
+    if health["version"] != "0.16.0"
+        || !health["platforms"]
+            .as_array()
+            .is_some_and(|sites| sites.len() > 100)
+    {
+        return Err("Bundled engine failed the catalog check.".into());
+    }
+    let request = SearchRequest {
+        usernames: vec!["vidocqfixture".into()],
+        platforms: vec!["GitHub".into()],
+        timeout_seconds: 5,
+    };
+    let (rows, unavailable) = search(&request, &stop, true)?;
+    if rows.len() != 1
+        || rows[0]["profile"]["url"] != "https://www.github.com/vidocqfixture"
+        || rows[0]["identity_status"] != "unverified"
+        || unavailable != 0
+    {
+        return Err(format!("Unexpected offline results: {rows:?}"));
+    }
+    let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let path = temp.path().join("smoke.sqlite");
+    let db = history::open(&path).map_err(|error| error.to_string())?;
+    let encoded = json!(rows).to_string();
+    history::save(&db, "vidocqfixture", &encoded).map_err(|error| error.to_string())?;
+    drop(db);
+    let db = history::open(&path).map_err(|error| error.to_string())?;
+    let records = history::list(&db).map_err(|error| error.to_string())?;
+    if records.len() != 1 || records[0].3 != encoded {
+        return Err("SQLite persistence check failed.".into());
+    }
+    history::delete(&db, records[0].0).map_err(|error| error.to_string())?;
+    if !history::list(&db)
+        .map_err(|error| error.to_string())?
+        .is_empty()
+    {
+        return Err("SQLite deletion check failed.".into());
+    }
+    stop.store(true, Ordering::Relaxed);
+    if worker::run(json!({"health": true}), &stop, Duration::from_secs(10)).is_ok() {
+        return Err("Worker cancellation check failed.".into());
+    }
+    std::fs::write(report, json!({"status":"passed","worker":health["version"],"checks":["bundled catalog","offline Sherlock search","normalization","SQLite save/reopen/delete","cancellation"]}).to_string())
+        .map_err(|error| error.to_string())
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Search,
+    Results,
+    History,
+    Benchmarks,
+    Settings,
+    Diagnostics,
+}
+
+type SearchResult = Result<(Vec<Value>, u64), String>;
+
+struct Task {
+    started: Instant,
+    query: String,
+    cancel: Arc<AtomicBool>,
+    message: mpsc::Receiver<SearchResult>,
+    thread: thread::JoinHandle<()>,
+}
+
+struct App {
+    page: Page,
+    names: String,
+    platforms: String,
+    timeout: u32,
+    filter: String,
+    descending: bool,
+    task: Option<Task>,
+    rows: Vec<Value>,
+    db: Option<Connection>,
+    status: String,
+    export_path: String,
+}
+
+impl App {
+    fn new() -> Self {
+        let db = (|| -> Result<Connection, String> {
+            let dir = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is unavailable.")?;
+            let dir = std::path::PathBuf::from(dir).join("Vidocq");
+            std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+            history::open(&dir.join("history.sqlite")).map_err(|error| error.to_string())
+        })();
+        let status = db.as_ref().err().cloned().unwrap_or_default();
+        Self {
+            page: Page::Search,
+            names: String::new(),
+            platforms: "GitHub, Reddit".into(),
+            timeout: 10,
+            filter: String::new(),
+            descending: false,
+            task: None,
+            rows: Vec::new(),
+            db: db.ok(),
+            status,
+            export_path: String::new(),
+        }
+    }
+
+    fn start(&mut self, ctx: &egui::Context) {
+        let mut usernames: Vec<_> = self
+            .names
+            .split([',', '\n'])
+            .map(normalize_username)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect();
+        usernames.sort();
+        usernames.dedup();
+        if usernames.is_empty()
+            || usernames.len() > 20
+            || usernames
+                .iter()
+                .any(|name| name.len() > 100 || name.chars().any(char::is_control))
+        {
+            self.status = "Enter 1–20 valid usernames of up to 100 bytes each.".into();
+            return;
+        }
+        let platforms = self
+            .platforms
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let query = usernames.join(", ");
+        let request = SearchRequest {
+            usernames,
+            platforms,
+            timeout_seconds: self.timeout,
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let thread_cancel = Arc::clone(&cancel);
+        let (sender, message) = mpsc::channel();
+        let repaint = ctx.clone();
+        let thread = thread::spawn(move || {
+            let _ = sender.send(search(&request, &thread_cancel, false));
+            repaint.request_repaint();
+        });
+        self.task = Some(Task {
+            started: Instant::now(),
+            query,
+            cancel,
+            message,
+            thread,
+        });
+        self.status.clear();
+    }
+
+    fn receive(&mut self) {
+        let Some(task) = &self.task else {
+            return;
+        };
+        let result = match task.message.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Err("Search task ended unexpectedly.".into()),
+        };
+        let task = self.task.take().unwrap();
+        let _ = task.thread.join();
+        match result {
+            Ok((rows, unavailable)) => {
+                self.status = format!(
+                    "{} matches · {} unavailable checks",
+                    rows.len(),
+                    unavailable
+                );
+                if let Some(database) = &self.db
+                    && let Err(error) =
+                        history::save(database, &task.query, &json!(rows).to_string())
+                {
+                    self.status
+                        .push_str(&format!(" · History save failed ({error})"));
+                }
+                self.rows = rows;
+                self.page = Page::Results;
+            }
+            Err(error) => self.status = error,
+        }
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.cancel.store(true, Ordering::Relaxed);
+            let _ = task.thread.join();
+        }
+    }
+}
+
+fn field<'a>(row: &'a Value, key: &str) -> &'a str {
+    row["profile"][key].as_str().unwrap_or_default()
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.receive();
+        egui::TopBottomPanel::top("header").show(ctx, |ui| {
+            ui.add_space(9.0);
+            ui.horizontal(|ui| {
+                ui.heading("Vidocq");
+                ui.weak("v0.1.0");
+            });
+            ui.add_space(9.0);
+        });
+        egui::SidePanel::left("navigation")
+            .resizable(false)
+            .default_width(144.0)
+            .show(ctx, |ui| {
+                ui.add_space(9.0);
+                for (page, label) in [
+                    (Page::Search, "Search"),
+                    (Page::Results, "Results"),
+                    (Page::History, "History"),
+                    (Page::Benchmarks, "Benchmarks"),
+                    (Page::Settings, "Settings"),
+                    (Page::Diagnostics, "Diagnostics"),
+                ] {
+                    ui.selectable_value(&mut self.page, page, label);
+                }
+            });
+        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+            if let Some(task) = &self.task {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(format!(
+                        "Searching · {:.1}s",
+                        task.started.elapsed().as_secs_f32()
+                    ));
+                    if ui.button("Cancel").clicked() {
+                        task.cancel.store(true, Ordering::Relaxed);
+                    }
+                });
+                ctx.request_repaint_after(Duration::from_millis(100));
+            } else if !self.status.is_empty() {
+                ui.label(&self.status);
+            }
+        });
+        egui::CentralPanel::default().show(ctx, |ui| match self.page {
+            Page::Search => {
+                ui.heading("Username search");
+                ui.label("Usernames");
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.names)
+                        .hint_text("One username per line")
+                        .desired_width(410.0),
+                );
+                ui.label("Platforms");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.platforms)
+                        .hint_text("Comma-separated or blank for all")
+                        .desired_width(410.0),
+                );
+                if ui
+                    .add_enabled(self.task.is_none(), egui::Button::new("Search Sherlock"))
+                    .clicked()
+                {
+                    self.start(ctx);
+                }
+            }
+            Page::Results => {
+                ui.heading("Profile matches");
+                ui.weak("Identity is unverified for every match.");
+                ui.horizontal(|ui| {
+                    ui.text_edit_singleline(&mut self.filter);
+                    if ui
+                        .button(if self.descending {
+                            "Platform Z–A"
+                        } else {
+                            "Platform A–Z"
+                        })
+                        .clicked()
+                    {
+                        self.descending = !self.descending;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.export_path)
+                            .hint_text("Full path to export JSON"),
+                    );
+                    if ui.button("Export JSON").clicked() {
+                        let path = Path::new(self.export_path.trim());
+                        let result = serde_json::to_vec_pretty(&self.rows)
+                            .map_err(std::io::Error::other)
+                            .and_then(|bytes| {
+                                use std::io::Write;
+                                std::fs::OpenOptions::new()
+                                    .write(true)
+                                    .create_new(true)
+                                    .open(path)?
+                                    .write_all(&bytes)
+                            });
+                        self.status = result
+                            .map(|_| "Results exported.".into())
+                            .unwrap_or_else(|error| error.to_string());
+                    }
+                });
+                let filter = self.filter.to_lowercase();
+                let mut order: Vec<_> = (0..self.rows.len())
+                    .filter(|&index| {
+                        ["platform", "username", "url"].iter().any(|key| {
+                            field(&self.rows[index], key)
+                                .to_lowercase()
+                                .contains(&filter)
+                        })
+                    })
+                    .collect();
+                order.sort_by_key(|&index| field(&self.rows[index], "platform"));
+                if self.descending {
+                    order.reverse();
+                }
+                let mut remove = None;
+                egui::ScrollArea::both().show(ui, |ui| {
+                    egui::Grid::new("results")
+                        .striped(true)
+                        .spacing([18.0, 7.0])
+                        .show(ui, |ui| {
+                            for label in ["Platform", "Username", "Engine", "Profile", ""] {
+                                ui.strong(label);
+                            }
+                            ui.end_row();
+                            for index in order {
+                                let row = &self.rows[index];
+                                let url = field(row, "url");
+                                ui.label(field(row, "platform"));
+                                ui.label(field(row, "username"));
+                                ui.label("Sherlock");
+                                ui.horizontal(|ui| {
+                                    ui.hyperlink_to("Open", url);
+                                    if ui.button("Copy URL").clicked() {
+                                        ctx.copy_text(url.into());
+                                    }
+                                });
+                                if ui.small_button("Remove").clicked() {
+                                    remove = Some(index);
+                                }
+                                ui.end_row();
+                            }
+                        });
+                });
+                if let Some(index) = remove {
+                    self.rows.remove(index);
+                }
+            }
+            Page::History => {
+                ui.heading("Search history");
+                ui.weak("Stored locally · Times are UTC");
+                if let Some(db) = &self.db {
+                    match history::list(db) {
+                        Ok(records) => {
+                            if records.is_empty() {
+                                ui.label("No saved searches.");
+                            }
+                            egui::ScrollArea::vertical().show(ui, |ui| {
+                                for (id, created, names, results) in records {
+                                    ui.horizontal(|ui| {
+                                        if ui.link(format!("{created}  ·  {names}")).clicked() {
+                                            match serde_json::from_str(&results) {
+                                                Ok(rows) => {
+                                                    self.rows = rows;
+                                                    self.page = Page::Results;
+                                                }
+                                                Err(error) => self.status = error.to_string(),
+                                            }
+                                        }
+                                        if ui.small_button("Delete").clicked()
+                                            && let Err(error) = history::delete(db, id)
+                                        {
+                                            self.status = error.to_string();
+                                        }
+                                    });
+                                }
+                            });
+                        }
+                        Err(error) => {
+                            ui.label(error.to_string());
+                        }
+                    }
+                } else {
+                    ui.label("Local history is unavailable.");
+                }
+            }
+            Page::Benchmarks => {
+                ui.heading("Benchmarks");
+                ui.label("The permanent benchmark runner is pending.");
+            }
+            Page::Settings => {
+                ui.heading("Settings");
+                ui.add(
+                    egui::Slider::new(&mut self.timeout, 2..=60).text("Request timeout (seconds)"),
+                );
+            }
+            Page::Diagnostics => {
+                ui.heading("Diagnostics");
+                ui.label("Discovery engine · Sherlock 0.16.0");
+                ui.label(if self.db.is_some() {
+                    "SQLite history · Connected"
+                } else {
+                    "SQLite history · Unavailable"
+                });
+            }
+        });
+    }
+}
+
+fn main() -> eframe::Result {
+    let args: Vec<_> = std::env::args_os().collect();
+    if args.get(1).is_some_and(|arg| arg == "--smoke-test") {
+        let Some(path) = args.get(2).map(Path::new) else {
+            std::process::exit(2);
+        };
+        if let Err(error) = smoke(path) {
+            let _ = std::fs::write(path, error);
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([960.0, 630.0])
+            .with_min_inner_size([720.0, 470.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Vidocq",
+        options,
+        Box::new(|creation| {
+            creation.egui_ctx.set_visuals(egui::Visuals::dark());
+            Ok(Box::new(App::new()))
+        }),
+    )
+}
