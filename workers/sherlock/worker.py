@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import re
 from html.parser import HTMLParser
+from time import monotonic
 from urllib.parse import urlsplit
 
 import requests
@@ -16,6 +17,14 @@ from sherlock_project.sherlock import sherlock
 from sherlock_project.sites import SitesInformation
 
 
+CONNECT_TIMEOUT_SECONDS = 5
+READ_TIMEOUT_SECONDS = 12
+
+
+def request_timeout(configured):
+    return min(configured, CONNECT_TIMEOUT_SECONDS), min(configured, READ_TIMEOUT_SECONDS)
+
+
 def execute(request, emit=None):
     catalog_path = Path(sherlock_project.__file__).parent / "resources" / "data.json"
     catalog = {
@@ -24,7 +33,15 @@ def execute(request, emit=None):
         if not site.is_nsfw
     }
     if request.get("health"):
-        return {"version": sherlock_project.__version__, "platforms": sorted(catalog, key=str.casefold)}
+        return {
+            "version": sherlock_project.__version__,
+            "platforms": sorted(catalog, key=str.casefold),
+            "network_policy": {
+                "connect_timeout_cap_seconds": CONNECT_TIMEOUT_SECONDS,
+                "read_timeout_cap_seconds": READ_TIMEOUT_SECONDS,
+                "automatic_retries": 0,
+            },
+        }
     if request.get("fixture"):
         from unittest.mock import patch
         import requests
@@ -52,7 +69,7 @@ def classify(status, http_status):
         return "blocked"
     if not isinstance(http_status, int):
         return "network_error"
-    if http_status in (401, 403, 407, 451):
+    if http_status in (401, 403, 407, 451, 999):
         return "blocked"
     if http_status == 429:
         return "rate_limited"
@@ -107,23 +124,34 @@ def instagram_check(username, timeout):
         return "unsupported_username", None, ""
     url = f"https://www.instagram.com/{username}/"
     try:
-        response = requests.get(url, timeout=min(timeout, 20), allow_redirects=False)
+        response = requests.get(url, timeout=request_timeout(timeout), allow_redirects=False)
         return instagram_outcome(response, username), response.status_code, url
+    except requests.Timeout:
+        return "request_timeout", None, url
     except requests.RequestException:
         return "network_error", None, url
 
 
 def check_site(username, name, site, timeout):
+    started = monotonic()
     if name == "Instagram":
         outcome, http_status, url = instagram_check(username, timeout)
     else:
-        result = sherlock(username, {name: dict(site)}, QueryNotify(), timeout=timeout)[name]
+        result = sherlock(
+            username, {name: dict(site)}, QueryNotify(), timeout=request_timeout(timeout)
+        )[name]
         raw_status = result.get("http_status")
         http_status = raw_status if isinstance(raw_status, int) else None
-        outcome = classify(result["status"].status, http_status)
+        status = result["status"]
+        outcome = classify(status.status, http_status)
+        if outcome == "network_error" and status.context == "Timeout Error":
+            outcome = "request_timeout"
         url = result["url_user"]
 
-    check = {"platform": name, "username": username, "outcome": outcome, "http_status": http_status}
+    check = {
+        "platform": name, "username": username, "outcome": outcome,
+        "http_status": http_status, "elapsed_seconds": round(monotonic() - started, 3),
+    }
     if name == "Instagram":
         check["probe"] = "instagram_public_page"
     profile = {"platform": name, "username": username, "url": url} if outcome == "match" else None

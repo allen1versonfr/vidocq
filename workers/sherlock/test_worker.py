@@ -6,7 +6,7 @@ import requests
 
 from sherlock_project.result import QueryStatus
 
-from worker import classify, instagram_check, instagram_outcome, search
+from worker import check_site, classify, instagram_check, instagram_outcome, request_timeout, search
 
 
 def response(code, html="", location=None):
@@ -31,6 +31,20 @@ class ClassifyTests(unittest.TestCase):
             with self.subTest(code=code):
                 self.assertEqual(classify(QueryStatus.CLAIMED, code), outcome)
 
+    def test_transport_caps_and_timeout_classification(self):
+        self.assertEqual(request_timeout(120), (5, 12))
+        self.assertEqual(request_timeout(3), (3, 3))
+        timed_out = {"GitHub": {
+            "status": SimpleNamespace(status=QueryStatus.UNKNOWN, context="Timeout Error"),
+            "http_status": "?", "url_user": "",
+        }}
+        with patch("worker.sherlock", return_value=timed_out) as sherlock:
+            check, profile = check_site("example", "GitHub", {}, 120)
+        self.assertEqual(sherlock.call_args.kwargs["timeout"], (5, 12))
+        self.assertEqual(check["outcome"], "request_timeout")
+        self.assertGreaterEqual(check["elapsed_seconds"], 0)
+        self.assertIsNone(profile)
+
     def test_network_failure_and_confirmed_http_outcomes(self):
         self.assertEqual(classify(QueryStatus.UNKNOWN, "?"), "network_error")
         self.assertEqual(classify(QueryStatus.CLAIMED, 200), "match")
@@ -54,7 +68,7 @@ class InstagramTests(unittest.TestCase):
         login = response(302, location="/accounts/login/?next=/example/")
         with patch("worker.requests.get", return_value=login) as getter:
             self.assertEqual(instagram_check("example", 120)[:2], ("blocked", 302))
-        getter.assert_called_once_with("https://www.instagram.com/example/", timeout=20, allow_redirects=False)
+        getter.assert_called_once_with("https://www.instagram.com/example/", timeout=(5, 12), allow_redirects=False)
 
     def test_instagram_is_removed_from_sherlocks_probe_list(self):
         request = {"usernames": ["example"], "platforms": [], "timeout_seconds": 120}

@@ -17,6 +17,8 @@ The package script builds a standalone executable with the pinned Sherlock worke
 
     python scripts/smoke-windows.py dist/Vidocq.exe
 
+Site checks use up to five seconds to connect and twelve seconds of read inactivity. Smaller search timeout settings take precedence. Blocked and rate-limited sites are recorded without retries. New benchmark reports include per-site elapsed times and the transport policy.
+
 ## Benchmark dashboard
 
 Open Benchmarks and enter a local folder containing saved benchmark JSON reports, then select Load reports. You can also open the dashboard directly.
