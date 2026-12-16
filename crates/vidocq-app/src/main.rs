@@ -4,6 +4,7 @@ mod benchmark;
 mod dashboard;
 mod history;
 mod native;
+mod updater;
 mod worker;
 
 use std::{
@@ -221,6 +222,7 @@ struct App {
     status: String,
     export_path: String,
     dashboard: dashboard::Dashboard,
+    updates: updater::UpdatePanel,
 }
 
 impl App {
@@ -258,6 +260,7 @@ impl App {
             status,
             export_path: String::new(),
             dashboard: dashboard::Dashboard::new(report_folder),
+            updates: updater::UpdatePanel::default(),
         }
     }
 
@@ -371,6 +374,7 @@ fn field<'a>(row: &'a Value, key: &str) -> &'a str {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.receive();
+        self.updates.poll(ctx);
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.add_space(9.0);
             ui.horizontal(|ui| {
@@ -591,6 +595,7 @@ impl eframe::App for App {
                 ui.add(
                     egui::Slider::new(&mut self.timeout, 2..=60).text("Request timeout (seconds)"),
                 );
+                self.updates.show(ui, self.task.is_some());
             }
             Page::Diagnostics => {
                 ui.heading("Diagnostics");
@@ -607,6 +612,16 @@ impl eframe::App for App {
 
 fn main() -> eframe::Result {
     let args: Vec<_> = std::env::args_os().collect();
+    if args
+        .get(1)
+        .is_some_and(|arg| arg == "--apply-github-update")
+    {
+        if args.len() != 5 {
+            std::process::exit(2);
+        }
+        updater::apply(&args[2], &args[3], &args[4]);
+        return Ok(());
+    }
     let benchmark_engine = match args.get(1).and_then(|arg| arg.to_str()) {
         Some("benchmark") => Some(Engine::Sherlock),
         Some("benchmark-native") => Some(Engine::Native),

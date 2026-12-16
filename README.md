@@ -6,6 +6,10 @@ Open Vidocq.exe, enter your usernames, choose platforms by name, and run Sherloc
 
 Instagram is checked directly against its public profile page. A match requires metadata for the exact username. Login walls and pages without enough evidence are reported as unavailable or indeterminate.
 
+## Updating Vidocq
+
+Open Settings and select Check for updates. If GitHub has a newer stable release, select Install update to download and verify the Windows executable, replace the existing file, and restart Vidocq. The update needs write access next to the current EXE. A Vidocq-rollback folder beside the EXE holds the previous version and any installation error.
+
 ## Build and test
 
 Use 64-bit Windows with Rust (MSVC), the Visual Studio C++ build tools, PowerShell 7, and Python 3.12. Run the following from the repository root.
