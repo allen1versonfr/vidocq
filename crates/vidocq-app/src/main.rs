@@ -5,6 +5,7 @@ mod dashboard;
 mod history;
 mod native;
 mod updater;
+mod variants;
 mod worker;
 
 use std::{
@@ -78,18 +79,22 @@ fn search(
     request: &SearchRequest,
     cancel: &AtomicBool,
     fixture: bool,
+    include_variants: bool,
 ) -> Result<SearchOutput, String> {
+    let plan = variants::plan(&request.usernames, include_variants);
+    let mut query = request.clone();
+    query.usernames = plan.usernames;
     let mut reply = match engine {
         Engine::Sherlock => {
-            let mut input = serde_json::to_value(request).map_err(|error| error.to_string())?;
+            let mut input = serde_json::to_value(&query).map_err(|error| error.to_string())?;
             input["fixture"] = json!(fixture);
             input["stream"] = json!(true);
             let budget = Duration::from_secs(
-                30 + u64::from(request.timeout_seconds) * request.usernames.len() as u64,
+                30 + u64::from(request.timeout_seconds) * query.usernames.len() as u64,
             );
             worker::run(input, cancel, budget)?
         }
-        Engine::Native => native::search(request, cancel)?,
+        Engine::Native => native::search(&query, cancel)?,
     };
     let profiles: Vec<ProfileMatch> =
         serde_json::from_value(reply["profiles"].take()).map_err(|error| error.to_string())?;
@@ -101,15 +106,38 @@ fn search(
         &[],
     );
     let rows = serde_json::to_value(results).map_err(|error| error.to_string())?;
-    let Value::Array(rows) = rows else {
+    let Value::Array(mut rows) = rows else {
         return Err("Invalid results.".into());
     };
     let unavailable = reply["unavailable"]
         .as_u64()
         .ok_or("Missing engine availability count.")?;
-    let Value::Array(checks) = reply["checks"].take() else {
+    let Value::Array(mut checks) = reply["checks"].take() else {
         return Err("Invalid engine check diagnostics.".into());
     };
+    for row in &mut rows {
+        let username = row["profile"]["username"]
+            .as_str()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if let Some(seeds) = plan.variants.get(&username) {
+            row["discovery_method"] = json!("handle_variant");
+            row["derived_from"] = json!(seeds);
+        } else {
+            row["discovery_method"] = json!("exact_handle");
+        }
+    }
+    for check in &mut checks {
+        let username = check["username"]
+            .as_str()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        check["discovery_method"] = json!(if plan.variants.contains_key(&username) {
+            "handle_variant"
+        } else {
+            "exact_handle"
+        });
+    }
     Ok(SearchOutput {
         rows,
         unavailable,
@@ -136,7 +164,7 @@ fn smoke(report: &Path) -> Result<(), String> {
     };
     let SearchOutput {
         rows, unavailable, ..
-    } = search(Engine::Sherlock, &request, &stop, true)?;
+    } = search(Engine::Sherlock, &request, &stop, true, false)?;
     if rows.len() != 1
         || rows[0]["profile"]["url"] != "https://www.github.com/vidocqfixture"
         || rows[0]["identity_status"] != "unverified"
@@ -162,6 +190,20 @@ fn smoke(report: &Path) -> Result<(), String> {
     {
         return Err("SQLite deletion check failed.".into());
     }
+    let variant_request = SearchRequest {
+        usernames: vec!["sample.name42".into()],
+        platforms: vec!["GitHub".into()],
+        timeout_seconds: 5,
+    };
+    let variant = search(Engine::Sherlock, &variant_request, &stop, true, true)?;
+    if !variant.rows.iter().any(|row| {
+        row["profile"]["username"] == "samplename42"
+            && row["discovery_method"] == "handle_variant"
+            && row["derived_from"] == json!(["sample.name42"])
+            && row["identity_status"] == "unverified"
+    }) {
+        return Err("The variant pipeline did not preserve its seed provenance.".into());
+    }
     let partial = worker::run(
         json!({
             "usernames":["vidocqfixture"], "platforms":["GitHub","Reddit"],
@@ -184,7 +226,7 @@ fn smoke(report: &Path) -> Result<(), String> {
     if worker::run(json!({"health": true}), &stop, Duration::from_secs(10)).is_ok() {
         return Err("Worker cancellation check failed.".into());
     }
-    std::fs::write(report, json!({"status":"passed","worker":health["version"],"checks":["bundled catalog","offline Sherlock search","normalization","SQLite save/reopen/delete","partial timeout retention","cancellation"]}).to_string())
+    std::fs::write(report, json!({"status":"passed","worker":health["version"],"checks":["bundled catalog","offline Sherlock search","normalization","variant provenance","SQLite save/reopen/delete","partial timeout retention","cancellation"]}).to_string())
         .map_err(|error| error.to_string())
 }
 
@@ -212,6 +254,7 @@ struct App {
     page: Page,
     names: String,
     engine: Engine,
+    include_variants: bool,
     platforms: String,
     timeout: u32,
     filter: String,
@@ -250,6 +293,7 @@ impl App {
             page,
             names: String::new(),
             engine: Engine::Sherlock,
+            include_variants: false,
             platforms: "GitHub, Reddit".into(),
             timeout: 10,
             filter: String::new(),
@@ -290,6 +334,13 @@ impl App {
             .filter(|name| !name.is_empty())
             .map(str::to_owned)
             .collect();
+        if self.include_variants
+            && self.engine == Engine::Sherlock
+            && self.platforms.trim().is_empty()
+        {
+            self.status = "Choose specific platforms for Sherlock variant searches.".into();
+            return;
+        }
         let query = usernames.join(", ");
         let request = SearchRequest {
             usernames,
@@ -301,8 +352,15 @@ impl App {
         let (sender, message) = mpsc::channel();
         let repaint = ctx.clone();
         let engine = self.engine;
+        let include_variants = self.include_variants;
         let thread = thread::spawn(move || {
-            let _ = sender.send(search(engine, &request, &thread_cancel, false));
+            let _ = sender.send(search(
+                engine,
+                &request,
+                &thread_cancel,
+                false,
+                include_variants,
+            ));
             repaint.request_repaint();
         });
         self.task = Some(Task {
@@ -449,6 +507,10 @@ impl eframe::App for App {
                     }
                     .into();
                 }
+                ui.checkbox(&mut self.include_variants, "Check suggested username variants");
+                if self.include_variants {
+                    ui.weak("Up to four separator or trailing-number variants per input. Matches remain unverified.");
+                }
                 ui.label("Platforms");
                 ui.add(
                     egui::TextEdit::singleline(&mut self.platforms)
@@ -520,7 +582,7 @@ impl eframe::App for App {
                         .striped(true)
                         .spacing([18.0, 7.0])
                         .show(ui, |ui| {
-                            for label in ["Platform", "Username", "Engine", "Profile", ""] {
+                            for label in ["Platform", "Username", "Engine", "Method", "Profile", ""] {
                                 ui.strong(label);
                             }
                             ui.end_row();
@@ -534,6 +596,7 @@ impl eframe::App for App {
                                     Some("sherlock") => "Sherlock",
                                     _ => "Unknown",
                                 });
+                                ui.label(if row["discovery_method"] == "handle_variant" { "Variant" } else { "Exact" });
                                 ui.horizontal(|ui| {
                                     ui.hyperlink_to("Open", url);
                                     if ui.button("Copy URL").clicked() {
@@ -623,17 +686,23 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     let benchmark_engine = match args.get(1).and_then(|arg| arg.to_str()) {
-        Some("benchmark") => Some(Engine::Sherlock),
-        Some("benchmark-native") => Some(Engine::Native),
+        Some("benchmark") => Some((Engine::Sherlock, false)),
+        Some("benchmark-native") => Some((Engine::Native, false)),
+        Some("benchmark-native-variants") => Some((Engine::Native, true)),
         _ => None,
     };
-    if let Some(engine) = benchmark_engine {
+    if let Some((engine, include_variants)) = benchmark_engine {
         if args.len() != 5 {
             std::process::exit(2);
         }
         let output = Path::new(&args[4]);
-        if let Err(error) = benchmark::run(engine, Path::new(&args[2]), Path::new(&args[3]), output)
-        {
+        if let Err(error) = benchmark::run(
+            engine,
+            include_variants,
+            Path::new(&args[2]),
+            Path::new(&args[3]),
+            output,
+        ) {
             let diagnostic = output.with_extension("error.txt");
             let _ = std::fs::write(diagnostic, error);
             std::process::exit(1);

@@ -18,7 +18,7 @@ impl Metric {
     fn name(self) -> &'static str {
         match self {
             Self::OverallRecall => "Overall recall",
-            Self::ActiveRecall => "Exact-handle recall",
+            Self::ActiveRecall => "Active recall",
             Self::Precision => "Precision",
             Self::TimeoutRate => "Case timeout rate",
         }
@@ -59,6 +59,7 @@ struct Run {
     engine: String,
     cohort: Cohort,
     scores: Value,
+    tier_scores: Value,
     source_order: SystemTime,
     attempts: usize,
     timeouts: usize,
@@ -114,6 +115,7 @@ impl Run {
                 timeout: report["request_timeout_seconds"].as_u64()?,
             },
             scores: Value::Object(scores.clone()),
+            tier_scores: report["tier_scores"].clone(),
             source_order,
             attempts,
             timeouts,
@@ -243,6 +245,14 @@ impl Dashboard {
             .iter()
             .rev()
             .find(|run| run.cohort == current.cohort);
+        ui.label(format!("Active tiers: {}", current.cohort.tiers.join(", ")));
+        if current.tier_scores.is_object() {
+            ui.label(format!(
+                "Exact-handle recall {} · Variant recall {}",
+                percent(current.tier_scores["exact_handle"]["recall"].as_f64()),
+                percent(current.tier_scores["handle_variant"]["recall"].as_f64())
+            ));
+        }
         ui.add_space(12.0);
         ui.heading(format!("v{} · {}", current.version, current.engine));
         ui.horizontal_wrapped(|ui| {
@@ -315,7 +325,7 @@ impl Dashboard {
                         "Version",
                         "Engine",
                         "Overall recall",
-                        "Exact-handle recall",
+                        "Active recall",
                         "Precision",
                         "Timeouts",
                     ] {

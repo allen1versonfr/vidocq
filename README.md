@@ -42,6 +42,16 @@ Use the same dataset and pinned checksum for both benchmark runs. Pick separate 
 
 Compare both reports in Benchmarks. Recall uses the same fixed answer key for each engine. Duration depends on how many platform checks an engine attempts. The native API checks use the [GitHub user endpoint](https://docs.github.com/en/rest/users/users#get-a-user), [GitLab Users API](https://docs.gitlab.com/api/users/), and [Hacker News user API](https://github.com/HackerNews/API#users). Hacker News exposes users with public activity.
 
+## Username variants
+
+Enable Check suggested username variants on the Search page to search up to four additional handles per input. The local generator removes or substitutes existing separators and removes trailing digits. Results indicate whether the username was supplied or generated and record the source seed in JSON. Sherlock variant searches require a platform selection to limit network requests.
+
+Run the private evaluation with both exact-handle and handle-variant tiers enabled using the native engine.
+
+    Start-Process ./dist/Vidocq.exe -Wait -PassThru -ArgumentList 'benchmark-native-variants "C:/private/ground_truth.json" "C:/private/ground_truth.sha256" "C:/private/variants.json"'
+
+The fixed benchmark denominator is unchanged. New reports provide recall for each tier as well as combined active recall. Compare exact-handle recall across modes independently of the active-tier denominator.
+
 ## Private accuracy benchmark
 
 Pin the SHA-256 digest of the authorized source file once. Keep the source file, digest, and reports outside the checkout.

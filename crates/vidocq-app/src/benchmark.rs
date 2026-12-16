@@ -130,7 +130,7 @@ impl Case {
     }
 }
 
-fn score(case: &Case, rows: &[Value]) -> Result<(Counts, Value), String> {
+fn score(case: &Case, rows: &[Value], active_tiers: &[&str]) -> Result<(Counts, Value), String> {
     let found = rows
         .iter()
         .map(|row| key(&row["profile"]))
@@ -140,7 +140,7 @@ fn score(case: &Case, rows: &[Value]) -> Result<(Counts, Value), String> {
         eligible_active: case
             .confirmed
             .values()
-            .filter(|tier| *tier == "exact_handle")
+            .filter(|tier| active_tiers.contains(&tier.as_str()))
             .count() as u64,
         ..Counts::default()
     };
@@ -160,7 +160,7 @@ fn score(case: &Case, rows: &[Value]) -> Result<(Counts, Value), String> {
             add("seed_echoes", &profile, None);
         } else if let Some(tier) = case.confirmed.get(&profile) {
             counts.confirmed_found += 1;
-            counts.active_found += u64::from(tier == "exact_handle");
+            counts.active_found += u64::from(active_tiers.contains(&tier.as_str()));
             add("confirmed", &profile, Some(tier));
         } else if case.uncertain.contains(&profile) {
             counts.uncertain_found += 1;
@@ -179,6 +179,7 @@ fn score(case: &Case, rows: &[Value]) -> Result<(Counts, Value), String> {
 
 pub(crate) fn run(
     engine: super::Engine,
+    include_variants: bool,
     dataset: &Path,
     checksum: &Path,
     output: &Path,
@@ -203,6 +204,12 @@ pub(crate) fn run(
     if output.exists() {
         return Err("Choose a new report path.".into());
     }
+    let active_tiers = if include_variants {
+        &TIERS[..2]
+    } else {
+        &TIERS[..1]
+    };
+    let mut tier_counts = BTreeMap::<String, (u64, u64)>::new();
     let mut total = Counts::default();
     let mut reports = Vec::new();
     let mut complete = 0;
@@ -215,6 +222,7 @@ pub(crate) fn run(
         .map(platform_key)
         .collect();
     for case in cases {
+        let plan = super::variants::plan(&case.request.usernames, include_variants);
         let start = Instant::now();
         let (rows, unavailable, unfinished, checks, status) = if case.request.usernames.is_empty() {
             skipped += 1;
@@ -226,7 +234,7 @@ pub(crate) fn run(
                 "no_exact_handle_input".to_owned(),
             )
         } else {
-            match super::search(engine, &case.request, &cancel, false) {
+            match super::search(engine, &case.request, &cancel, false, include_variants) {
                 Ok(super::SearchOutput {
                     rows,
                     unavailable,
@@ -245,7 +253,7 @@ pub(crate) fn run(
                 Err(error) => (Vec::new(), 0, 0, Vec::new(), error),
             }
         };
-        let (counts, mut matches) = score(&case, &rows)?;
+        let (counts, mut matches) = score(&case, &rows, active_tiers)?;
         let check_by_profile: BTreeMap<_, _> = checks
             .iter()
             .map(|check| Ok((key(check)?, check)))
@@ -255,15 +263,18 @@ pub(crate) fn run(
                 text(missed, "platform")?.to_owned(),
                 text(missed, "identifier")?.to_owned(),
             );
-            let reason = if missed["tier"] != "exact_handle" {
+            let reason = if !active_tiers.contains(&text(missed, "tier")?) {
                 "tier_disabled"
-            } else if !case
-                .request
+            } else if !plan
                 .usernames
                 .iter()
                 .any(|name| name.to_lowercase() == profile.1)
             {
-                "username_not_in_inputs"
+                if include_variants {
+                    "username_not_generated"
+                } else {
+                    "username_not_in_inputs"
+                }
             } else if !catalog.contains(&profile.0) {
                 "platform_not_in_catalog"
             } else if let Some(check) = check_by_profile.get(&profile) {
@@ -276,6 +287,15 @@ pub(crate) fn run(
             };
             missed["reason"] = json!(reason);
         }
+        for tier in case.confirmed.values() {
+            tier_counts.entry(tier.clone()).or_default().0 += 1;
+        }
+        for matched in array(&matches, "confirmed")? {
+            tier_counts
+                .entry(text(matched, "tier")?.to_owned())
+                .or_default()
+                .1 += 1;
+        }
         total.eligible_confirmed += counts.eligible_confirmed;
         total.eligible_active += counts.eligible_active;
         total.confirmed_found += counts.confirmed_found;
@@ -284,14 +304,25 @@ pub(crate) fn run(
         total.unexpected += counts.unexpected;
         total.trap_violations += counts.trap_violations;
         reports.push(json!({
-            "id":case.id, "counts":counts, "scores":counts.scores(), "matches":matches,
+            "id":case.id, "planned_usernames":plan.usernames, "counts":counts, "scores":counts.scores(), "matches":matches,
             "status":status, "unavailable_checks":unavailable, "unfinished_checks":unfinished, "checks":checks, "elapsed_seconds":start.elapsed().as_secs_f64()
         }));
     }
+    let tier_scores: BTreeMap<_, _> = tier_counts
+        .into_iter()
+        .map(|(tier, (eligible, found))| {
+            (
+                tier,
+                json!({"eligible":eligible, "found":found, "recall":if eligible == 0 {
+            None
+        } else { Some(found as f64 / eligible as f64) }}),
+            )
+        })
+        .collect();
     let result = json!({
         "application_version":env!("CARGO_PKG_VERSION"), "engine":format!("{} {}", engine.name(), engine.version()), "catalog_size":catalog.len(),
         "network_policy":health["network_policy"],
-        "dataset_sha256":actual, "active_tiers":["exact_handle"], "request_timeout_seconds":120,
+        "dataset_sha256":actual, "active_tiers":active_tiers, "tier_scores":tier_scores, "variant_mode":include_variants, "request_timeout_seconds":120,
         "counts":total, "scores":total.scores(), "completed_cases":complete,
         "skipped_cases":skipped, "cases":reports
     });
@@ -337,7 +368,7 @@ mod tests {
             json!({"profile":{"platform":"Reddit","username":"uncertain"}}),
             json!({"profile":{"platform":"GitHub","username":"trap"}}),
         ];
-        let (counts, report) = score(&case, &rows).unwrap();
+        let (counts, report) = score(&case, &rows, &TIERS[..1]).unwrap();
         assert_eq!(counts.confirmed_found, 1);
         assert_eq!(counts.uncertain_found, 1);
         assert_eq!(counts.unexpected, 1);
