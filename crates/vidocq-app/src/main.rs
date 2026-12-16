@@ -441,7 +441,7 @@ impl eframe::App for App {
                     self.platforms = if self.engine == Engine::Sherlock {
                         "GitHub, Reddit"
                     } else {
-                        "GitHub, GitLab, Hacker News, Instagram"
+                        "GitHub, GitLab, Hacker News, Instagram, TikTok"
                     }
                     .into();
                 }

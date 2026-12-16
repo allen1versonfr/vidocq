@@ -29,7 +29,7 @@ Select a run to see overall and exact-handle recall, benchmark precision, and ca
 
 ## Experimental native engine
 
-Choose Native Rust (experimental) on the Search page to check GitHub, GitLab, Hacker News, and Instagram without starting a Python worker. Sherlock is the default and has a broader catalog. The native engine compares returned public identifiers against the supplied exact handle and uses Instagram's direct public profile metadata. Native requests have a twelve-second total timeout cap and a five-second connection cap.
+Choose Native Rust (experimental) on the Search page to check GitHub, GitLab, Hacker News, Instagram, and TikTok without starting a Python worker. Sherlock is the default and has a broader catalog. The native engine compares returned public identifiers against the supplied exact handle and uses public profile-page data for Instagram and TikTok. Native requests have a twelve-second total timeout cap and a five-second connection cap.
 
 Use the same dataset and pinned checksum for both benchmark runs. Pick separate local report paths.
 

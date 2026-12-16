@@ -19,13 +19,15 @@ enum Platform {
     GitLab,
     HackerNews,
     Instagram,
+    TikTok,
 }
 
-const PLATFORMS: [Platform; 4] = [
+const PLATFORMS: [Platform; 5] = [
     Platform::GitHub,
     Platform::GitLab,
     Platform::HackerNews,
     Platform::Instagram,
+    Platform::TikTok,
 ];
 
 impl Platform {
@@ -35,6 +37,7 @@ impl Platform {
             Self::GitLab => "GitLab",
             Self::HackerNews => "Hacker News",
             Self::Instagram => "Instagram",
+            Self::TikTok => "TikTok",
         }
     }
 
@@ -51,7 +54,7 @@ impl Platform {
                 "https://hacker-news.firebaseio.com/v0/user/{username}.json"
             ))
             .unwrap(),
-            Self::Instagram => Url::parse(&self.profile(username)).unwrap(),
+            Self::Instagram | Self::TikTok => Url::parse(&self.profile(username)).unwrap(),
         }
     }
 
@@ -61,6 +64,7 @@ impl Platform {
             Self::GitLab => format!("https://gitlab.com/{username}"),
             Self::HackerNews => format!("https://news.ycombinator.com/user?id={username}"),
             Self::Instagram => format!("https://www.instagram.com/{username}/"),
+            Self::TikTok => format!("https://www.tiktok.com/@{username}"),
         }
     }
 
@@ -94,7 +98,7 @@ impl Platform {
                     "indeterminate"
                 };
             }
-            Self::Instagram => return "indeterminate",
+            Self::Instagram | Self::TikTok => return "indeterminate",
         };
         if login.is_some_and(|login| login.eq_ignore_ascii_case(input)) {
             "match"
@@ -140,6 +144,33 @@ fn instagram_outcome(username: &str, html: &str) -> &'static str {
     }
 }
 
+fn tiktok_outcome(username: &str, html: &str) -> &'static str {
+    let document = scraper::Html::parse_document(html);
+    let selector = scraper::Selector::parse("script#__UNIVERSAL_DATA_FOR_REHYDRATION__").unwrap();
+    let Some(payload) = document.select(&selector).next() else {
+        return "indeterminate";
+    };
+    let Ok(data) = serde_json::from_str::<Value>(&payload.inner_html()) else {
+        return "indeterminate";
+    };
+    let detail = &data["__DEFAULT_SCOPE__"]["webapp.user-detail"];
+    let user = &detail["userInfo"]["user"];
+    match detail["statusCode"].as_u64() {
+        Some(0)
+            if user["uniqueId"]
+                .as_str()
+                .is_some_and(|id| id.eq_ignore_ascii_case(username))
+                && user["id"].as_str().is_some_and(|id| {
+                    !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())
+                }) =>
+        {
+            "match"
+        }
+        Some(10221) if user.is_null() => "not_found",
+        _ => "indeterminate",
+    }
+}
+
 fn valid(username: &str) -> bool {
     !matches!(username, "" | "." | "..")
         && username.len() <= 100
@@ -178,27 +209,33 @@ fn probe(client: &Client, platform: Platform, username: &str) -> (&'static str, 
     let code = response.status().as_u16();
     let outcome = match code {
         200 => {
-            let maximum = if matches!(platform, Platform::Instagram) {
+            let maximum = if matches!(platform, Platform::Instagram | Platform::TikTok) {
                 2 * 1024 * 1024
             } else {
                 MAX_RESPONSE_BYTES
             };
             let mut bytes = Vec::new();
             match response.take(maximum + 1).read_to_end(&mut bytes) {
-                Ok(_)
-                    if bytes.len() as u64 <= maximum && matches!(platform, Platform::Instagram) =>
-                {
-                    std::str::from_utf8(&bytes)
-                        .map_or("indeterminate", |html| instagram_outcome(username, html))
-                }
-                Ok(_) if bytes.len() as u64 <= maximum => serde_json::from_slice::<Value>(&bytes)
-                    .map_or("indeterminate", |body| platform.decode(username, &body)),
+                Ok(_) if bytes.len() as u64 <= maximum => match platform {
+                    Platform::Instagram => std::str::from_utf8(&bytes)
+                        .map_or("indeterminate", |html| instagram_outcome(username, html)),
+                    Platform::TikTok => std::str::from_utf8(&bytes)
+                        .map_or("indeterminate", |html| tiktok_outcome(username, html)),
+                    _ => serde_json::from_slice::<Value>(&bytes)
+                        .map_or("indeterminate", |body| platform.decode(username, &body)),
+                },
                 Ok(_) => "indeterminate",
                 Err(error) if error.kind() == std::io::ErrorKind::TimedOut => "request_timeout",
                 Err(_) => "network_error",
             }
         }
-        404 if matches!(platform, Platform::GitHub | Platform::Instagram) => "not_found",
+        404 if matches!(
+            platform,
+            Platform::GitHub | Platform::Instagram | Platform::TikTok
+        ) =>
+        {
+            "not_found"
+        }
         410 if matches!(platform, Platform::Instagram) => "not_found",
         300..=399
             if matches!(platform, Platform::Instagram)
@@ -246,7 +283,9 @@ pub fn search(request: &SearchRequest, cancel: &AtomicBool) -> Result<Value, Str
             .iter()
             .any(|platform| requested.eq_ignore_ascii_case(platform.name()))
     }) {
-        return Err("Native Rust supports GitHub, GitLab, Hacker News, and Instagram.".into());
+        return Err(
+            "Native Rust supports GitHub, GitLab, Hacker News, Instagram, and TikTok.".into(),
+        );
     }
     let timeout = u64::from(request.timeout_seconds).max(1);
     let client = Client::builder()
@@ -300,6 +339,23 @@ pub fn search(request: &SearchRequest, cancel: &AtomicBool) -> Result<Value, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tiktok_validates_handle_and_missing_profile_status() {
+        let profile = r#"<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">
+{"__DEFAULT_SCOPE__":{"webapp.user-detail":{"statusCode":0,"userInfo":{"user":{"uniqueId":"example","id":"123"}}}}}
+</script>"#;
+        let missing = r#"<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__">
+{"__DEFAULT_SCOPE__":{"webapp.user-detail":{"statusCode":10221}}}
+</script>"#;
+        assert_eq!(tiktok_outcome("Example", profile), "match");
+        assert_eq!(tiktok_outcome("different", profile), "indeterminate");
+        assert_eq!(tiktok_outcome("example", missing), "not_found");
+        assert_eq!(
+            tiktok_outcome("example", "<title>TikTok</title>"),
+            "indeterminate"
+        );
+    }
 
     #[test]
     fn instagram_requires_exact_profile_metadata() {
