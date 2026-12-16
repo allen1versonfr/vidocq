@@ -215,10 +215,11 @@ pub fn run(dataset: &Path, checksum: &Path, output: &Path) -> Result<(), String>
         .collect();
     for case in cases {
         let start = Instant::now();
-        let (rows, unavailable, checks, status) = if case.request.usernames.is_empty() {
+        let (rows, unavailable, unfinished, checks, status) = if case.request.usernames.is_empty() {
             skipped += 1;
             (
                 Vec::new(),
+                0,
                 0,
                 Vec::new(),
                 "no_exact_handle_input".to_owned(),
@@ -228,12 +229,19 @@ pub fn run(dataset: &Path, checksum: &Path, output: &Path) -> Result<(), String>
                 Ok(super::SearchOutput {
                     rows,
                     unavailable,
+                    unfinished,
+                    timed_out,
                     checks,
                 }) => {
-                    complete += 1;
-                    (rows, unavailable, checks, "complete".to_owned())
+                    let status = if timed_out {
+                        "partial_timeout"
+                    } else {
+                        complete += 1;
+                        "complete"
+                    };
+                    (rows, unavailable, unfinished, checks, status.to_owned())
                 }
-                Err(error) => (Vec::new(), 0, Vec::new(), error),
+                Err(error) => (Vec::new(), 0, 0, Vec::new(), error),
             }
         };
         let (counts, mut matches) = score(&case, &rows)?;
@@ -260,6 +268,8 @@ pub fn run(dataset: &Path, checksum: &Path, output: &Path) -> Result<(), String>
             } else if let Some(check) = check_by_profile.get(&profile) {
                 missed["http_status"] = check["http_status"].clone();
                 text(check, "outcome")?
+            } else if status == "partial_timeout" {
+                "check_unfinished"
             } else {
                 "check_missing"
             };
@@ -274,7 +284,7 @@ pub fn run(dataset: &Path, checksum: &Path, output: &Path) -> Result<(), String>
         total.trap_violations += counts.trap_violations;
         reports.push(json!({
             "id":case.id, "counts":counts, "scores":counts.scores(), "matches":matches,
-            "status":status, "unavailable_checks":unavailable, "checks":checks, "elapsed_seconds":start.elapsed().as_secs_f64()
+            "status":status, "unavailable_checks":unavailable, "unfinished_checks":unfinished, "checks":checks, "elapsed_seconds":start.elapsed().as_secs_f64()
         }));
     }
     let result = json!({

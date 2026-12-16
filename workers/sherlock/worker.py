@@ -1,4 +1,5 @@
 import contextlib
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import re
 from html.parser import HTMLParser
@@ -15,7 +16,7 @@ from sherlock_project.sherlock import sherlock
 from sherlock_project.sites import SitesInformation
 
 
-def execute(request):
+def execute(request, emit=None):
     catalog_path = Path(sherlock_project.__file__).parent / "resources" / "data.json"
     catalog = {
         site.name: site.information
@@ -29,6 +30,8 @@ def execute(request):
         import requests
 
         def respond(session, method, url, **kwargs):
+            if request.get("fixture_stall") and "reddit.com" in (url or ""):
+                __import__("time").sleep(60)
             response = requests.Response()
             response.status_code = 200
             response.url = url
@@ -38,8 +41,8 @@ def execute(request):
             return response
 
         with patch.object(requests.Session, "request", respond):
-            return search(request, catalog)
-    return search(request, catalog)
+            return search(request, catalog, emit)
+    return search(request, catalog, emit)
 
 
 def classify(status, http_status):
@@ -110,53 +113,69 @@ def instagram_check(username, timeout):
         return "network_error", None, url
 
 
-def search(request, catalog):
+def check_site(username, name, site, timeout):
+    if name == "Instagram":
+        outcome, http_status, url = instagram_check(username, timeout)
+    else:
+        result = sherlock(username, {name: dict(site)}, QueryNotify(), timeout=timeout)[name]
+        raw_status = result.get("http_status")
+        http_status = raw_status if isinstance(raw_status, int) else None
+        outcome = classify(result["status"].status, http_status)
+        url = result["url_user"]
+
+    check = {"platform": name, "username": username, "outcome": outcome, "http_status": http_status}
+    if name == "Instagram":
+        check["probe"] = "instagram_public_page"
+    profile = {"platform": name, "username": username, "url": url} if outcome == "match" else None
+    return check, profile
+
+
+def search(request, catalog, emit=None):
     wanted = {name.casefold() for name in request["platforms"]}
     sites = {name: site for name, site in catalog.items()
              if not wanted or name.casefold() in wanted}
     if not sites or wanted - {name.casefold() for name in sites}:
         raise ValueError("Unknown platform or empty catalog")
+    usernames = request["usernames"]
+    if emit:
+        emit({"planned_checks": len(usernames) * len(sites)})
+
     profiles = []
-    inactive = 0
     checks = []
-    check_instagram = sites.pop("Instagram", None) is not None
-    for username in request["usernames"]:
-        if check_instagram:
-            outcome, http_status, url = instagram_check(username, request["timeout_seconds"])
-            checks.append({
-                "platform": "Instagram", "username": username, "outcome": outcome,
-                "http_status": http_status, "probe": "instagram_public_page",
-            })
-            if outcome == "match":
-                profiles.append({"platform": "Instagram", "username": username, "url": url})
-            elif outcome != "not_found":
-                inactive += 1
-        if not sites:
-            continue
-        results = sherlock(username, sites, QueryNotify(), timeout=request["timeout_seconds"])
-        for name, result in results.items():
-            status = result["status"].status
-            http_status = result.get("http_status")
-            outcome = classify(status, http_status)
-            checks.append({
-                "platform": name,
-                "username": username,
-                "outcome": outcome,
-                "http_status": http_status if isinstance(http_status, int) else None,
-            })
-            if outcome == "match":
-                profiles.append({"platform": name, "username": username, "url": result["url_user"]})
-            elif outcome != "not_found":
-                inactive += 1
-    return {"profiles": profiles, "unavailable": inactive, "checks": checks}
+    with ThreadPoolExecutor(max_workers=min(20, len(sites))) as executor:
+        for username in usernames:
+            futures = {
+                executor.submit(check_site, username, name, site, request["timeout_seconds"]): name
+                for name, site in sites.items()
+            }
+            for future in as_completed(futures):
+                try:
+                    check, profile = future.result()
+                except Exception as error:
+                    check = {"platform": futures[future], "username": username,
+                             "outcome": "worker_error", "http_status": None,
+                             "error_type": type(error).__name__}
+                    profile = None
+                checks.append(check)
+                if profile is not None:
+                    profiles.append(profile)
+                if emit:
+                    emit({"check": check, "profile": profile})
+    unavailable = sum(check["outcome"] not in ("match", "not_found") for check in checks)
+    return {"profiles": profiles, "unavailable": unavailable, "checks": checks}
 
 
 if __name__ == "__main__":
     try:
         request = json.load(sys.stdin)
+        wire = sys.stdout
+
+        def emit_event(event):
+            print(json.dumps(event), file=wire, flush=True)
+
         with contextlib.redirect_stdout(sys.stderr):
-            response = execute(request)
-        print(json.dumps(response))
+            response = execute(request, emit_event if request.get("stream") else None)
+        emit_event(response)
     except Exception as error:
-        print(json.dumps({"error": str(error)}))
+        print(json.dumps({"error": str(error)}), flush=True)
         sys.exit(1)

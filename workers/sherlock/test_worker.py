@@ -1,4 +1,5 @@
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import requests
@@ -57,12 +58,22 @@ class InstagramTests(unittest.TestCase):
 
     def test_instagram_is_removed_from_sherlocks_probe_list(self):
         request = {"usernames": ["example"], "platforms": [], "timeout_seconds": 120}
-        with patch("worker.instagram_check", return_value=("blocked", 403, "")) as direct:
-            with patch("worker.sherlock", return_value={}) as sherlock:
-                result = search(request, {"Instagram": {}, "GitHub": {}})
+        github_result = {
+            "GitHub": {
+                "status": SimpleNamespace(status=QueryStatus.AVAILABLE),
+                "http_status": 404,
+                "url_user": "",
+            }
+        }
+        with (
+            patch("worker.instagram_check", return_value=("blocked", 403, "")) as direct,
+            patch("worker.sherlock", return_value=github_result) as sherlock,
+        ):
+            result = search(request, {"Instagram": {}, "GitHub": {}})
         direct.assert_called_once_with("example", 120)
         self.assertEqual(sherlock.call_args.args[1], {"GitHub": {}})
-        self.assertEqual(result["checks"][0]["probe"], "instagram_public_page")
+        instagram = next(check for check in result["checks"] if check["platform"] == "Instagram")
+        self.assertEqual(instagram["probe"], "instagram_public_page")
         self.assertEqual(result["unavailable"], 1)
 
     def test_blocked_and_missing_pages_are_distinct(self):

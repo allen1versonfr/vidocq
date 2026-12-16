@@ -1,22 +1,27 @@
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
-    io::{Read, Write},
+    io::{BufRead, BufReader, Write},
     os::windows::process::CommandExt,
     process::{Command, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
 
+const HIDDEN: u32 = 0x08000000;
+
 pub fn run(input: Value, cancel: &AtomicBool, limit: Duration) -> Result<Value, String> {
     const IMAGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/worker.exe"));
-    const HIDDEN: u32 = 0x08000000;
     if IMAGE.is_empty() {
         return Err("Sherlock is missing from this development build.".into());
     }
     let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
     let path = temp.path().join("sherlock.exe");
     std::fs::write(&path, IMAGE).map_err(|error| error.to_string())?;
+    let stream = input["stream"] == true;
     let mut child = Command::new(path)
         .current_dir(temp.path())
         .creation_flags(HIDDEN)
@@ -26,20 +31,31 @@ pub fn run(input: Value, cancel: &AtomicBool, limit: Duration) -> Result<Value, 
         .spawn()
         .map_err(|error| error.to_string())?;
     let mut stdin = child.stdin.take().unwrap();
-    let mut stdout = child.stdout.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
     let writer = thread::spawn(move || stdin.write_all(input.to_string().as_bytes()));
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let collected = Arc::clone(&events);
     let reader = thread::spawn(move || {
-        let mut output = Vec::new();
-        stdout.read_to_end(&mut output).map(|_| output)
+        let mut stdout = BufReader::new(stdout);
+        loop {
+            let mut line = Vec::new();
+            if stdout.read_until(b'\n', &mut line)? == 0 {
+                return Ok::<_, std::io::Error>(());
+            }
+            if let Ok(event) = serde_json::from_slice::<Value>(&line) {
+                collected.lock().unwrap().push(event);
+            }
+        }
     });
     let started = Instant::now();
-    loop {
+    let timed_out = loop {
         let status = child.try_wait();
         if matches!(status, Ok(Some(_))) {
-            break;
+            break false;
         }
         let cancelled = cancel.load(Ordering::Relaxed);
-        if cancelled || started.elapsed() >= limit || status.is_err() {
+        let timed_out = started.elapsed() >= limit;
+        if cancelled || timed_out || status.is_err() {
             let _ = Command::new("taskkill.exe")
                 .args(["/F", "/T", "/PID", &child.id().to_string()])
                 .creation_flags(HIDDEN)
@@ -48,24 +64,66 @@ pub fn run(input: Value, cancel: &AtomicBool, limit: Duration) -> Result<Value, 
                 .status();
             let _ = child.kill();
             let _ = child.wait();
-            return Err(if cancelled {
-                "Search cancelled."
-            } else {
-                "Sherlock stopped or timed out."
+            if cancelled {
+                return Err("Search cancelled.".into());
             }
-            .into());
+            if status.is_err() || !stream {
+                return Err("Sherlock stopped or timed out.".into());
+            }
+            break timed_out;
         }
         thread::sleep(Duration::from_millis(40));
+    };
+    if !timed_out {
+        let _ = writer.join();
+        reader
+            .join()
+            .map_err(|_| "Worker output reader failed.")?
+            .map_err(|error| error.to_string())?;
     }
-    let _ = writer.join();
-    let output = reader
-        .join()
-        .map_err(|_| "Worker output reader failed.")?
-        .map_err(|error| error.to_string())?;
-    let response: Value =
-        serde_json::from_slice(&output).map_err(|_| "Sherlock returned an invalid response.")?;
+    let mut events = events.lock().unwrap();
+    if timed_out {
+        if events
+            .last()
+            .is_some_and(|event| event["checks"].is_array())
+        {
+            return Ok(events.pop().unwrap());
+        }
+        return partial_report(&events);
+    }
+    let response = events
+        .pop()
+        .ok_or("Sherlock returned an invalid response.")?;
     if let Some(error) = response.get("error").and_then(Value::as_str) {
         return Err(error.into());
     }
     Ok(response)
+}
+
+fn partial_report(events: &[Value]) -> Result<Value, String> {
+    let planned = events
+        .iter()
+        .find_map(|event| event["planned_checks"].as_u64())
+        .ok_or("Sherlock timed out before it started its checks.")?;
+    let checks: Vec<_> = events
+        .iter()
+        .filter_map(|event| event.get("check"))
+        .collect();
+    let profiles: Vec<_> = events
+        .iter()
+        .filter_map(|event| event.get("profile"))
+        .filter(|profile| profile.is_object())
+        .collect();
+    let unfinished = planned.saturating_sub(checks.len() as u64);
+    let unavailable = checks
+        .iter()
+        .filter(|check| !matches!(check["outcome"].as_str(), Some("match" | "not_found")))
+        .count() as u64;
+    Ok(json!({
+        "profiles":profiles,
+        "checks":checks,
+        "unavailable":unavailable,
+        "unfinished_checks":unfinished,
+        "timed_out":true
+    }))
 }

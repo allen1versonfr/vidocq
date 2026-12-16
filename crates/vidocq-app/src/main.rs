@@ -25,6 +25,8 @@ use vidocq_core::{
 struct SearchOutput {
     rows: Vec<Value>,
     unavailable: u64,
+    unfinished: u64,
+    timed_out: bool,
     checks: Vec<Value>,
 }
 
@@ -35,6 +37,7 @@ fn search(
 ) -> Result<SearchOutput, String> {
     let mut input = serde_json::to_value(request).map_err(|error| error.to_string())?;
     input["fixture"] = json!(fixture);
+    input["stream"] = json!(true);
     let budget = Duration::from_secs(
         30 + u64::from(request.timeout_seconds) * request.usernames.len() as u64,
     );
@@ -64,6 +67,8 @@ fn search(
     Ok(SearchOutput {
         rows,
         unavailable,
+        unfinished: reply["unfinished_checks"].as_u64().unwrap_or_default(),
+        timed_out: reply["timed_out"] == true,
         checks,
     })
 }
@@ -111,11 +116,29 @@ fn smoke(report: &Path) -> Result<(), String> {
     {
         return Err("SQLite deletion check failed.".into());
     }
+    let partial = worker::run(
+        json!({
+            "usernames":["vidocqfixture"], "platforms":["GitHub","Reddit"],
+            "timeout_seconds":30, "fixture":true, "fixture_stall":true, "stream":true
+        }),
+        &stop,
+        Duration::from_secs(12),
+    )?;
+    if partial["timed_out"] != true
+        || partial["unfinished_checks"] != 1
+        || partial["checks"].as_array().map(Vec::len) != Some(1)
+        || partial["profiles"].as_array().map(Vec::len) != Some(1)
+        || partial["profiles"][0]["platform"] != "GitHub"
+    {
+        return Err(format!(
+            "Timeout failed to retain the completed check: {partial}"
+        ));
+    }
     stop.store(true, Ordering::Relaxed);
     if worker::run(json!({"health": true}), &stop, Duration::from_secs(10)).is_ok() {
         return Err("Worker cancellation check failed.".into());
     }
-    std::fs::write(report, json!({"status":"passed","worker":health["version"],"checks":["bundled catalog","offline Sherlock search","normalization","SQLite save/reopen/delete","cancellation"]}).to_string())
+    std::fs::write(report, json!({"status":"passed","worker":health["version"],"checks":["bundled catalog","offline Sherlock search","normalization","SQLite save/reopen/delete","partial timeout retention","cancellation"]}).to_string())
         .map_err(|error| error.to_string())
 }
 
@@ -240,13 +263,21 @@ impl App {
         let _ = task.thread.join();
         match result {
             Ok(SearchOutput {
-                rows, unavailable, ..
+                rows,
+                unavailable,
+                unfinished,
+                timed_out,
+                ..
             }) => {
                 self.status = format!(
                     "{} matches · {} unavailable checks",
                     rows.len(),
                     unavailable
                 );
+                if timed_out {
+                    self.status
+                        .push_str(&format!(" · Timed out with {unfinished} unfinished checks"));
+                }
                 if let Some(database) = &self.db
                     && let Err(error) =
                         history::save(database, &task.query, &json!(rows).to_string())
