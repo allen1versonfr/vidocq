@@ -27,6 +27,17 @@ Open Benchmarks and enter a local folder containing saved benchmark JSON reports
 
 Select a run to see overall and exact-handle recall, benchmark precision, and case timeouts. The summary shows percentage-point changes from the preceding comparable run. The selectable trend uses runs with the same dataset checksum, active tiers, and request timeout. Runs are ordered by file modification time. Skipped cases are excluded from the timeout rate. Older reports can omit unfinished-check counts.
 
+## Experimental native engine
+
+Choose Native Rust (experimental) on the Search page to check GitHub, GitLab, Hacker News, and Instagram without starting a Python worker. Sherlock is the default and has a broader catalog. The native engine compares returned public identifiers against the supplied exact handle and uses Instagram's direct public profile metadata. Native requests have a twelve-second total timeout cap and a five-second connection cap.
+
+Use the same dataset and pinned checksum for both benchmark runs. Pick separate local report paths.
+
+    Start-Process ./dist/Vidocq.exe -Wait -PassThru -ArgumentList 'benchmark "C:/private/ground_truth.json" "C:/private/ground_truth.sha256" "C:/private/sherlock.json"'
+    Start-Process ./dist/Vidocq.exe -Wait -PassThru -ArgumentList 'benchmark-native "C:/private/ground_truth.json" "C:/private/ground_truth.sha256" "C:/private/native.json"'
+
+Compare both reports in Benchmarks. Recall uses the same fixed answer key for each engine. Duration depends on how many platform checks an engine attempts. The native API checks use the [GitHub user endpoint](https://docs.github.com/en/rest/users/users#get-a-user), [GitLab Users API](https://docs.gitlab.com/api/users/), and [Hacker News user API](https://github.com/HackerNews/API#users). Hacker News exposes users with public activity.
+
 ## Private accuracy benchmark
 
 Pin the SHA-256 digest of the authorized source file once. Keep the source file, digest, and reports outside the checkout.

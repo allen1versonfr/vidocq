@@ -177,7 +177,12 @@ fn score(case: &Case, rows: &[Value]) -> Result<(Counts, Value), String> {
     Ok((counts, output))
 }
 
-pub fn run(dataset: &Path, checksum: &Path, output: &Path) -> Result<(), String> {
+pub(crate) fn run(
+    engine: super::Engine,
+    dataset: &Path,
+    checksum: &Path,
+    output: &Path,
+) -> Result<(), String> {
     let bytes = std::fs::read(dataset).map_err(|error| error.to_string())?;
     let actual = format!("{:x}", Sha256::digest(&bytes));
     let expected = std::fs::read_to_string(checksum).map_err(|error| error.to_string())?;
@@ -203,11 +208,7 @@ pub fn run(dataset: &Path, checksum: &Path, output: &Path) -> Result<(), String>
     let mut complete = 0;
     let mut skipped = 0;
     let cancel = AtomicBool::new(false);
-    let health = super::worker::run(
-        json!({"health":true}),
-        &cancel,
-        std::time::Duration::from_secs(45),
-    )?;
+    let health = engine.health(&cancel)?;
     let catalog: BTreeSet<_> = array(&health, "platforms")?
         .iter()
         .filter_map(Value::as_str)
@@ -225,7 +226,7 @@ pub fn run(dataset: &Path, checksum: &Path, output: &Path) -> Result<(), String>
                 "no_exact_handle_input".to_owned(),
             )
         } else {
-            match super::search(&case.request, &cancel, false) {
+            match super::search(engine, &case.request, &cancel, false) {
                 Ok(super::SearchOutput {
                     rows,
                     unavailable,
@@ -288,7 +289,7 @@ pub fn run(dataset: &Path, checksum: &Path, output: &Path) -> Result<(), String>
         }));
     }
     let result = json!({
-        "application_version":env!("CARGO_PKG_VERSION"), "engine":"Sherlock 0.16.2",
+        "application_version":env!("CARGO_PKG_VERSION"), "engine":format!("{} {}", engine.name(), engine.version()), "catalog_size":catalog.len(),
         "network_policy":health["network_policy"],
         "dataset_sha256":actual, "active_tiers":["exact_handle"], "request_timeout_seconds":120,
         "counts":total, "scores":total.scores(), "completed_cases":complete,

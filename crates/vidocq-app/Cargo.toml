@@ -1,6 +1,6 @@
 [package]
 name = "vidocq-app"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 
 [[bin]]
@@ -15,3 +15,6 @@ tempfile = "3"
 vidocq-core = { path = "../vidocq-core" }
 sha2 = "0.10"
 vidocq-benchmark = { path = "../vidocq-benchmark" }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+regex = "1"
+scraper = { version = "0.23", default-features = false }

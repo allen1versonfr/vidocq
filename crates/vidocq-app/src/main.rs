@@ -3,6 +3,7 @@
 mod benchmark;
 mod dashboard;
 mod history;
+mod native;
 mod worker;
 
 use std::{
@@ -23,6 +24,46 @@ use vidocq_core::{
     EngineSource, ProfileMatch, SearchRequest, normalize_discoveries, normalize_username,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Engine {
+    Sherlock,
+    Native,
+}
+
+impl Engine {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Sherlock => "Sherlock",
+            Self::Native => "Native Rust",
+        }
+    }
+
+    fn version(self) -> &'static str {
+        match self {
+            Self::Sherlock => "0.16.2",
+            Self::Native => env!("CARGO_PKG_VERSION"),
+        }
+    }
+
+    fn source(self) -> EngineSource {
+        EngineSource {
+            name: match self {
+                Self::Sherlock => "sherlock",
+                Self::Native => "native",
+            }
+            .into(),
+            version: self.version().into(),
+        }
+    }
+
+    fn health(self, cancel: &AtomicBool) -> Result<Value, String> {
+        match self {
+            Self::Sherlock => worker::run(json!({"health":true}), cancel, Duration::from_secs(45)),
+            Self::Native => Ok(native::health()),
+        }
+    }
+}
+
 struct SearchOutput {
     rows: Vec<Value>,
     unavailable: u64,
@@ -32,23 +73,26 @@ struct SearchOutput {
 }
 
 fn search(
+    engine: Engine,
     request: &SearchRequest,
     cancel: &AtomicBool,
     fixture: bool,
 ) -> Result<SearchOutput, String> {
-    let mut input = serde_json::to_value(request).map_err(|error| error.to_string())?;
-    input["fixture"] = json!(fixture);
-    input["stream"] = json!(true);
-    let budget = Duration::from_secs(
-        30 + u64::from(request.timeout_seconds) * request.usernames.len() as u64,
-    );
-    let mut reply = worker::run(input, cancel, budget)?;
+    let mut reply = match engine {
+        Engine::Sherlock => {
+            let mut input = serde_json::to_value(request).map_err(|error| error.to_string())?;
+            input["fixture"] = json!(fixture);
+            input["stream"] = json!(true);
+            let budget = Duration::from_secs(
+                30 + u64::from(request.timeout_seconds) * request.usernames.len() as u64,
+            );
+            worker::run(input, cancel, budget)?
+        }
+        Engine::Native => native::search(request, cancel)?,
+    };
     let profiles: Vec<ProfileMatch> =
         serde_json::from_value(reply["profiles"].take()).map_err(|error| error.to_string())?;
-    let source = EngineSource {
-        name: "sherlock".into(),
-        version: "0.16.2".into(),
-    };
+    let source = engine.source();
     let results = normalize_discoveries(
         profiles
             .into_iter()
@@ -61,9 +105,9 @@ fn search(
     };
     let unavailable = reply["unavailable"]
         .as_u64()
-        .ok_or("Missing Sherlock availability count.")?;
+        .ok_or("Missing engine availability count.")?;
     let Value::Array(checks) = reply["checks"].take() else {
-        return Err("Invalid Sherlock check diagnostics.".into());
+        return Err("Invalid engine check diagnostics.".into());
     };
     Ok(SearchOutput {
         rows,
@@ -91,7 +135,7 @@ fn smoke(report: &Path) -> Result<(), String> {
     };
     let SearchOutput {
         rows, unavailable, ..
-    } = search(&request, &stop, true)?;
+    } = search(Engine::Sherlock, &request, &stop, true)?;
     if rows.len() != 1
         || rows[0]["profile"]["url"] != "https://www.github.com/vidocqfixture"
         || rows[0]["identity_status"] != "unverified"
@@ -166,6 +210,7 @@ struct Task {
 struct App {
     page: Page,
     names: String,
+    engine: Engine,
     platforms: String,
     timeout: u32,
     filter: String,
@@ -202,6 +247,7 @@ impl App {
         Self {
             page,
             names: String::new(),
+            engine: Engine::Sherlock,
             platforms: "GitHub, Reddit".into(),
             timeout: 10,
             filter: String::new(),
@@ -251,8 +297,9 @@ impl App {
         let thread_cancel = Arc::clone(&cancel);
         let (sender, message) = mpsc::channel();
         let repaint = ctx.clone();
+        let engine = self.engine;
         let thread = thread::spawn(move || {
-            let _ = sender.send(search(&request, &thread_cancel, false));
+            let _ = sender.send(search(engine, &request, &thread_cancel, false));
             repaint.request_repaint();
         });
         self.task = Some(Task {
@@ -374,6 +421,30 @@ impl eframe::App for App {
                         .hint_text("One username per line")
                         .desired_width(410.0),
                 );
+                ui.label("Discovery engine");
+                let previous = self.engine;
+                egui::ComboBox::from_id_salt("discovery_engine")
+                    .selected_text(if self.engine == Engine::Sherlock {
+                        "Sherlock"
+                    } else {
+                        "Native Rust (experimental)"
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.engine, Engine::Sherlock, "Sherlock");
+                        ui.selectable_value(
+                            &mut self.engine,
+                            Engine::Native,
+                            "Native Rust (experimental)",
+                        );
+                    });
+                if previous != self.engine {
+                    self.platforms = if self.engine == Engine::Sherlock {
+                        "GitHub, Reddit"
+                    } else {
+                        "GitHub, GitLab, Hacker News, Instagram"
+                    }
+                    .into();
+                }
                 ui.label("Platforms");
                 ui.add(
                     egui::TextEdit::singleline(&mut self.platforms)
@@ -381,7 +452,7 @@ impl eframe::App for App {
                         .desired_width(410.0),
                 );
                 if ui
-                    .add_enabled(self.task.is_none(), egui::Button::new("Search Sherlock"))
+                    .add_enabled(self.task.is_none(), egui::Button::new("Search"))
                     .clicked()
                 {
                     self.start(ctx);
@@ -454,7 +525,11 @@ impl eframe::App for App {
                                 let url = field(row, "url");
                                 ui.label(field(row, "platform"));
                                 ui.label(field(row, "username"));
-                                ui.label("Sherlock");
+                                ui.label(match row["sources"][0]["name"].as_str() {
+                                    Some("native") => "Native Rust",
+                                    Some("sherlock") => "Sherlock",
+                                    _ => "Unknown",
+                                });
                                 ui.horizontal(|ui| {
                                     ui.hyperlink_to("Open", url);
                                     if ui.button("Copy URL").clicked() {
@@ -532,12 +607,18 @@ impl eframe::App for App {
 
 fn main() -> eframe::Result {
     let args: Vec<_> = std::env::args_os().collect();
-    if args.get(1).is_some_and(|arg| arg == "benchmark") {
+    let benchmark_engine = match args.get(1).and_then(|arg| arg.to_str()) {
+        Some("benchmark") => Some(Engine::Sherlock),
+        Some("benchmark-native") => Some(Engine::Native),
+        _ => None,
+    };
+    if let Some(engine) = benchmark_engine {
         if args.len() != 5 {
             std::process::exit(2);
         }
         let output = Path::new(&args[4]);
-        if let Err(error) = benchmark::run(Path::new(&args[2]), Path::new(&args[3]), output) {
+        if let Err(error) = benchmark::run(engine, Path::new(&args[2]), Path::new(&args[3]), output)
+        {
             let diagnostic = output.with_extension("error.txt");
             let _ = std::fs::write(diagnostic, error);
             std::process::exit(1);
