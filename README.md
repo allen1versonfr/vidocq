@@ -104,3 +104,15 @@ Run the separate synthetic timeline regression with an unused report path.
     Start-Process ./dist/Vidocq.exe -Wait -PassThru -ArgumentList 'benchmark-account-evidence-fixture "C:/private/account-evidence-fixture.json"'
 
 The fixture measures retrieval of source observations for the requested account URL, including duplicate records, conflicting statuses and unrelated account URLs. Its denominator is independent of the private username benchmark.
+
+## Phone formatting (experimental)
+
+Open Phone formatting to normalize two supplied international-format telephone numbers and compare their digit sequences locally. Include a leading `+` and country code. The formatting check follows the 15-digit maximum from [ITU-T E.164](https://www.itu.int/rec/T-REC-E.164/en). Country-specific numbering plans, number assignment, ownership and reachability require independent verification.
+
+The app rejects malformed inputs and extensions instead of silently combining digits. These inputs remain in memory until cleared or the app exits.
+
+Run the independent offline fixture with an unused report path.
+
+    Start-Process ./dist/Vidocq.exe -Wait -PassThru -ArgumentList 'benchmark-phone-fixture "C:/private/phone-fixture.json"'
+
+The fixture uses the [NANPA reserved fictional number range](https://www.nanpa.com/numbering/555-line-numbers) and malformed input strings. It evaluates equivalent formatting, different numbers and rejected inputs. Its scores use a separate denominator from the account discovery benchmark.
