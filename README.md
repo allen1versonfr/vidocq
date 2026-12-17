@@ -12,7 +12,7 @@ Open Diagnostics to check Sherlock startup, native engine availability, the loca
 
 ## Updating Vidocq
 
-Open Settings and select Check for updates. If GitHub has a newer stable release, select Install update to download and verify the Windows executable, replace the existing file, and restart Vidocq. The update needs write access next to the current EXE. A Vidocq-rollback folder beside the EXE holds the previous version and any installation error.
+Open Settings and select Check for updates. If GitHub has a newer stable release, select Install update to download and verify the Windows executable, replace the existing file, and restart Vidocq. The update needs write access next to the current EXE. Open release notes before installing if desired. Roll back can restore a locally verified older backup or download the previous stable GitHub release. Each operation requires confirmation and waits for the previous process to exit. A Vidocq-rollback folder beside the EXE holds the previous version, its checksum, and the installation result.
 
 ## Build and test
 

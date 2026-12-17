@@ -665,10 +665,14 @@ fn main() -> eframe::Result {
         .get(1)
         .is_some_and(|arg| arg == "--apply-github-update")
     {
-        if args.len() != 5 {
+        if !matches!(args.len(), 5 | 6) {
             std::process::exit(2);
         }
-        updater::apply(&args[2], &args[3], &args[4]);
+        let parent = args
+            .get(5)
+            .and_then(|arg| arg.to_str())
+            .and_then(|pid| pid.parse().ok());
+        updater::apply(&args[2], &args[3], &args[4], parent);
         return Ok(());
     }
     if args.get(1).is_some_and(|arg| arg == "compare-benchmarks") {
