@@ -54,7 +54,7 @@ Run the private evaluation with both exact-handle and handle-variant tiers enabl
 
     Start-Process ./dist/Vidocq.exe -Wait -PassThru -ArgumentList 'benchmark-native-variants "C:/private/ground_truth.json" "C:/private/ground_truth.sha256" "C:/private/variants.json"'
 
-Use benchmark-native-expanded-variants to evaluate the wider experimental candidate rules separately. Reports record the variant policy. The fixed benchmark denominator is unchanged. New reports provide recall for each tier as well as combined active recall. Compare exact-handle recall across modes independently of the active-tier denominator.
+Use benchmark-variants for a conservative full-catalog Sherlock evaluation, or benchmark-native-expanded-variants to evaluate the wider native experimental candidate rules separately. Reports record the variant policy. The fixed benchmark denominator is unchanged. New reports provide recall for each tier as well as combined active recall. Compare exact-handle recall across modes independently of the active-tier denominator.
 
 ## Engine evaluation
 

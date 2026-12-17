@@ -741,6 +741,7 @@ fn main() -> eframe::Result {
     }
     let benchmark_engine = match args.get(1).and_then(|arg| arg.to_str()) {
         Some("benchmark") => Some((Engine::Sherlock, variants::Mode::Off)),
+        Some("benchmark-variants") => Some((Engine::Sherlock, variants::Mode::Conservative)),
         Some("benchmark-native") => Some((Engine::Native, variants::Mode::Off)),
         Some("benchmark-native-variants") => Some((Engine::Native, variants::Mode::Conservative)),
         Some("benchmark-native-expanded-variants") => {
