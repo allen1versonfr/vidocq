@@ -90,3 +90,17 @@ Run the separate offline synthetic fixture evaluation with an unused report path
     Start-Process ./dist/Vidocq.exe -Wait -PassThru -ArgumentList 'benchmark-directory-fixture "C:/private/directory-fixture.json"'
 
 The directory fixture has its own denominator. The existing account benchmark retains its fixed denominator.
+
+## Account evidence (experimental)
+
+Open Account evidence to review local, dated observations of a supplied authorized account. Import a JSON array such as this synthetic example.
+
+    [{"account_url":"https://example.invalid/account-a","observed_on":"2025-03-01","status":"present","source_url":"https://example.invalid/source-one"}]
+
+Use valid dates in YYYY-MM-DD format and one of the statuses `present`, `unavailable` or `uncertain`. The timeline uses the supplied account URL, orders observations newest first, removes identical rows and flags dates with both present and unavailable observations. Verify the supplied source URLs independently. The directory and timeline files are local inputs.
+
+Run the separate synthetic timeline regression with an unused report path.
+
+    Start-Process ./dist/Vidocq.exe -Wait -PassThru -ArgumentList 'benchmark-account-evidence-fixture "C:/private/account-evidence-fixture.json"'
+
+The fixture measures retrieval of source observations for the requested account URL, including duplicate records, conflicting statuses and unrelated account URLs. Its denominator is independent of the private username benchmark.

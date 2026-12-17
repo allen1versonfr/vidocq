@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod account_evidence;
 mod benchmark;
 mod dashboard;
 mod diagnostics;
@@ -274,6 +275,7 @@ enum Page {
     Settings,
     Diagnostics,
     Directory,
+    AccountEvidence,
 }
 
 type SearchResult = Result<SearchOutput, String>;
@@ -304,6 +306,7 @@ struct App {
     export_path: String,
     dashboard: dashboard::Dashboard,
     directory: directory::DirectoryPanel,
+    account_evidence: account_evidence::AccountEvidencePanel,
     updates: updater::UpdatePanel,
     diagnostics: diagnostics::Diagnostics,
 }
@@ -346,6 +349,7 @@ impl App {
             export_path: String::new(),
             dashboard: dashboard::Dashboard::new(report_folder.clone()),
             directory: directory::DirectoryPanel::default(),
+            account_evidence: account_evidence::AccountEvidencePanel::default(),
             updates: updater::UpdatePanel::default(),
             diagnostics: diagnostics::Diagnostics::new(report_folder),
         }
@@ -499,6 +503,7 @@ impl eframe::App for App {
                     (Page::Settings, "Settings"),
                     (Page::Diagnostics, "Diagnostics"),
                     (Page::Directory, "Business directory"),
+                    (Page::AccountEvidence, "Account evidence"),
                 ] {
                     ui.selectable_value(&mut self.page, page, label);
                 }
@@ -702,6 +707,7 @@ impl eframe::App for App {
             }
             Page::Benchmarks => self.dashboard.show(ui),
             Page::Directory => self.directory.show(ui),
+            Page::AccountEvidence => self.account_evidence.show(ui),
             Page::Settings => {
                 ui.heading("Settings");
                 ui.add(
@@ -745,15 +751,19 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
-    if args
-        .get(1)
-        .is_some_and(|arg| arg == "benchmark-directory-fixture")
-    {
+    if args.get(1).is_some_and(|arg| {
+        arg == "benchmark-directory-fixture" || arg == "benchmark-account-evidence-fixture"
+    }) {
         if args.len() != 3 {
             std::process::exit(2);
         }
         let output = Path::new(&args[2]);
-        let result = directory::fixture_report().and_then(|report| {
+        let fixture = if args[1] == "benchmark-account-evidence-fixture" {
+            account_evidence::fixture_report()
+        } else {
+            directory::fixture_report()
+        };
+        let result = fixture.and_then(|report| {
             use std::io::Write;
             let mut file = std::fs::OpenOptions::new()
                 .write(true)
