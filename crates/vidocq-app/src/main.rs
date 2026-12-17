@@ -82,9 +82,9 @@ fn search(
     request: &SearchRequest,
     cancel: &AtomicBool,
     fixture: bool,
-    include_variants: bool,
+    variant_mode: variants::Mode,
 ) -> Result<SearchOutput, String> {
-    let plan = variants::plan(&request.usernames, include_variants);
+    let plan = variants::plan(&request.usernames, variant_mode);
     let mut query = request.clone();
     query.usernames = plan.usernames;
     let mut reply = match engine {
@@ -169,7 +169,7 @@ fn smoke(report: &Path) -> Result<(), String> {
     };
     let SearchOutput {
         rows, unavailable, ..
-    } = search(Engine::Sherlock, &request, &stop, true, false)?;
+    } = search(Engine::Sherlock, &request, &stop, true, variants::Mode::Off)?;
     if rows.len() != 1
         || rows[0]["profile"]["url"] != "https://www.github.com/vidocqfixture"
         || rows[0]["identity_status"] != "unverified"
@@ -200,7 +200,13 @@ fn smoke(report: &Path) -> Result<(), String> {
         platforms: vec!["GitHub".into()],
         timeout_seconds: 5,
     };
-    let variant = search(Engine::Sherlock, &variant_request, &stop, true, true)?;
+    let variant = search(
+        Engine::Sherlock,
+        &variant_request,
+        &stop,
+        true,
+        variants::Mode::Conservative,
+    )?;
     if !variant.rows.iter().any(|row| {
         row["profile"]["username"] == "samplename42"
             && row["discovery_method"] == "handle_variant"
@@ -208,6 +214,25 @@ fn smoke(report: &Path) -> Result<(), String> {
             && row["identity_status"] == "unverified"
     }) {
         return Err("The variant pipeline did not preserve its seed provenance.".into());
+    }
+    let expanded_request = SearchRequest {
+        usernames: vec!["CamelCase".into()],
+        platforms: vec!["GitHub".into()],
+        timeout_seconds: 5,
+    };
+    let expanded = search(
+        Engine::Sherlock,
+        &expanded_request,
+        &stop,
+        true,
+        variants::Mode::Expanded,
+    )?;
+    if !expanded.rows.iter().any(|row| {
+        row["profile"]["username"] == "Camel-Case"
+            && row["discovery_method"] == "handle_variant"
+            && row["derived_from"] == json!(["CamelCase"])
+    }) {
+        return Err("Expanded variant discovery failed its offline check.".into());
     }
     let partial = worker::run(
         json!({
@@ -235,7 +260,7 @@ fn smoke(report: &Path) -> Result<(), String> {
     if usage["sampled"] != true || usage["peak_resident_bytes"].as_u64().unwrap_or(0) == 0 {
         return Err("Resource sampling did not find the running Vidocq process.".into());
     }
-    std::fs::write(report, json!({"resources":usage,"status":"passed","worker":health["version"],"checks":["bundled catalog","platform checkbox catalogs","offline Sherlock search","normalization","variant provenance","SQLite save/reopen/delete","partial timeout retention","cancellation","resource sampling"]}).to_string())
+    std::fs::write(report, json!({"resources":usage,"status":"passed","worker":health["version"],"checks":["bundled catalog","platform checkbox catalogs","offline Sherlock search","normalization","variant provenance","expanded variants","SQLite save/reopen/delete","partial timeout retention","cancellation","resource sampling"]}).to_string())
         .map_err(|error| error.to_string())
 }
 
@@ -265,6 +290,7 @@ struct App {
     names: String,
     engine: Engine,
     include_variants: bool,
+    expanded_variants: bool,
     platforms: platforms::PlatformPicker,
     timeout: u32,
     filter: String,
@@ -305,6 +331,7 @@ impl App {
             names: String::new(),
             engine: Engine::Sherlock,
             include_variants: false,
+            expanded_variants: false,
             platforms: platforms::PlatformPicker::new(),
             timeout: 10,
             filter: String::new(),
@@ -355,14 +382,20 @@ impl App {
         let (sender, message) = mpsc::channel();
         let repaint = ctx.clone();
         let engine = self.engine;
-        let include_variants = self.include_variants;
+        let variant_mode = if !self.include_variants {
+            variants::Mode::Off
+        } else if self.expanded_variants {
+            variants::Mode::Expanded
+        } else {
+            variants::Mode::Conservative
+        };
         let thread = thread::spawn(move || {
             let _ = sender.send(search(
                 engine,
                 &request,
                 &thread_cancel,
                 false,
-                include_variants,
+                variant_mode,
             ));
             repaint.request_repaint();
         });
@@ -506,13 +539,24 @@ impl eframe::App for App {
                             "Native Rust (experimental)",
                         );
                     });
-                ui.checkbox(&mut self.include_variants, "Check suggested username variants");
+                ui.checkbox(
+                    &mut self.include_variants,
+                    "Check suggested username variants",
+                );
                 if self.include_variants {
-                    ui.weak("Up to four separator or trailing-number variants per input. Matches remain unverified.");
+                    ui.checkbox(&mut self.expanded_variants, "Expanded candidates (experimental)");
+                    ui.weak(if self.expanded_variants {
+                        "Up to ten candidates; broader coverage can produce additional unrelated leads."
+                    } else {
+                        "Up to four high-priority structural candidates."
+                    });
                 }
                 self.platforms.show(ui, self.engine);
                 if ui
-                    .add_enabled(self.task.is_none() && !self.platforms.selected(self.engine).is_empty(), egui::Button::new("Search"))
+                    .add_enabled(
+                        self.task.is_none() && !self.platforms.selected(self.engine).is_empty(),
+                        egui::Button::new("Search"),
+                    )
                     .clicked()
                 {
                     self.start(ctx);
@@ -576,7 +620,8 @@ impl eframe::App for App {
                         .striped(true)
                         .spacing([18.0, 7.0])
                         .show(ui, |ui| {
-                            for label in ["Platform", "Username", "Engine", "Method", "Profile", ""] {
+                            for label in ["Platform", "Username", "Engine", "Method", "Profile", ""]
+                            {
                                 ui.strong(label);
                             }
                             ui.end_row();
@@ -590,7 +635,11 @@ impl eframe::App for App {
                                     Some("sherlock") => "Sherlock",
                                     _ => "Unknown",
                                 });
-                                ui.label(if row["discovery_method"] == "handle_variant" { "Variant" } else { "Exact" });
+                                ui.label(if row["discovery_method"] == "handle_variant" {
+                                    "Variant"
+                                } else {
+                                    "Exact"
+                                });
                                 ui.horizontal(|ui| {
                                     ui.hyperlink_to("Open", url);
                                     if ui.button("Copy URL").clicked() {
@@ -654,7 +703,9 @@ impl eframe::App for App {
                 );
                 self.updates.show(ui, self.task.is_some());
             }
-            Page::Diagnostics => self.diagnostics.show(ui, self.task.is_some(), self.db.is_some()),
+            Page::Diagnostics => self
+                .diagnostics
+                .show(ui, self.task.is_some(), self.db.is_some()),
         });
     }
 }
@@ -689,19 +740,22 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     let benchmark_engine = match args.get(1).and_then(|arg| arg.to_str()) {
-        Some("benchmark") => Some((Engine::Sherlock, false)),
-        Some("benchmark-native") => Some((Engine::Native, false)),
-        Some("benchmark-native-variants") => Some((Engine::Native, true)),
+        Some("benchmark") => Some((Engine::Sherlock, variants::Mode::Off)),
+        Some("benchmark-native") => Some((Engine::Native, variants::Mode::Off)),
+        Some("benchmark-native-variants") => Some((Engine::Native, variants::Mode::Conservative)),
+        Some("benchmark-native-expanded-variants") => {
+            Some((Engine::Native, variants::Mode::Expanded))
+        }
         _ => None,
     };
-    if let Some((engine, include_variants)) = benchmark_engine {
+    if let Some((engine, variant_mode)) = benchmark_engine {
         if args.len() != 5 {
             std::process::exit(2);
         }
         let output = Path::new(&args[4]);
         if let Err(error) = benchmark::run(
             engine,
-            include_variants,
+            variant_mode,
             Path::new(&args[2]),
             Path::new(&args[3]),
             output,

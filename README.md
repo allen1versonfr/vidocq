@@ -48,13 +48,13 @@ Compare both reports in Benchmarks. Recall uses the same fixed answer key for ea
 
 ## Username variants
 
-Enable Check suggested username variants on the Search page to search up to four additional handles per input. The local generator removes or substitutes existing separators and removes trailing digits. Results indicate whether the username was supplied or generated and record the source seed in JSON. Sherlock variant searches require a platform selection to limit network requests.
+Enable Check suggested username variants on the Search page to search up to four conservative candidates per input. Expanded candidates is a separate experimental option, capped at ten. Its rules also normalize digit and case boundaries, trim repeated characters and edge punctuation, and derive abbreviated handles from existing alphabetic tokens. It never uses expected benchmark labels. Results indicate whether the username was supplied or generated and record the source seed in JSON. Sherlock variant searches require a platform selection to limit network requests.
 
 Run the private evaluation with both exact-handle and handle-variant tiers enabled using the native engine.
 
     Start-Process ./dist/Vidocq.exe -Wait -PassThru -ArgumentList 'benchmark-native-variants "C:/private/ground_truth.json" "C:/private/ground_truth.sha256" "C:/private/variants.json"'
 
-The fixed benchmark denominator is unchanged. New reports provide recall for each tier as well as combined active recall. Compare exact-handle recall across modes independently of the active-tier denominator.
+Use benchmark-native-expanded-variants to evaluate the wider experimental candidate rules separately. Reports record the variant policy. The fixed benchmark denominator is unchanged. New reports provide recall for each tier as well as combined active recall. Compare exact-handle recall across modes independently of the active-tier denominator.
 
 ## Engine evaluation
 

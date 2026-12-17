@@ -179,7 +179,7 @@ fn score(case: &Case, rows: &[Value], active_tiers: &[&str]) -> Result<(Counts, 
 
 pub(crate) fn run(
     engine: super::Engine,
-    include_variants: bool,
+    variant_mode: super::variants::Mode,
     dataset: &Path,
     checksum: &Path,
     output: &Path,
@@ -204,6 +204,7 @@ pub(crate) fn run(
     if output.exists() {
         return Err("Choose a new report path.".into());
     }
+    let include_variants = variant_mode.enabled();
     let active_tiers = if include_variants {
         &TIERS[..2]
     } else {
@@ -223,7 +224,7 @@ pub(crate) fn run(
         .map(platform_key)
         .collect();
     for case in cases {
-        let plan = super::variants::plan(&case.request.usernames, include_variants);
+        let plan = super::variants::plan(&case.request.usernames, variant_mode);
         let start = Instant::now();
         let (rows, unavailable, unfinished, checks, status) = if case.request.usernames.is_empty() {
             skipped += 1;
@@ -235,7 +236,7 @@ pub(crate) fn run(
                 "no_exact_handle_input".to_owned(),
             )
         } else {
-            match super::search(engine, &case.request, &cancel, false, include_variants) {
+            match super::search(engine, &case.request, &cancel, false, variant_mode) {
                 Ok(super::SearchOutput {
                     rows,
                     unavailable,
@@ -323,7 +324,7 @@ pub(crate) fn run(
     let result = json!({
         "application_version":env!("CARGO_PKG_VERSION"), "engine":format!("{} {}", engine.name(), engine.version()), "catalog_size":catalog.len(),
         "network_policy":health["network_policy"], "resource_usage":resources.report(),
-        "dataset_sha256":actual, "active_tiers":active_tiers, "tier_scores":tier_scores, "variant_mode":include_variants, "request_timeout_seconds":120,
+        "dataset_sha256":actual, "active_tiers":active_tiers, "tier_scores":tier_scores, "variant_mode":include_variants, "variant_policy":variant_mode.policy(), "request_timeout_seconds":120,
         "counts":total, "scores":total.scores(), "completed_cases":complete,
         "skipped_cases":skipped, "cases":reports
     });
@@ -355,7 +356,7 @@ mod tests {
         std::fs::write(&checksum, "0".repeat(64)).unwrap();
         let failure = run(
             super::super::Engine::Sherlock,
-            false,
+            super::super::variants::Mode::Off,
             &dataset,
             &checksum,
             &report,

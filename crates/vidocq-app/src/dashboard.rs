@@ -60,6 +60,7 @@ struct Run {
     cohort: Cohort,
     scores: Value,
     tier_scores: Value,
+    variant_policy: Option<String>,
     source_order: SystemTime,
     attempts: usize,
     timeouts: usize,
@@ -129,6 +130,7 @@ impl Run {
             },
             scores: Value::Object(scores.clone()),
             tier_scores: report["tier_scores"].clone(),
+            variant_policy: report["variant_policy"].as_str().map(str::to_owned),
             source_order,
             attempts,
             timeouts,
@@ -268,6 +270,13 @@ impl Dashboard {
             run.cohort == current.cohort && run.engine_family() == current.engine_family()
         });
         ui.label(format!("Active tiers: {}", current.cohort.tiers.join(", ")));
+        if let Some(policy) = &current.variant_policy {
+            ui.label(if policy == "structural-v2" {
+                "Variant policy: Expanded (experimental)"
+            } else {
+                "Variant policy: Conservative"
+            });
+        }
         if current.tier_scores.is_object() {
             ui.label(format!(
                 "Exact-handle recall {} · Variant recall {}",

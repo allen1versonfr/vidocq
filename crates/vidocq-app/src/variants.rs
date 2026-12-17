@@ -1,19 +1,99 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-const MAX_PER_SEED: usize = 4;
+const CONSERVATIVE_LIMIT: usize = 4;
+const EXPANDED_LIMIT: usize = 10;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Off,
+    Conservative,
+    Expanded,
+}
+
+impl Mode {
+    pub fn enabled(self) -> bool {
+        self != Self::Off
+    }
+
+    pub fn policy(self) -> Option<&'static str> {
+        match self {
+            Self::Off => None,
+            Self::Conservative => Some("structural-v1"),
+            Self::Expanded => Some("structural-v2"),
+        }
+    }
+
+    fn limit(self) -> usize {
+        match self {
+            Self::Off => 0,
+            Self::Conservative => CONSERVATIVE_LIMIT,
+            Self::Expanded => EXPANDED_LIMIT,
+        }
+    }
+}
 
 pub struct HandlePlan {
     pub usernames: Vec<String>,
     pub variants: BTreeMap<String, BTreeSet<String>>,
 }
 
-fn candidates(seed: &str) -> Vec<String> {
-    let separator = |character: char| matches!(character, '_' | '-' | '.');
+fn separator(character: char) -> bool {
+    matches!(character, '_' | '-' | '.')
+}
+
+fn tokens(seed: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut previous: Option<char> = None;
+    for character in seed.chars() {
+        if separator(character) {
+            if !current.is_empty() {
+                words.push(std::mem::take(&mut current));
+            }
+            previous = None;
+            continue;
+        }
+        if previous.is_some_and(|before| {
+            (before.is_ascii_lowercase() && character.is_ascii_uppercase())
+                || (before.is_ascii_alphabetic() && character.is_ascii_digit())
+                || (before.is_ascii_digit() && character.is_ascii_alphabetic())
+        }) && !current.is_empty()
+        {
+            words.push(std::mem::take(&mut current));
+        }
+        current.push(character);
+        previous = Some(character);
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    words
+}
+
+fn shortened_repeats(seed: &str) -> String {
+    let mut result = String::new();
+    let mut previous = None;
+    let mut count = 0;
+    for character in seed.chars() {
+        if previous == Some(character) {
+            count += 1;
+        } else {
+            count = 1;
+        }
+        if count <= 2 {
+            result.push(character);
+        }
+        previous = Some(character);
+    }
+    result
+}
+
+fn candidates(seed: &str, mode: Mode) -> Vec<String> {
     let compact: String = seed
         .chars()
         .filter(|&character| !separator(character))
         .collect();
-    let mut candidates = vec![compact];
+    let mut candidates = vec![compact.clone()];
     let without_digits = seed.trim_end_matches(|character: char| character.is_ascii_digit());
     if without_digits.len() != seed.len() {
         candidates.push(without_digits.trim_end_matches(separator).to_owned());
@@ -31,12 +111,50 @@ fn candidates(seed: &str) -> Vec<String> {
                 .collect(),
         );
     }
+
+    if mode == Mode::Expanded {
+        // Derive boundaries from the seed's own punctuation, case and digit transitions.
+        let words = tokens(seed);
+        if words.len() > 1 {
+            for delimiter in ["_", ".", "-"] {
+                candidates.push(words.join(delimiter));
+            }
+            let alphabetic: Vec<_> = words
+                .iter()
+                .filter(|word| word.bytes().all(|b| b.is_ascii_alphabetic()))
+                .collect();
+            if alphabetic.len() >= 2 {
+                let first = alphabetic[0];
+                let last = alphabetic[alphabetic.len() - 1];
+                let first_initial = first.chars().next().unwrap();
+                let last_initial = last.chars().next().unwrap();
+                candidates.push(format!("{first_initial}{last}"));
+                candidates.push(format!("{first}{last_initial}"));
+                candidates.push(format!("{last}{first}"));
+            }
+        }
+
+        let trimmed = seed.trim_matches(separator);
+        candidates.push(trimmed.to_owned());
+        let leading_digits_removed =
+            trimmed.trim_start_matches(|character: char| character.is_ascii_digit());
+        if leading_digits_removed.len() != trimmed.len() {
+            candidates.push(
+                leading_digits_removed
+                    .trim_start_matches(separator)
+                    .to_owned(),
+            );
+        }
+        candidates.push(shortened_repeats(trimmed));
+        candidates.push(format!("{trimmed}_"));
+        candidates.push(format!("_{trimmed}"));
+    }
     let mut seen = BTreeSet::new();
     candidates
         .into_iter()
         .filter(|candidate| {
             !candidate.eq_ignore_ascii_case(seed)
-                && candidate.len() >= 4
+                && (4..=100).contains(&candidate.len())
                 && candidate
                     .chars()
                     .any(|character| character.is_ascii_alphabetic())
@@ -45,15 +163,15 @@ fn candidates(seed: &str) -> Vec<String> {
                     .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
                 && seen.insert(candidate.to_ascii_lowercase())
         })
-        .take(MAX_PER_SEED)
+        .take(mode.limit())
         .collect()
 }
 
-pub fn plan(seeds: &[String], include_variants: bool) -> HandlePlan {
+pub fn plan(seeds: &[String], mode: Mode) -> HandlePlan {
     let exact: BTreeSet<_> = seeds.iter().map(|seed| seed.to_ascii_lowercase()).collect();
     let mut usernames = seeds.to_vec();
     let mut variants = BTreeMap::<String, BTreeSet<String>>::new();
-    if include_variants {
+    if mode.enabled() {
         for seed in seeds {
             if !seed
                 .bytes()
@@ -61,7 +179,7 @@ pub fn plan(seeds: &[String], include_variants: bool) -> HandlePlan {
             {
                 continue;
             }
-            for variant in candidates(seed) {
+            for variant in candidates(seed, mode) {
                 let key = variant.to_ascii_lowercase();
                 if exact.contains(&key) {
                     continue;
@@ -85,10 +203,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn variants_use_only_seed_characters_and_are_bounded() {
-        let planned = plan(&["sample.name42".into()], true);
+    fn conservative_mode_preserves_previous_behavior() {
         assert_eq!(
-            planned.usernames,
+            plan(&["sample".into()], Mode::Conservative).usernames,
+            ["sample"]
+        );
+        assert_eq!(
+            plan(&["sample.name42".into()], Mode::Conservative).usernames,
             [
                 "sample.name42",
                 "samplename42",
@@ -97,10 +218,45 @@ mod tests {
                 "sample-name42"
             ]
         );
-        assert_eq!(planned.variants.len(), 4);
-        let plain = plan(&["sample".into()], true);
-        assert_eq!(plain.usernames, ["sample"]);
-        assert!(plain.variants.is_empty());
+    }
+
+    #[test]
+    fn preserves_previous_variants_and_adds_structural_candidates() {
+        let planned = plan(&["sample.name42".into()], Mode::Expanded);
+        assert_eq!(
+            &planned.usernames[..5],
+            [
+                "sample.name42",
+                "samplename42",
+                "sample.name",
+                "sample_name42",
+                "sample-name42"
+            ]
+        );
+        assert!(planned.usernames.contains(&"sample_name_42".into()));
+        assert!(planned.usernames.contains(&"sname".into()));
+        assert!(planned.variants.len() <= EXPANDED_LIMIT);
+    }
+
+    #[test]
+    fn simple_and_repeated_handles_generate_bounded_candidates() {
+        let planned = plan(&["sample".into()], Mode::Expanded);
+        assert_eq!(planned.usernames, ["sample", "sample_", "_sample"]);
+        assert!(
+            plan(&["Sammmy22".into()], Mode::Expanded)
+                .usernames
+                .contains(&"Sammy22".into())
+        );
+        assert!(
+            plan(&["CamelCase".into()], Mode::Expanded)
+                .usernames
+                .contains(&"Camel_Case".into())
+        );
+        assert!(
+            plan(&["sample/other".into()], Mode::Expanded)
+                .variants
+                .is_empty()
+        );
     }
 
     #[test]
@@ -110,9 +266,9 @@ mod tests {
             "samplename".into(),
             "sample.name".into(),
         ];
-        let planned = plan(&seeds, true);
+        let planned = plan(&seeds, Mode::Expanded);
         assert!(!planned.variants.contains_key("samplename"));
         assert_eq!(planned.variants["sample-name"].len(), 2);
-        assert_eq!(plan(&seeds, false).usernames, seeds);
+        assert_eq!(plan(&seeds, Mode::Off).usernames, seeds);
     }
 }
