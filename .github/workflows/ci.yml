@@ -17,3 +17,9 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo build --workspace --release --locked
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r workers/sherlock/requirements.txt
+      - run: python -B -m unittest discover -s workers/sherlock -v
+      - run: pwsh -File scripts/package-windows.ps1

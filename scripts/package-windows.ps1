@@ -25,7 +25,7 @@ try {
     cargo build --release --locked -p vidocq-app
     $exe = (Resolve-Path 'target/release/Vidocq.exe').Path
     $report = "$build/smoke.json"
-    $test = Start-Process $exe -ArgumentList "--smoke-test `"$report`"" -PassThru -Wait
+    $test = Start-Process $exe -ArgumentList "--smoke-test `"$report`"" -WindowStyle Hidden -PassThru -Wait
     if ($test.ExitCode -ne 0) {
         throw "Smoke test failed. See $report"
     }

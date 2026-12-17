@@ -3,8 +3,10 @@
 mod benchmark;
 mod dashboard;
 mod diagnostics;
+mod evaluation;
 mod history;
 mod native;
+mod platforms;
 mod updater;
 mod variants;
 mod worker;
@@ -159,6 +161,7 @@ fn smoke(report: &Path) -> Result<(), String> {
     {
         return Err("Bundled engine failed the catalog check.".into());
     }
+    platforms::verify_catalogs(&health)?;
     let request = SearchRequest {
         usernames: vec!["vidocqfixture".into()],
         platforms: vec!["GitHub".into()],
@@ -232,7 +235,7 @@ fn smoke(report: &Path) -> Result<(), String> {
     if usage["sampled"] != true || usage["peak_resident_bytes"].as_u64().unwrap_or(0) == 0 {
         return Err("Resource sampling did not find the running Vidocq process.".into());
     }
-    std::fs::write(report, json!({"resources":usage,"status":"passed","worker":health["version"],"checks":["bundled catalog","offline Sherlock search","normalization","variant provenance","SQLite save/reopen/delete","partial timeout retention","cancellation","resource sampling"]}).to_string())
+    std::fs::write(report, json!({"resources":usage,"status":"passed","worker":health["version"],"checks":["bundled catalog","platform checkbox catalogs","offline Sherlock search","normalization","variant provenance","SQLite save/reopen/delete","partial timeout retention","cancellation","resource sampling"]}).to_string())
         .map_err(|error| error.to_string())
 }
 
@@ -262,7 +265,7 @@ struct App {
     names: String,
     engine: Engine,
     include_variants: bool,
-    platforms: String,
+    platforms: platforms::PlatformPicker,
     timeout: u32,
     filter: String,
     descending: bool,
@@ -302,7 +305,7 @@ impl App {
             names: String::new(),
             engine: Engine::Sherlock,
             include_variants: false,
-            platforms: "GitHub, Reddit".into(),
+            platforms: platforms::PlatformPicker::new(),
             timeout: 10,
             filter: String::new(),
             descending: false,
@@ -336,18 +339,9 @@ impl App {
             self.status = "Enter 1–20 valid usernames of up to 100 bytes each.".into();
             return;
         }
-        let platforms = self
-            .platforms
-            .split(',')
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .map(str::to_owned)
-            .collect();
-        if self.include_variants
-            && self.engine == Engine::Sherlock
-            && self.platforms.trim().is_empty()
-        {
-            self.status = "Choose specific platforms for Sherlock variant searches.".into();
+        let platforms = self.platforms.selected(self.engine);
+        if platforms.is_empty() {
+            self.status = "Select at least one supported platform.".into();
             return;
         }
         let query = usernames.join(", ");
@@ -498,7 +492,6 @@ impl eframe::App for App {
                         .desired_width(410.0),
                 );
                 ui.label("Discovery engine");
-                let previous = self.engine;
                 egui::ComboBox::from_id_salt("discovery_engine")
                     .selected_text(if self.engine == Engine::Sherlock {
                         "Sherlock"
@@ -513,26 +506,13 @@ impl eframe::App for App {
                             "Native Rust (experimental)",
                         );
                     });
-                if previous != self.engine {
-                    self.platforms = if self.engine == Engine::Sherlock {
-                        "GitHub, Reddit"
-                    } else {
-                        "GitHub, GitLab, Hacker News, Instagram, TikTok"
-                    }
-                    .into();
-                }
                 ui.checkbox(&mut self.include_variants, "Check suggested username variants");
                 if self.include_variants {
                     ui.weak("Up to four separator or trailing-number variants per input. Matches remain unverified.");
                 }
-                ui.label("Platforms");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.platforms)
-                        .hint_text("Comma-separated or blank for all")
-                        .desired_width(410.0),
-                );
+                self.platforms.show(ui, self.engine);
                 if ui
-                    .add_enabled(self.task.is_none(), egui::Button::new("Search"))
+                    .add_enabled(self.task.is_none() && !self.platforms.selected(self.engine).is_empty(), egui::Button::new("Search"))
                     .clicked()
                 {
                     self.start(ctx);
@@ -689,6 +669,19 @@ fn main() -> eframe::Result {
             std::process::exit(2);
         }
         updater::apply(&args[2], &args[3], &args[4]);
+        return Ok(());
+    }
+    if args.get(1).is_some_and(|arg| arg == "compare-benchmarks") {
+        if args.len() != 5 {
+            std::process::exit(2);
+        }
+        let output = Path::new(&args[4]);
+        if let Err(error) =
+            evaluation::compare_files(Path::new(&args[2]), Path::new(&args[3]), output)
+        {
+            let _ = std::fs::write(output.with_extension("error.txt"), error);
+            std::process::exit(1);
+        }
         return Ok(());
     }
     let benchmark_engine = match args.get(1).and_then(|arg| arg.to_str()) {

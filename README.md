@@ -56,6 +56,16 @@ Run the private evaluation with both exact-handle and handle-variant tiers enabl
 
 The fixed benchmark denominator is unchanged. New reports provide recall for each tier as well as combined active recall. Compare exact-handle recall across modes independently of the active-tier denominator.
 
+## Engine evaluation
+
+Select platforms using the engine's platform checkboxes. The text field filters visible checkboxes; Select all and Clear act on the supported catalog. The Search button requires at least one selected platform.
+
+For comparison, run the exact same private benchmark with Sherlock and Native Rust, using independent report names. Then compare the two reports with the local CLI:
+
+    Start-Process ./dist/Vidocq.exe -Wait -PassThru -ArgumentList 'compare-benchmarks "C:/private/sherlock.json" "C:/private/native.json" "C:/private/comparison.json"'
+
+The comparison rejects different answer-key checksums, active tiers, request timeouts, and planned inputs. It reports aggregate results, common-platform agreement, runtime, and sampled resource peaks. The Benchmarks page also shows a same-version engine comparison when both reports are available; version trends stay grouped by engine family. CI runs deterministic Rust and Python regressions and builds and smoke-tests the standalone Windows executable.
+
 ## Private accuracy benchmark
 
 Pin the SHA-256 digest of the authorized source file once. Keep the source file, digest, and reports outside the checkout.

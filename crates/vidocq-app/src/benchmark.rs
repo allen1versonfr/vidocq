@@ -346,6 +346,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rejects_corrupt_ground_truth_before_starting_an_engine() {
+        let folder = tempfile::tempdir().unwrap();
+        let dataset = folder.path().join("dataset.json");
+        let checksum = folder.path().join("checksum.sha256");
+        let report = folder.path().join("report.json");
+        std::fs::write(&dataset, b"[]").unwrap();
+        std::fs::write(&checksum, "0".repeat(64)).unwrap();
+        let failure = run(
+            super::super::Engine::Sherlock,
+            false,
+            &dataset,
+            &checksum,
+            &report,
+        )
+        .unwrap_err();
+        assert_eq!(failure, "Ground-truth SHA-256 mismatch.");
+        assert!(!report.exists());
+    }
+
+    #[test]
+    fn variant_activation_keeps_overall_denominator_and_seed_exclusion() {
+        let case = Case::parse(&json!({
+            "id":"synthetic",
+            "inputs":{"seed_accounts":[{"platform":"github","username":"sample_name"}]},
+            "ground_truth":{"confirmed":[
+                {"platform":"github","username":"sample_name","tier":"exact_handle"},
+                {"platform":"instagram","username":"sample_name","tier":"exact_handle"},
+                {"platform":"tiktok","username":"samplename","tier":"handle_variant"},
+                {"platform":"vsco","username":"different","tier":"pivot_or_history"}
+            ],"uncertain":[],"false_positives":[]}
+        }))
+        .unwrap();
+        let rows = [
+            json!({"profile":{"platform":"github","username":"sample_name"}}),
+            json!({"profile":{"platform":"instagram","username":"sample_name"}}),
+            json!({"profile":{"platform":"tiktok","username":"samplename"}}),
+            json!({"profile":{"platform":"tiktok","username":"samplename"}}),
+        ];
+        let (exact, _) = score(&case, &rows, &TIERS[..1]).unwrap();
+        let (variants, _) = score(&case, &rows, &TIERS[..2]).unwrap();
+        assert_eq!(exact.eligible_confirmed, 3);
+        assert_eq!(variants.eligible_confirmed, 3);
+        assert_eq!(variants.confirmed_found, 2);
+        assert_eq!((exact.active_found, exact.eligible_active), (1, 1));
+        assert_eq!((variants.active_found, variants.eligible_active), (2, 2));
+    }
+
+    #[test]
     fn labels_and_free_text_are_absent_from_worker_request() {
         let case = Case::parse(&json!({
             "id":"fixture",

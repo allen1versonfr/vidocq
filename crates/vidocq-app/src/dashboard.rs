@@ -65,9 +65,22 @@ struct Run {
     timeouts: usize,
     skipped: usize,
     unfinished: Option<u64>,
+    catalog_size: Option<u64>,
+    checks: usize,
+    elapsed_seconds: f64,
 }
 
 impl Run {
+    fn engine_family(&self) -> &str {
+        if self.engine.starts_with("Native Rust") {
+            "Native Rust"
+        } else if self.engine.starts_with("Sherlock") {
+            "Sherlock"
+        } else {
+            &self.engine
+        }
+    }
+
     fn parse(path: &Path, report: &Value, source_order: SystemTime) -> Option<Self> {
         let digest = report["dataset_sha256"].as_str()?;
         if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -121,6 +134,16 @@ impl Run {
             timeouts,
             skipped,
             unfinished,
+            catalog_size: report["catalog_size"].as_u64(),
+            checks: cases
+                .iter()
+                .filter_map(|case| case["checks"].as_array())
+                .map(Vec::len)
+                .sum(),
+            elapsed_seconds: cases
+                .iter()
+                .filter_map(|case| case["elapsed_seconds"].as_f64())
+                .sum(),
         })
     }
 }
@@ -241,10 +264,9 @@ impl Dashboard {
             ui.label("Choose the folder containing saved Vidocq benchmark JSON reports.");
             return;
         };
-        let previous = self.runs[..self.selected]
-            .iter()
-            .rev()
-            .find(|run| run.cohort == current.cohort);
+        let previous = self.runs[..self.selected].iter().rev().find(|run| {
+            run.cohort == current.cohort && run.engine_family() == current.engine_family()
+        });
         ui.label(format!("Active tiers: {}", current.cohort.tiers.join(", ")));
         if current.tier_scores.is_object() {
             ui.label(format!(
@@ -299,10 +321,68 @@ impl Dashboard {
             ui.weak("A comparable earlier run is needed to show changes.");
         }
 
+        if let Some(other) = self.runs.iter().rev().find(|run| {
+            run.version == current.version
+                && run.cohort == current.cohort
+                && run.engine_family() != current.engine_family()
+        }) {
+            ui.collapsing("Compare engines for this version", |ui| {
+                egui::Grid::new("engine_comparison")
+                    .striped(true)
+                    .spacing([18.0, 5.0])
+                    .show(ui, |ui| {
+                        ui.strong("Metric");
+                        ui.strong(&current.engine);
+                        ui.strong(&other.engine);
+                        ui.end_row();
+                        let catalog = |run: &Run| {
+                            run.catalog_size
+                                .map_or("—".into(), |count| count.to_string())
+                        };
+                        for (label, a, b) in [
+                            ("Supported platforms", catalog(current), catalog(other)),
+                            (
+                                "Completed checks",
+                                current.checks.to_string(),
+                                other.checks.to_string(),
+                            ),
+                            (
+                                "Total scan time",
+                                format!("{:.1}s", current.elapsed_seconds),
+                                format!("{:.1}s", other.elapsed_seconds),
+                            ),
+                            (
+                                "Overall recall",
+                                percent(Metric::OverallRecall.value(current)),
+                                percent(Metric::OverallRecall.value(other)),
+                            ),
+                            (
+                                "Active recall",
+                                percent(Metric::ActiveRecall.value(current)),
+                                percent(Metric::ActiveRecall.value(other)),
+                            ),
+                            (
+                                "Precision",
+                                percent(Metric::Precision.value(current)),
+                                percent(Metric::Precision.value(other)),
+                            ),
+                        ] {
+                            ui.label(label);
+                            ui.label(a);
+                            ui.label(b);
+                            ui.end_row();
+                        }
+                    });
+                ui.label("Total time reflects each engine's catalog size.");
+            });
+        }
+
         let comparable: Vec<_> = self
             .runs
             .iter()
-            .filter(|run| run.cohort == current.cohort)
+            .filter(|run| {
+                run.cohort == current.cohort && run.engine_family() == current.engine_family()
+            })
             .collect();
         ui.separator();
         egui::ComboBox::from_id_salt("benchmark_metric")
@@ -313,7 +393,7 @@ impl Dashboard {
                 }
             });
         trend(ui, &comparable, self.metric);
-        ui.weak("Trend uses the same answer-key checksum, tiers, and timeout. Runs are ordered by file modification time.");
+        ui.weak("Trend uses the same engine family, answer-key checksum, tiers, and timeout. Runs are ordered by file modification time.");
         ui.separator();
         egui::ScrollArea::both().show(ui, |ui| {
             egui::Grid::new("benchmark_history")
