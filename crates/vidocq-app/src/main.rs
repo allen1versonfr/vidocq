@@ -2,6 +2,7 @@
 
 mod benchmark;
 mod dashboard;
+mod diagnostics;
 mod history;
 mod native;
 mod updater;
@@ -148,6 +149,7 @@ fn search(
 }
 
 fn smoke(report: &Path) -> Result<(), String> {
+    let resources = diagnostics::ResourceSampler::new();
     let stop = AtomicBool::new(false);
     let health = worker::run(json!({"health": true}), &stop, Duration::from_secs(45))?;
     if health["version"] != "0.16.2"
@@ -226,7 +228,11 @@ fn smoke(report: &Path) -> Result<(), String> {
     if worker::run(json!({"health": true}), &stop, Duration::from_secs(10)).is_ok() {
         return Err("Worker cancellation check failed.".into());
     }
-    std::fs::write(report, json!({"status":"passed","worker":health["version"],"checks":["bundled catalog","offline Sherlock search","normalization","variant provenance","SQLite save/reopen/delete","partial timeout retention","cancellation"]}).to_string())
+    let usage = resources.report();
+    if usage["sampled"] != true || usage["peak_resident_bytes"].as_u64().unwrap_or(0) == 0 {
+        return Err("Resource sampling did not find the running Vidocq process.".into());
+    }
+    std::fs::write(report, json!({"resources":usage,"status":"passed","worker":health["version"],"checks":["bundled catalog","offline Sherlock search","normalization","variant provenance","SQLite save/reopen/delete","partial timeout retention","cancellation","resource sampling"]}).to_string())
         .map_err(|error| error.to_string())
 }
 
@@ -244,6 +250,7 @@ type SearchResult = Result<SearchOutput, String>;
 
 struct Task {
     started: Instant,
+    engine: Engine,
     query: String,
     cancel: Arc<AtomicBool>,
     message: mpsc::Receiver<SearchResult>,
@@ -266,6 +273,7 @@ struct App {
     export_path: String,
     dashboard: dashboard::Dashboard,
     updates: updater::UpdatePanel,
+    diagnostics: diagnostics::Diagnostics,
 }
 
 impl App {
@@ -303,8 +311,9 @@ impl App {
             db: db.ok(),
             status,
             export_path: String::new(),
-            dashboard: dashboard::Dashboard::new(report_folder),
+            dashboard: dashboard::Dashboard::new(report_folder.clone()),
             updates: updater::UpdatePanel::default(),
+            diagnostics: diagnostics::Diagnostics::new(report_folder),
         }
     }
 
@@ -365,6 +374,7 @@ impl App {
         });
         self.task = Some(Task {
             started: Instant::now(),
+            engine,
             query,
             cancel,
             message,
@@ -384,6 +394,8 @@ impl App {
         };
         let task = self.task.take().unwrap();
         let _ = task.thread.join();
+        self.diagnostics
+            .record(task.engine, task.started.elapsed(), &result);
         match result {
             Ok(SearchOutput {
                 rows,
@@ -409,7 +421,9 @@ impl App {
                         .push_str(&format!(" · History save failed ({error})"));
                 }
                 self.rows = rows;
-                self.page = Page::Results;
+                if self.page == Page::Search {
+                    self.page = Page::Results;
+                }
             }
             Err(error) => self.status = error,
         }
@@ -660,15 +674,7 @@ impl eframe::App for App {
                 );
                 self.updates.show(ui, self.task.is_some());
             }
-            Page::Diagnostics => {
-                ui.heading("Diagnostics");
-                ui.label("Discovery engine · Sherlock 0.16.2");
-                ui.label(if self.db.is_some() {
-                    "SQLite history · Connected"
-                } else {
-                    "SQLite history · Unavailable"
-                });
-            }
+            Page::Diagnostics => self.diagnostics.show(ui, self.task.is_some(), self.db.is_some()),
         });
     }
 }

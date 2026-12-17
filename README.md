@@ -6,6 +6,10 @@ Open Vidocq.exe, enter your usernames, choose platforms by name, and run Sherloc
 
 Instagram is checked directly against its public profile page. A match requires metadata for the exact username. Login walls and pages without enough evidence are reported as unavailable or indeterminate.
 
+## Diagnostics
+
+Open Diagnostics to check Sherlock startup, native engine availability, the local history connection, and the latest search's network outcomes. The page samples CPU and resident memory for Vidocq and its child processes once per second. Peak memory sums process resident working sets and may count shared pages more than once. New benchmarks record peak resource use; the latest local report is summarized on Diagnostics.
+
 ## Updating Vidocq
 
 Open Settings and select Check for updates. If GitHub has a newer stable release, select Install update to download and verify the Windows executable, replace the existing file, and restart Vidocq. The update needs write access next to the current EXE. A Vidocq-rollback folder beside the EXE holds the previous version and any installation error.

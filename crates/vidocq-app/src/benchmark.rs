@@ -215,6 +215,7 @@ pub(crate) fn run(
     let mut complete = 0;
     let mut skipped = 0;
     let cancel = AtomicBool::new(false);
+    let resources = super::diagnostics::ResourceSampler::new();
     let health = engine.health(&cancel)?;
     let catalog: BTreeSet<_> = array(&health, "platforms")?
         .iter()
@@ -321,7 +322,7 @@ pub(crate) fn run(
         .collect();
     let result = json!({
         "application_version":env!("CARGO_PKG_VERSION"), "engine":format!("{} {}", engine.name(), engine.version()), "catalog_size":catalog.len(),
-        "network_policy":health["network_policy"],
+        "network_policy":health["network_policy"], "resource_usage":resources.report(),
         "dataset_sha256":actual, "active_tiers":active_tiers, "tier_scores":tier_scores, "variant_mode":include_variants, "request_timeout_seconds":120,
         "counts":total, "scores":total.scores(), "completed_cases":complete,
         "skipped_cases":skipped, "cases":reports
