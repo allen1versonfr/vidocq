@@ -75,3 +75,18 @@ Pin the SHA-256 digest of the authorized source file once. Keep the source file,
 The digest file begins with the 64-character SHA-256 value. The runner validates the file before any discovery requests and refuses to overwrite reports. The discovery request contains only exact usernames from seed accounts and generic search settings. The report records worker-observed usernames, HTTP outcomes, and why each confirmed target was missed. Site checks are processed as they finish. If the scan reaches its deadline, completed checks remain in the results and the report records the number of unfinished checks. These details are sensitive. Keep it local. Unlabeled discoveries count as unexpected for the precision calculation. Cases without seed usernames are scored against the fixed denominator and recorded as skipped.
 
 See the [capability roadmap](docs/ROADMAP.md) for planned discovery features.
+
+## Business directory (experimental)
+
+Open Business directory and load a local JSON array of public business records.
+Each record needs a name, city, region and HTTP(S) source URL. For example:
+
+    [{"name":"Example Orchard","city":"Northfield","region":"VA","source":"https://example.invalid/orchard"}]
+
+Enter all three fields and select Compare records. Matches normalize case and punctuation. Multiple matching records are shown as ambiguous. Source URLs are displayed for manual verification. Directory records are held in memory locally.
+
+Run the separate offline synthetic fixture evaluation with an unused report path.
+
+    Start-Process ./dist/Vidocq.exe -Wait -PassThru -ArgumentList 'benchmark-directory-fixture "C:/private/directory-fixture.json"'
+
+The directory fixture has its own denominator. The existing account benchmark retains its fixed denominator.

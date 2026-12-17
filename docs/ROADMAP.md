@@ -6,7 +6,7 @@ The original rebuild plan places additional discovery features in Phase 12, Cont
 |---|---|---|
 | Exact-handle matching | Supported | Improve coverage, reliability, and precision |
 | Username variants | Experimental, optional | Evaluate generic seed-derived transformations on controlled fixtures |
-| Name/location matching | Planned | Evaluate public, authorized name and location inputs with independent evidence |
+| Name/location matching | Experimental local business directory (v0.10.0) | Evaluate public business records, source evidence and ambiguous results on controlled fixtures |
 | Account associations and history | Planned | Evaluate authorized account associations and historical account records |
 | Phone-number checks | Planned | Evaluate synthetic or explicitly authorized phone-number fixtures |
 | Street-address evaluation | Planned | Validate supplied or explicitly authorized addresses and public business locations using appropriate public sources. Record source, evidence, and uncertainty. |

@@ -3,6 +3,7 @@
 mod benchmark;
 mod dashboard;
 mod diagnostics;
+mod directory;
 mod evaluation;
 mod history;
 mod native;
@@ -272,6 +273,7 @@ enum Page {
     Benchmarks,
     Settings,
     Diagnostics,
+    Directory,
 }
 
 type SearchResult = Result<SearchOutput, String>;
@@ -301,6 +303,7 @@ struct App {
     status: String,
     export_path: String,
     dashboard: dashboard::Dashboard,
+    directory: directory::DirectoryPanel,
     updates: updater::UpdatePanel,
     diagnostics: diagnostics::Diagnostics,
 }
@@ -342,6 +345,7 @@ impl App {
             status,
             export_path: String::new(),
             dashboard: dashboard::Dashboard::new(report_folder.clone()),
+            directory: directory::DirectoryPanel::default(),
             updates: updater::UpdatePanel::default(),
             diagnostics: diagnostics::Diagnostics::new(report_folder),
         }
@@ -494,6 +498,7 @@ impl eframe::App for App {
                     (Page::Benchmarks, "Benchmarks"),
                     (Page::Settings, "Settings"),
                     (Page::Diagnostics, "Diagnostics"),
+                    (Page::Directory, "Business directory"),
                 ] {
                     ui.selectable_value(&mut self.page, page, label);
                 }
@@ -696,6 +701,7 @@ impl eframe::App for App {
                 }
             }
             Page::Benchmarks => self.dashboard.show(ui),
+            Page::Directory => self.directory.show(ui),
             Page::Settings => {
                 ui.heading("Settings");
                 ui.add(
@@ -734,6 +740,30 @@ fn main() -> eframe::Result {
         if let Err(error) =
             evaluation::compare_files(Path::new(&args[2]), Path::new(&args[3]), output)
         {
+            let _ = std::fs::write(output.with_extension("error.txt"), error);
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    if args
+        .get(1)
+        .is_some_and(|arg| arg == "benchmark-directory-fixture")
+    {
+        if args.len() != 3 {
+            std::process::exit(2);
+        }
+        let output = Path::new(&args[2]);
+        let result = directory::fixture_report().and_then(|report| {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(output)
+                .map_err(|error| error.to_string())?;
+            file.write_all(report.to_string().as_bytes())
+                .map_err(|error| error.to_string())
+        });
+        if let Err(error) = result {
             let _ = std::fs::write(output.with_extension("error.txt"), error);
             std::process::exit(1);
         }
