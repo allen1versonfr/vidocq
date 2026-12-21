@@ -116,3 +116,15 @@ Run the independent offline fixture with an unused report path.
     Start-Process ./dist/Vidocq.exe -Wait -PassThru -ArgumentList 'benchmark-phone-fixture "C:/private/phone-fixture.json"'
 
 The fixture uses the [NANPA reserved fictional number range](https://www.nanpa.com/numbering/555-line-numbers) and malformed input strings. It evaluates equivalent formatting, different numbers and rejected inputs. Its scores use a separate denominator from the account discovery benchmark.
+
+## Street-address validation (experimental)
+
+Open Street address to check supplied address fields and compare two records locally. Enter the street, city and country. Region and postal code are required for a complete comparison. Enter the unit or suite where applicable. The comparison normalizes whitespace and case and preserves significant punctuation and unit differences. Missing comparison fields produce an ambiguous result.
+
+The address check evaluates the supplied text. Existence, deliverability and source verification require independent evidence. Inputs stay in memory until cleared or the application exits.
+
+Run the independent synthetic address fixture with an unused report path.
+
+    Start-Process ./dist/Vidocq.exe -Wait -PassThru -ArgumentList 'benchmark-address-fixture "C:/private/address-fixture.json"'
+
+The fixture evaluates equivalent fields, distinct addresses, omitted units and incomplete records using invented addresses. It has its own scoring denominator.

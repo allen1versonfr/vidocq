@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod account_evidence;
+mod address;
 mod benchmark;
 mod dashboard;
 mod diagnostics;
@@ -278,6 +279,7 @@ enum Page {
     Directory,
     AccountEvidence,
     Phone,
+    Address,
 }
 
 type SearchResult = Result<SearchOutput, String>;
@@ -310,6 +312,7 @@ struct App {
     directory: directory::DirectoryPanel,
     account_evidence: account_evidence::AccountEvidencePanel,
     phone: phone::PhonePanel,
+    address: address::AddressPanel,
     updates: updater::UpdatePanel,
     diagnostics: diagnostics::Diagnostics,
 }
@@ -354,6 +357,7 @@ impl App {
             directory: directory::DirectoryPanel::default(),
             account_evidence: account_evidence::AccountEvidencePanel::default(),
             phone: phone::PhonePanel::default(),
+            address: address::AddressPanel::default(),
             updates: updater::UpdatePanel::default(),
             diagnostics: diagnostics::Diagnostics::new(report_folder),
         }
@@ -509,6 +513,7 @@ impl eframe::App for App {
                     (Page::Directory, "Business directory"),
                     (Page::AccountEvidence, "Account evidence"),
                     (Page::Phone, "Phone formatting"),
+                    (Page::Address, "Street address"),
                 ] {
                     ui.selectable_value(&mut self.page, page, label);
                 }
@@ -714,6 +719,7 @@ impl eframe::App for App {
             Page::Directory => self.directory.show(ui),
             Page::AccountEvidence => self.account_evidence.show(ui),
             Page::Phone => self.phone.show(ui),
+            Page::Address => self.address.show(ui),
             Page::Settings => {
                 ui.heading("Settings");
                 ui.add(
@@ -761,12 +767,15 @@ fn main() -> eframe::Result {
         arg == "benchmark-directory-fixture"
             || arg == "benchmark-account-evidence-fixture"
             || arg == "benchmark-phone-fixture"
+            || arg == "benchmark-address-fixture"
     }) {
         if args.len() != 3 {
             std::process::exit(2);
         }
         let output = Path::new(&args[2]);
-        let fixture = if args[1] == "benchmark-phone-fixture" {
+        let fixture = if args[1] == "benchmark-address-fixture" {
+            address::fixture_report()
+        } else if args[1] == "benchmark-phone-fixture" {
             phone::fixture_report()
         } else if args[1] == "benchmark-account-evidence-fixture" {
             account_evidence::fixture_report()

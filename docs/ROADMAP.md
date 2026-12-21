@@ -9,7 +9,7 @@ The original rebuild plan places additional discovery features in Phase 12, Cont
 | Name/location matching | Experimental local business directory (v0.10.0) | Evaluate public business records, source evidence and ambiguous results on controlled fixtures |
 | Account associations and history | Experimental local account timeline (v0.11.0) | Evaluate authorized dated observations, source provenance and contradictory records. Account associations require separate controlled evaluation. |
 | Phone-number checks | Experimental local formatting and comparison (v0.12.0) | Evaluate synthetic or explicitly authorized phone-number fixtures. Further country-specific validation requires separate controlled evaluation. |
-| Street-address evaluation | Planned | Validate supplied or explicitly authorized addresses and public business locations using appropriate public sources. Record source, evidence, and uncertainty. |
+| Street-address evaluation | Experimental local field validation and comparison (v0.13.0) | Validate supplied or explicitly authorized addresses and public business locations using appropriate public sources. Record source, evidence, and uncertainty. |
 
 Street-address evaluation requires a separate supplementary dataset of synthetic, controlled, or authorized addresses, tests for ambiguity and false associations, and a review of results before enabling the capability. Private individual addresses require authorization and must remain local. Address evidence alone does not establish a person's identity.
 
