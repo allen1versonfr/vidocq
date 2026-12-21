@@ -13,7 +13,7 @@ struct Observation {
     source: String,
 }
 
-fn web_url(value: &str) -> Result<String, String> {
+pub(crate) fn web_url(value: &str) -> Result<String, String> {
     let url = Url::parse(value.trim()).map_err(|_| "Invalid URL.")?;
     if !matches!(url.scheme(), "https" | "http")
         || url.host_str().is_none()
@@ -25,7 +25,7 @@ fn web_url(value: &str) -> Result<String, String> {
     Ok(url.into())
 }
 
-fn valid_date(date: &str) -> bool {
+pub(crate) fn valid_date(date: &str) -> bool {
     let bytes = date.as_bytes();
     if bytes.len() != 10
         || bytes[4] != b'-'

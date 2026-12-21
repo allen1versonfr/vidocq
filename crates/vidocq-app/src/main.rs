@@ -2,6 +2,7 @@
 
 mod account_evidence;
 mod address;
+mod association;
 mod benchmark;
 mod dashboard;
 mod diagnostics;
@@ -280,6 +281,7 @@ enum Page {
     AccountEvidence,
     Phone,
     Address,
+    Association,
 }
 
 type SearchResult = Result<SearchOutput, String>;
@@ -313,6 +315,7 @@ struct App {
     account_evidence: account_evidence::AccountEvidencePanel,
     phone: phone::PhonePanel,
     address: address::AddressPanel,
+    association: association::AssociationPanel,
     updates: updater::UpdatePanel,
     diagnostics: diagnostics::Diagnostics,
 }
@@ -358,6 +361,7 @@ impl App {
             account_evidence: account_evidence::AccountEvidencePanel::default(),
             phone: phone::PhonePanel::default(),
             address: address::AddressPanel::default(),
+            association: association::AssociationPanel::default(),
             updates: updater::UpdatePanel::default(),
             diagnostics: diagnostics::Diagnostics::new(report_folder),
         }
@@ -514,6 +518,7 @@ impl eframe::App for App {
                     (Page::AccountEvidence, "Account evidence"),
                     (Page::Phone, "Phone formatting"),
                     (Page::Address, "Street address"),
+                    (Page::Association, "Association review"),
                 ] {
                     ui.selectable_value(&mut self.page, page, label);
                 }
@@ -720,6 +725,9 @@ impl eframe::App for App {
             Page::AccountEvidence => self.account_evidence.show(ui),
             Page::Phone => self.phone.show(ui),
             Page::Address => self.address.show(ui),
+            Page::Association => {
+                egui::ScrollArea::vertical().show(ui, |ui| self.association.show(ui));
+            }
             Page::Settings => {
                 ui.heading("Settings");
                 ui.add(
@@ -768,12 +776,15 @@ fn main() -> eframe::Result {
             || arg == "benchmark-account-evidence-fixture"
             || arg == "benchmark-phone-fixture"
             || arg == "benchmark-address-fixture"
+            || arg == "benchmark-association-fixture"
     }) {
         if args.len() != 3 {
             std::process::exit(2);
         }
         let output = Path::new(&args[2]);
-        let fixture = if args[1] == "benchmark-address-fixture" {
+        let fixture = if args[1] == "benchmark-association-fixture" {
+            association::fixture_report()
+        } else if args[1] == "benchmark-address-fixture" {
             address::fixture_report()
         } else if args[1] == "benchmark-phone-fixture" {
             phone::fixture_report()

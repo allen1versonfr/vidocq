@@ -128,3 +128,17 @@ Run the independent synthetic address fixture with an unused report path.
     Start-Process ./dist/Vidocq.exe -Wait -PassThru -ArgumentList 'benchmark-address-fixture "C:/private/address-fixture.json"'
 
 The fixture evaluates equivalent fields, distinct addresses, omitted units and incomplete records using invented addresses. It has its own scoring denominator.
+
+## Association review and evidence integrity (experimental)
+
+Open Association review and import a local JSON array of supplied evidence for authorized accounts. Each record contains the two account URLs, an observation date, a reviewer assessment (`supports`, `contradicts` or `uncertain`), a source URL and, optionally, a recorded `artifact_sha256`. Example:
+
+    [{"first_account_url":"https://example.invalid/a","second_account_url":"https://example.invalid/b","observed_on":"2025-01-01","assessment":"supports","source_url":"https://example.invalid/source"}]
+
+Enter both account URLs to review their direct evidence. Reversed pairs and duplicate records are handled consistently. Conflicting assessments remain visible. Reviewers can check the original source independently. The integrity tool compares a local artifact with a recorded SHA-256 value to detect changed bytes. An intact artifact still requires source and claim review.
+
+Run the independent offline fixture with an unused report path.
+
+    Start-Process ./dist/Vidocq.exe -Wait -PassThru -ArgumentList 'benchmark-association-fixture "C:/private/association-fixture.json"'
+
+The synthetic fixture checks direct pairs, unrelated pairs, contradictory and uncertain records, duplicate evidence, and modified artifact detection. Its denominator is independent of the username benchmark.
