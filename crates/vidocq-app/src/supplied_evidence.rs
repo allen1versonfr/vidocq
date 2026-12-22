@@ -95,6 +95,7 @@ enum Assessment {
     #[default]
     SelfReported,
     DocumentReviewed,
+    Contradicted,
     Uncertain,
 }
 
@@ -103,6 +104,7 @@ impl Assessment {
         match self {
             Self::SelfReported => "Self-reported",
             Self::DocumentReviewed => "Documentation reviewed by user",
+            Self::Contradicted => "Contradicted by supplied evidence",
             Self::Uncertain => "Uncertain",
         }
     }
@@ -146,12 +148,48 @@ impl Affiliation {
     }
 }
 
+fn normalize_claim(value: &str) -> String {
+    value
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn claim_summary(records: &[Value], kind: Kind, organization: &str, role: &str) -> Value {
+    let organization = normalize_claim(organization);
+    let role = normalize_claim(role);
+    let mut reviewed = 0;
+    let mut contradicted = 0;
+    let mut self_reported = 0;
+    let mut uncertain = 0;
+    for record in records {
+        if record["type"] != kind.label()
+            || normalize_claim(record["organization"].as_str().unwrap_or_default()) != organization
+            || normalize_claim(record["role"].as_str().unwrap_or_default()) != role
+        {
+            continue;
+        }
+        match record["reviewer_assessment"].as_str() {
+            Some("Documentation reviewed by user") => reviewed += 1,
+            Some("Contradicted by supplied evidence") => contradicted += 1,
+            Some("Self-reported") => self_reported += 1,
+            Some("Uncertain") => uncertain += 1,
+            _ => {}
+        }
+    }
+    json!({"documentation_reviewed":reviewed,"contradicted":contradicted,"self_reported":self_reported,"uncertain":uncertain})
+}
+
 #[derive(Default)]
 pub struct AffiliationPanel {
     form: Affiliation,
     records: Vec<Value>,
     export_path: String,
     status: String,
+    claim_kind: Kind,
+    claim_organization: String,
+    claim_role: String,
 }
 
 impl AffiliationPanel {
@@ -194,6 +232,7 @@ impl AffiliationPanel {
                 for assessment in [
                     Assessment::SelfReported,
                     Assessment::DocumentReviewed,
+                    Assessment::Contradicted,
                     Assessment::Uncertain,
                 ] {
                     ui.selectable_value(&mut self.form.assessment, assessment, assessment.label());
@@ -216,6 +255,27 @@ impl AffiliationPanel {
             if ui.button("Clear form").clicked() {
                 self.form = Affiliation::default();
                 self.status.clear();
+            }
+        });
+        ui.separator();
+        ui.collapsing("Check a supplied affiliation claim", |ui| {
+            ui.label("Compare an organization and role against evidence records provided by the account holder.");
+            ui.horizontal(|ui| {
+                for kind in [Kind::College, Kind::Sorority] { ui.selectable_value(&mut self.claim_kind, kind, kind.label()); }
+            });
+            ui.label("Claimed organization");
+            ui.text_edit_singleline(&mut self.claim_organization);
+            ui.label("Claimed relationship or role");
+            ui.text_edit_singleline(&mut self.claim_role);
+            if !self.claim_organization.trim().is_empty() && !self.claim_role.trim().is_empty() {
+                let report=claim_summary(&self.records,self.claim_kind,&self.claim_organization,&self.claim_role);
+                for (label,key) in [("Documentation reviewed","documentation_reviewed"),("Contradicted","contradicted"),("Self-reported","self_reported"),("Uncertain","uncertain")] {
+                    ui.label(format!("{label}: {}",report[key]));
+                }
+                if report["documentation_reviewed"].as_u64().unwrap_or(0)>0 && report["contradicted"].as_u64().unwrap_or(0)>0 {
+                    ui.colored_label(ui.visuals().warn_fg_color,"Conflicting evidence assessments need independent review.");
+                }
+                ui.weak("Assessments reflect the supplied records and reviewer judgments.");
             }
         });
         ui.separator();
@@ -291,6 +351,21 @@ mod tests {
         ] {
             assert!(profile_link(invalid).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn claim_summary_retains_conflicting_assessments() {
+        let records = [
+            json!({"type":Kind::College.label(),"organization":"Example University","role":"Student","reviewer_assessment":Assessment::DocumentReviewed.label()}),
+            json!({"type":Kind::College.label(),"organization":"Example University","role":"Student","reviewer_assessment":Assessment::Contradicted.label()}),
+        ];
+        let report = claim_summary(&records, Kind::College, " example  university ", "student");
+        assert_eq!(report["documentation_reviewed"], 1);
+        assert_eq!(report["contradicted"], 1);
+        assert_eq!(
+            claim_summary(&records, Kind::Sorority, "Example University", "student")["documentation_reviewed"],
+            0
+        );
     }
 
     #[test]

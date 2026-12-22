@@ -10,6 +10,7 @@ mod directory;
 mod document_check;
 mod evaluation;
 mod export;
+mod fixture_feedback;
 mod fixture_runner;
 mod history;
 mod native;

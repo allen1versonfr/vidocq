@@ -142,6 +142,7 @@ pub struct FixturePanel {
     capture_path: String,
     capture: LocalResult,
     template_status: String,
+    feedback: FeedbackPanel,
 }
 
 #[derive(PartialEq, Eq)]
@@ -276,6 +277,136 @@ fn comparison_results(ui: &mut egui::Ui, report: &Value) {
                 }
             }
         });
+    }
+}
+
+#[derive(Default)]
+struct FeedbackPanel {
+    store: Option<crate::fixture_feedback::Store>,
+    status: String,
+    open_attempted: bool,
+}
+
+impl FeedbackPanel {
+    fn show(&mut self, ui: &mut egui::Ui, report: &Value) {
+        use crate::fixture_feedback::{self, Assessment};
+        ui.separator();
+        ui.heading("Review synthetic observations");
+        ui.label("Mark observed fixture accounts individually. Saved reviews carry forward to comparisons using the same answer key.");
+        let (digest, rows) = match fixture_feedback::observations(report) {
+            Ok(value) => value,
+            Err(error) => {
+                ui.label(error);
+                return;
+            }
+        };
+        if !self.open_attempted {
+            self.open_attempted = true;
+            match fixture_feedback::Store::open_default() {
+                Ok(store) => self.store = Some(store),
+                Err(error) => self.status = error,
+            }
+        }
+        let Some(store) = &self.store else {
+            ui.label(&self.status);
+            if ui.button("Retry feedback storage").clicked() {
+                self.open_attempted = false;
+            }
+            return;
+        };
+        let reviews = match store.list(digest) {
+            Ok(reviews) => reviews,
+            Err(error) => {
+                ui.label(error.to_string());
+                return;
+            }
+        };
+        let summary = fixture_feedback::summary(digest, &rows, &reviews);
+        ui.horizontal_wrapped(|ui| {
+            summary_metric(ui, "Saved reviews", &summary["saved_reviews"]);
+            ui.separator();
+            summary_metric(
+                ui,
+                "Flagged incorrect, present",
+                &summary["incorrect_still_present"],
+            );
+            ui.separator();
+            summary_metric(
+                ui,
+                "Flagged incorrect, absent",
+                &summary["incorrect_absent"],
+            );
+        });
+        if rows.is_empty() {
+            ui.label("No discovered fixture observations in this run.");
+        }
+        egui::Grid::new("fixture-review-table")
+            .striped(true)
+            .show(ui, |ui| {
+                for title in [
+                    "Case",
+                    "Platform",
+                    "Identifier",
+                    "Test outcome",
+                    "Your review",
+                ] {
+                    ui.strong(title);
+                }
+                ui.end_row();
+                for (index, row) in rows.iter().enumerate() {
+                    ui.label(&row.key.case);
+                    ui.label(&row.key.platform);
+                    ui.label(&row.key.identifier);
+                    ui.label(row.outcome);
+                    let previous = reviews.get(&row.key).map(|review| review.assessment);
+                    let mut selected = previous;
+                    egui::ComboBox::from_id_salt(("fixture-review", index))
+                        .selected_text(previous.map_or("Unreviewed", Assessment::label))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut selected, None, "Unreviewed");
+                            for label in [
+                                Assessment::Correct,
+                                Assessment::Incorrect,
+                                Assessment::Uncertain,
+                            ] {
+                                ui.selectable_value(&mut selected, Some(label), label.label());
+                            }
+                        });
+                    ui.end_row();
+                    if selected != previous {
+                        self.status = match store.set(digest, row, selected) {
+                            Ok(()) => "Review saved locally.".into(),
+                            Err(error) => error.to_string(),
+                        };
+                        ui.ctx().request_repaint();
+                    }
+                }
+            });
+        ui.weak("The original recall and precision use the answer key. Reviewer judgments are retained independently for future fictional regression comparisons.");
+        if !reviews.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                #[cfg(windows)]
+                if ui.button("Export local review feedback…").clicked()
+                    && let Some(path) = rfd::FileDialog::new()
+                        .add_filter("JSON", &["json"])
+                        .set_file_name("fixture-feedback.json")
+                        .save_file()
+                {
+                    self.status = match crate::export::write_json(&path, &summary) {
+                        Ok(()) => "Review feedback exported locally.".into(),
+                        Err(error) => error.to_string(),
+                    };
+                }
+                if ui.button("Copy review summary").clicked() {
+                    ui.ctx()
+                        .copy_text(serde_json::to_string_pretty(&summary).unwrap_or_default());
+                    self.status = "Copied review summary.".into();
+                }
+            });
+        }
+        if !self.status.is_empty() {
+            ui.label(&self.status);
+        }
     }
 }
 
@@ -415,6 +546,7 @@ impl FixturePanel {
         if let Some(report) = &self.comparison.report {
             ui.separator();
             comparison_results(ui, report);
+            self.feedback.show(ui, report);
         }
         self.comparison.actions(ui, "synthetic-comparison.json");
     }

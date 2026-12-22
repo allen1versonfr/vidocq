@@ -51,6 +51,10 @@ Select a run to see overall and exact-handle recall, benchmark precision, and ca
 
 Choose Test runner in the sidebar. The page has four modes: Document check, Synthetic comparison, Regression tests and Response review. Document check and Response review automatically validate the file selected using Choose file. Synthetic comparison has a one-click sample and a Save example JSON files action; select both fictional files and choose Compare selected JSON files. The production scoring function evaluates supplied synthetic observations entirely offline. Regression tests runs all seven local fixture suites. Each mode retains its own result and offers Save new JSON report or Copy JSON summary. The example files are also in `crates/vidocq-app/fixtures`; use `fixture-` platform and username identifiers and `fictional-` or `fixture-` case IDs.
 
+### Synthetic result feedback
+
+Run a synthetic comparison and use Review synthetic observations to label each observed fixture identifier Correct, Incorrect, Uncertain or Unreviewed. Reviews are saved immediately to the local `Vidocq/fixture-feedback.sqlite` database under `LOCALAPPDATA`, keyed by the answer-key fingerprint and fictional observation. Reopen the same comparison after restarting the app to see previous reviews. New runs using the same answer key show how many previously flagged incorrect observations are still present or are absent. Use Export local review feedback to save the judgments as a new JSON file for offline regression review. Benchmark scores still use the fixed answer key; review annotations are independent. The separate feedback database is retained during executable updates.
+
 ## Experimental native engine
 
 Choose Native Rust (experimental) on the Search page to check 16 services without starting a Python worker. Sherlock remains the default. Native requests have a twelve-second total timeout cap and a five-second connection cap. Exact account identifiers are checked against public response evidence; a match is evidence of a profile at that identifier, not ownership by a particular person.
@@ -169,7 +173,7 @@ The fixture measures retrieval of source observations for the requested account 
 
 Open Profile links to validate the syntax of a supplied BeReal sharing link (`https://bere.al/fixture`) or a Venmo profile link (`https://venmo.com/u/fixture`). The app recognizes exact service hosts and direct identifier paths. Account existence and ownership require confirmation from the account holder. No network request or payment is made. BeReal describes its sharing workflow in the [Help Center](https://help.bereal.com/hc/en-us/articles/7350581733277-Username-Full-Name).
 
-Open Affiliations to record college/university or sorority information from voluntarily supplied evidence. Enter an organization, relationship, dated source reference and reviewer assessment. Records can be removed or explicitly saved as local JSON to a new path. Assessment is user-provided. The app does not query membership listings or identify an individual's affiliations.
+Open Affiliations to record college/university or sorority information from voluntarily supplied evidence. Enter an organization, relationship, dated source reference and reviewer assessment. Records can be removed or explicitly saved as local JSON to a new path. Check a supplied affiliation claim compares the organization and role against the records and highlights conflicting reviewer assessments. Assessment is user-provided. The app does not query membership listings or identify an individual's affiliations.
 
 ## Phone validation (experimental)
 

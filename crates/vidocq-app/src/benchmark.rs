@@ -293,7 +293,7 @@ pub(crate) fn score_replay(truth: &Value, observations: &Value) -> Result<Value,
         results.push(json!({"id":id,"scores":counts.scores(),"counts":counts,"matches":matches}));
     }
     Ok(
-        json!({"suite":"synthetic-account-replay-v1", "application_version":env!("CARGO_PKG_VERSION"), "network_requests":0, "counts":total, "scores":total.scores(),"cases":results}),
+        json!({"suite":"synthetic-account-replay-v1", "application_version":env!("CARGO_PKG_VERSION"), "network_requests":0, "dataset_sha256":format!("{:x}", Sha256::digest(serde_json::to_vec(truth).map_err(|e|e.to_string())?)), "counts":total, "scores":total.scores(),"cases":results}),
     )
 }
 
