@@ -49,7 +49,7 @@ Select a run to see overall and exact-handle recall, benchmark precision, and ca
 
 ## Offline test runner
 
-Choose Test runner in the sidebar. Run sample comparison uses the included fictional answer key and observation files. Run regression fixtures runs the existing local phone, address, directory, account-evidence, association and native response-evidence suites. For a custom fictional fixture, select the answer-key and observations JSON files using Browse, then choose Compare JSON files. The example files are in `crates/vidocq-app/fixtures`. Use `fixture-` platform and username identifiers and `fictional-` or `fixture-` case IDs. The production scoring function compares the supplied observations, with no network requests. Expand each case to see confirmed matches, missed targets, unexpected results, uncertain entries and seed echoes. Save results to a new JSON file if desired.
+Choose Test runner in the sidebar. The page has four modes: Document check, Synthetic comparison, Regression tests and Response review. Document check and Response review automatically validate the file selected using Choose file. Synthetic comparison has a one-click sample and a Save example JSON files action; select both fictional files and choose Compare selected JSON files. The production scoring function evaluates supplied synthetic observations entirely offline. Regression tests runs all seven local fixture suites. Each mode retains its own result and offers Save new JSON report or Copy JSON summary. The example files are also in `crates/vidocq-app/fixtures`; use `fixture-` platform and username identifiers and `fictional-` or `fixture-` case IDs.
 
 ## Experimental native engine
 
@@ -70,13 +70,13 @@ Compare both reports in Benchmarks. Recall uses the same fixed answer key for ea
 
 ### Supported information documents
 
-In Test runner, expand Validate an information JSON document and browse to a local file with a `records` array. The validator checks record structure, explicit starting identifiers, account-row syntax and duplicates. It generates aggregate counts and a SHA-256 of the original file with no network calls. The JSON report can be saved locally. Run the separate fictional account replay or regression fixtures to evaluate matching and validation logic.
+In Test runner, choose Document check and select a local file with a `records` array. The validator checks record structure, explicit starting identifiers, account-row syntax and duplicates. It generates aggregate counts and a SHA-256 of the original file with no network calls. The JSON report can be saved locally. Run the separate fictional account replay or regression fixtures to evaluate matching and validation logic.
 
 ### Native response validation and saved evidence
 
 Native Rust requires stable account IDs from structured APIs where available and consistent profile metadata across duplicate fields. HTTP challenges, unexpected media types and rate limits are distinguished from positive results. The implementation uses ideas documented in [Maigret’s detector development guide](https://github.com/soxoj/maigret/blob/main/CONTRIBUTING.md) and [SpiderFoot’s event/module template](https://github.com/smicallef/spiderfoot/blob/master/modules/sfp_template.py). No third-party engine code or expanded site catalogs are bundled.
 
-In Test runner, expand Review a saved native response to inspect a single supplied response artifact without network access. Use the included fictional sample or supply JSON in this shape:
+In Test runner, choose Response review to inspect a single supplied response artifact without network access. Use the included fictional sample or supply JSON in this shape:
 
     {"platform":"GitHub","username":"fixture-account","source_url":"https://api.github.com/users/fixture-account","http_status":200,"content_type":"application/json","body":"{\"login\":\"fixture-account\",\"id\":123}"}
 
