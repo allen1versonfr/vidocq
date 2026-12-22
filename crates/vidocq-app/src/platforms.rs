@@ -71,6 +71,9 @@ pub fn verify_catalogs(sherlock_health: &Value) -> Result<(), String> {
     if native.selected(Engine::Native).len() != 5 {
         return Err("Native platform catalog failed validation.".into());
     }
+    if native.selected(Engine::Supplemental).len() != 4 {
+        return Err("Supplemental API platform catalog failed validation.".into());
+    }
     Ok(())
 }
 
@@ -78,6 +81,7 @@ type CatalogReply = Result<Vec<String>, String>;
 
 pub struct PlatformPicker {
     native: Selection,
+    supplemental: Selection,
     sherlock: Selection,
     query: String,
     loaded: bool,
@@ -94,8 +98,14 @@ impl PlatformPicker {
             checked: platforms.iter().cloned().collect(),
             platforms,
         };
+        let platforms = catalog(&super::native::supplemental_health()).unwrap_or_default();
+        let supplemental = Selection {
+            checked: platforms.iter().cloned().collect(),
+            platforms,
+        };
         Self {
             native,
+            supplemental,
             sherlock: Selection::default(),
             query: String::new(),
             loaded: false,
@@ -110,6 +120,7 @@ impl PlatformPicker {
         match engine {
             Engine::Sherlock => &self.sherlock,
             Engine::Native => &self.native,
+            Engine::Supplemental => &self.supplemental,
         }
     }
 
@@ -117,6 +128,7 @@ impl PlatformPicker {
         match engine {
             Engine::Sherlock => &mut self.sherlock,
             Engine::Native => &mut self.native,
+            Engine::Supplemental => &mut self.supplemental,
         }
     }
 

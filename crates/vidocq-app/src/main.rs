@@ -39,6 +39,7 @@ use vidocq_core::{
 enum Engine {
     Sherlock,
     Native,
+    Supplemental,
 }
 
 impl Engine {
@@ -46,13 +47,14 @@ impl Engine {
         match self {
             Self::Sherlock => "Sherlock",
             Self::Native => "Native Rust",
+            Self::Supplemental => "Supplemental API",
         }
     }
 
     fn version(self) -> &'static str {
         match self {
             Self::Sherlock => "0.16.2",
-            Self::Native => env!("CARGO_PKG_VERSION"),
+            Self::Native | Self::Supplemental => env!("CARGO_PKG_VERSION"),
         }
     }
 
@@ -61,6 +63,7 @@ impl Engine {
             name: match self {
                 Self::Sherlock => "sherlock",
                 Self::Native => "native",
+                Self::Supplemental => "supplemental_api",
             }
             .into(),
             version: self.version().into(),
@@ -71,6 +74,7 @@ impl Engine {
         match self {
             Self::Sherlock => worker::run(json!({"health":true}), cancel, Duration::from_secs(45)),
             Self::Native => Ok(native::health()),
+            Self::Supplemental => Ok(native::supplemental_health()),
         }
     }
 }
@@ -104,6 +108,7 @@ fn search(
             worker::run(input, cancel, budget)?
         }
         Engine::Native => native::search(&query, cancel)?,
+        Engine::Supplemental => native::supplemental_search(&query, cancel)?,
     };
     let profiles: Vec<ProfileMatch> =
         serde_json::from_value(reply["profiles"].take()).map_err(|error| error.to_string())?;
@@ -574,11 +579,7 @@ impl eframe::App for App {
                 );
                 ui.label("Discovery engine");
                 egui::ComboBox::from_id_salt("discovery_engine")
-                    .selected_text(if self.engine == Engine::Sherlock {
-                        "Sherlock"
-                    } else {
-                        "Native Rust (experimental)"
-                    })
+                    .selected_text(self.engine.name())
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut self.engine, Engine::Sherlock, "Sherlock");
                         ui.selectable_value(
@@ -586,6 +587,7 @@ impl eframe::App for App {
                             Engine::Native,
                             "Native Rust (experimental)",
                         );
+                        ui.selectable_value(&mut self.engine, Engine::Supplemental, "Supplemental API (experimental)");
                     });
                 ui.checkbox(
                     &mut self.include_variants,
@@ -671,6 +673,7 @@ impl eframe::App for App {
                                 ui.label(field(row, "username"));
                                 ui.label(match row["sources"][0]["name"].as_str() {
                                     Some("native") => "Native Rust",
+                                    Some("supplemental_api") => "Supplemental API",
                                     Some("sherlock") => "Sherlock",
                                     _ => "Unknown",
                                 });
@@ -850,6 +853,13 @@ fn main() -> eframe::Result {
         Some("benchmark") => Some((Engine::Sherlock, variants::Mode::Off)),
         Some("benchmark-variants") => Some((Engine::Sherlock, variants::Mode::Conservative)),
         Some("benchmark-native") => Some((Engine::Native, variants::Mode::Off)),
+        Some("benchmark-supplemental") => Some((Engine::Supplemental, variants::Mode::Off)),
+        Some("benchmark-supplemental-variants") => {
+            Some((Engine::Supplemental, variants::Mode::Conservative))
+        }
+        Some("benchmark-supplemental-expanded-variants") => {
+            Some((Engine::Supplemental, variants::Mode::Expanded))
+        }
         Some("benchmark-native-variants") => Some((Engine::Native, variants::Mode::Conservative)),
         Some("benchmark-native-expanded-variants") => {
             Some((Engine::Native, variants::Mode::Expanded))

@@ -40,6 +40,7 @@ fn platform_key(platform: &str) -> String {
     match platform.as_str() {
         "twitter" | "x (twitter)" | "x/twitter" => "x".into(),
         "last.fm" => "lastfm".into(),
+        "dev.to" | "devto" => "dev community".into(),
         _ => platform,
     }
 }

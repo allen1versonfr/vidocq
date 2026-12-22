@@ -329,7 +329,7 @@ impl Diagnostics {
         self.health_cancel.store(false, Ordering::Relaxed);
         let cancelled = Arc::clone(&self.health_cancel);
         self.health_thread = Some(thread::spawn(move || {
-            let results = [Engine::Sherlock, Engine::Native]
+            let results = [Engine::Sherlock, Engine::Native, Engine::Supplemental]
                 .into_iter()
                 .map(|engine| {
                     let start = Instant::now();

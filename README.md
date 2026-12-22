@@ -54,6 +54,16 @@ Use the same dataset and pinned checksum for both benchmark runs. Pick separate 
 
 Compare both reports in Benchmarks. Recall uses the same fixed answer key for each engine. Duration depends on how many platform checks an engine attempts. The native API checks use the [GitHub user endpoint](https://docs.github.com/en/rest/users/users#get-a-user), [GitLab Users API](https://docs.gitlab.com/api/users/), and [Hacker News user API](https://github.com/HackerNews/API#users). Hacker News exposes users with public activity.
 
+## Supplemental API engine
+
+Choose Supplemental API (experimental) to check supplied exact usernames using structured public account endpoints for Codeberg, Gitea, DEV Community and English Wikipedia. A match requires a returned account identifier and the expected username. Authentication-required, ambiguous and rate-limited responses are retained as unavailable or indeterminate checks. Account matches remain unverified identity leads.
+
+The service documentation includes the [Gitea user endpoint](https://docs.gitea.com/api/1.27/operations/user-get/), [Forgejo API](https://forgejo.org/docs/latest/user/api/usage/), [DEV user endpoint](https://developers.forem.com/api/v0) and [MediaWiki user list API](https://www.mediawiki.org/wiki/API:Users).
+
+Use the same private answer key and a new local report path.
+
+    Start-Process ./dist/Vidocq.exe -Wait -PassThru -ArgumentList 'benchmark-supplemental "C:/private/ground_truth.json" "C:/private/ground_truth.sha256" "C:/private/supplemental.json"'
+
 ## Username variants
 
 Enable Check suggested username variants on the Search page to search up to four conservative candidates per input. Expanded candidates is a separate experimental option, capped at fourteen. Its rules normalize digit and case boundaries, trim repeated characters and edge punctuation, derive abbreviated handles from existing alphabetic tokens, and combine numeric suffix removal with separator normalization. It never uses expected benchmark labels. Results indicate whether the username was supplied or generated and record the source seed in JSON. Sherlock variant searches require a platform selection to limit network requests.

@@ -20,6 +20,10 @@ enum Platform {
     HackerNews,
     Instagram,
     TikTok,
+    Codeberg,
+    Gitea,
+    DevCommunity,
+    Wikipedia,
 }
 
 const PLATFORMS: [Platform; 5] = [
@@ -30,6 +34,13 @@ const PLATFORMS: [Platform; 5] = [
     Platform::TikTok,
 ];
 
+const API_PLATFORMS: [Platform; 4] = [
+    Platform::Codeberg,
+    Platform::Gitea,
+    Platform::DevCommunity,
+    Platform::Wikipedia,
+];
+
 impl Platform {
     fn name(self) -> &'static str {
         match self {
@@ -38,6 +49,10 @@ impl Platform {
             Self::HackerNews => "Hacker News",
             Self::Instagram => "Instagram",
             Self::TikTok => "TikTok",
+            Self::Codeberg => "Codeberg",
+            Self::Gitea => "Gitea",
+            Self::DevCommunity => "DEV Community",
+            Self::Wikipedia => "Wikipedia",
         }
     }
 
@@ -55,6 +70,26 @@ impl Platform {
             ))
             .unwrap(),
             Self::Instagram | Self::TikTok => Url::parse(&self.profile(username)).unwrap(),
+            Self::Codeberg => {
+                Url::parse(&format!("https://codeberg.org/api/v1/users/{username}")).unwrap()
+            }
+            Self::Gitea => {
+                Url::parse(&format!("https://gitea.com/api/v1/users/{username}")).unwrap()
+            }
+            Self::DevCommunity => {
+                Url::parse_with_params("https://dev.to/api/users/by_username", [("url", username)])
+                    .unwrap()
+            }
+            Self::Wikipedia => Url::parse_with_params(
+                "https://en.wikipedia.org/w/api.php",
+                [
+                    ("action", "query"),
+                    ("list", "users"),
+                    ("ususers", username),
+                    ("format", "json"),
+                ],
+            )
+            .unwrap(),
         }
     }
 
@@ -65,6 +100,10 @@ impl Platform {
             Self::HackerNews => format!("https://news.ycombinator.com/user?id={username}"),
             Self::Instagram => format!("https://www.instagram.com/{username}/"),
             Self::TikTok => format!("https://www.tiktok.com/@{username}"),
+            Self::Codeberg => format!("https://codeberg.org/{username}"),
+            Self::Gitea => format!("https://gitea.com/{username}"),
+            Self::DevCommunity => format!("https://dev.to/{username}"),
+            Self::Wikipedia => format!("https://en.wikipedia.org/wiki/User:{username}"),
         }
     }
 
@@ -99,6 +138,43 @@ impl Platform {
                 };
             }
             Self::Instagram | Self::TikTok => return "indeterminate",
+            Self::Codeberg | Self::Gitea | Self::DevCommunity => {
+                let key = if matches!(self, Self::DevCommunity) {
+                    "username"
+                } else {
+                    "login"
+                };
+                return if body["id"].as_u64().is_some_and(|id| id > 0)
+                    && body[key]
+                        .as_str()
+                        .is_some_and(|login| login.eq_ignore_ascii_case(input))
+                {
+                    "match"
+                } else {
+                    "indeterminate"
+                };
+            }
+            Self::Wikipedia => {
+                let Some(users) = body["query"]["users"].as_array() else {
+                    return "indeterminate";
+                };
+                let [user] = users.as_slice() else {
+                    return "indeterminate";
+                };
+                if user.get("invalid").is_some() {
+                    return "unsupported_username";
+                }
+                if user.get("missing").is_some() {
+                    return "not_found";
+                }
+                return if user["userid"].as_u64().is_some_and(|id| id > 0)
+                    && user["name"].as_str() == Some(input)
+                {
+                    "match"
+                } else {
+                    "indeterminate"
+                };
+            }
         };
         if login.is_some_and(|login| login.eq_ignore_ascii_case(input)) {
             "match"
@@ -180,8 +256,16 @@ fn valid(username: &str) -> bool {
 }
 
 pub fn health() -> Value {
+    health_catalog(&PLATFORMS)
+}
+
+pub fn supplemental_health() -> Value {
+    health_catalog(&API_PLATFORMS)
+}
+
+fn health_catalog(platforms: &[Platform]) -> Value {
     json!({
-        "platforms": PLATFORMS.map(Platform::name),
+        "platforms": platforms.iter().map(|platform|platform.name()).collect::<Vec<_>>(),
         "network_policy": {
             "connect_timeout_cap_seconds": CONNECT_SECONDS,
             "total_request_timeout_cap_seconds": REQUEST_SECONDS,
@@ -231,7 +315,12 @@ fn probe(client: &Client, platform: Platform, username: &str) -> (&'static str, 
         }
         404 if matches!(
             platform,
-            Platform::GitHub | Platform::Instagram | Platform::TikTok
+            Platform::GitHub
+                | Platform::Instagram
+                | Platform::TikTok
+                | Platform::Codeberg
+                | Platform::Gitea
+                | Platform::DevCommunity
         ) =>
         {
             "not_found"
@@ -268,8 +357,21 @@ fn probe(client: &Client, platform: Platform, username: &str) -> (&'static str, 
 }
 
 pub fn search(request: &SearchRequest, cancel: &AtomicBool) -> Result<Value, String> {
-    let selected: Vec<_> = PLATFORMS
-        .into_iter()
+    search_catalog(request, cancel, &PLATFORMS)
+}
+
+pub fn supplemental_search(request: &SearchRequest, cancel: &AtomicBool) -> Result<Value, String> {
+    search_catalog(request, cancel, &API_PLATFORMS)
+}
+
+fn search_catalog(
+    request: &SearchRequest,
+    cancel: &AtomicBool,
+    platforms: &[Platform],
+) -> Result<Value, String> {
+    let selected: Vec<_> = platforms
+        .iter()
+        .copied()
         .filter(|platform| {
             request.platforms.is_empty()
                 || request
@@ -283,9 +385,7 @@ pub fn search(request: &SearchRequest, cancel: &AtomicBool) -> Result<Value, Str
             .iter()
             .any(|platform| requested.eq_ignore_ascii_case(platform.name()))
     }) {
-        return Err(
-            "Native Rust supports GitHub, GitLab, Hacker News, Instagram, and TikTok.".into(),
-        );
+        return Err("Selected platform is unsupported by this engine.".into());
     }
     let timeout = u64::from(request.timeout_seconds).max(1);
     let client = Client::builder()
@@ -395,5 +495,59 @@ mod tests {
         );
         assert!(!valid("example/other"));
         assert!(!valid(".."));
+    }
+
+    #[test]
+    fn supplemental_apis_require_exact_returned_account_identifiers() {
+        for platform in [Platform::Codeberg, Platform::Gitea] {
+            assert_eq!(
+                platform.decode("Fixture", &json!({"login":"fixture","id":7})),
+                "match"
+            );
+            assert_eq!(
+                platform.decode("Fixture", &json!({"login":"fixture"})),
+                "indeterminate"
+            );
+            assert_eq!(
+                platform.decode("Fixture", &json!({"login":"other","id":7})),
+                "indeterminate"
+            );
+        }
+        assert_eq!(
+            Platform::DevCommunity.decode("Fixture", &json!({"username":"fixture","id":9})),
+            "match"
+        );
+        assert_eq!(
+            Platform::DevCommunity.decode("Fixture", &json!({"username":"other","id":9})),
+            "indeterminate"
+        );
+        assert_eq!(
+            Platform::Wikipedia.decode(
+                "Fixture",
+                &json!({"query":{"users":[{"name":"Fixture","userid":42}]}})
+            ),
+            "match"
+        );
+        assert_eq!(
+            Platform::Wikipedia.decode(
+                "Fixture",
+                &json!({"query":{"users":[{"name":"Fixture","missing":""}]}})
+            ),
+            "not_found"
+        );
+        assert_eq!(
+            Platform::Wikipedia.decode(
+                "Fixture",
+                &json!({"query":{"users":[{"name":"Fixture","invalid":""}]}})
+            ),
+            "unsupported_username"
+        );
+        assert_eq!(
+            Platform::Wikipedia.decode(
+                "Fixture",
+                &json!({"query":{"users":[{"name":"Other","userid":42}]}})
+            ),
+            "indeterminate"
+        );
     }
 }

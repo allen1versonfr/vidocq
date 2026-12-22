@@ -77,6 +77,8 @@ impl Run {
             "Native Rust"
         } else if self.engine.starts_with("Sherlock") {
             "Sherlock"
+        } else if self.engine.starts_with("Supplemental API") {
+            "Supplemental API"
         } else {
             &self.engine
         }
