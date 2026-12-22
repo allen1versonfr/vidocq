@@ -24,14 +24,32 @@ enum Platform {
     Gitea,
     DevCommunity,
     Wikipedia,
+    Vsco,
+    Twitch,
+    Spotify,
+    Bluesky,
+    X,
+    LastFm,
+    Steam,
 }
 
-const PLATFORMS: [Platform; 5] = [
+const PLATFORMS: [Platform; 16] = [
     Platform::GitHub,
     Platform::GitLab,
     Platform::HackerNews,
     Platform::Instagram,
     Platform::TikTok,
+    Platform::Codeberg,
+    Platform::Gitea,
+    Platform::DevCommunity,
+    Platform::Wikipedia,
+    Platform::Vsco,
+    Platform::Twitch,
+    Platform::Spotify,
+    Platform::Bluesky,
+    Platform::X,
+    Platform::LastFm,
+    Platform::Steam,
 ];
 
 const API_PLATFORMS: [Platform; 4] = [
@@ -53,6 +71,13 @@ impl Platform {
             Self::Gitea => "Gitea",
             Self::DevCommunity => "DEV Community",
             Self::Wikipedia => "Wikipedia",
+            Self::Vsco => "VSCO",
+            Self::Twitch => "Twitch",
+            Self::Spotify => "Spotify",
+            Self::Bluesky => "Bluesky",
+            Self::X => "X",
+            Self::LastFm => "Last.fm",
+            Self::Steam => "Steam",
         }
     }
 
@@ -69,7 +94,31 @@ impl Platform {
                 "https://hacker-news.firebaseio.com/v0/user/{username}.json"
             ))
             .unwrap(),
-            Self::Instagram | Self::TikTok => Url::parse(&self.profile(username)).unwrap(),
+            Self::Instagram | Self::TikTok | Self::Vsco | Self::Twitch | Self::Spotify => {
+                Url::parse(&self.profile(username)).unwrap()
+            }
+            Self::Bluesky => Url::parse_with_params(
+                "https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile",
+                [("actor", username)],
+            )
+            .unwrap(),
+            Self::X => {
+                Url::parse(&format!("https://api.x.com/2/users/by/username/{username}")).unwrap()
+            }
+            Self::LastFm => Url::parse_with_params(
+                "https://ws.audioscrobbler.com/2.0/",
+                [
+                    ("method", "user.getinfo"),
+                    ("user", username),
+                    ("format", "json"),
+                ],
+            )
+            .unwrap(),
+            Self::Steam => Url::parse_with_params(
+                "https://api.steampowered.com/ISteamUser/ResolveVanityURL/v1/",
+                [("vanityurl", username), ("url_type", "1")],
+            )
+            .unwrap(),
             Self::Codeberg => {
                 Url::parse(&format!("https://codeberg.org/api/v1/users/{username}")).unwrap()
             }
@@ -104,6 +153,13 @@ impl Platform {
             Self::Gitea => format!("https://gitea.com/{username}"),
             Self::DevCommunity => format!("https://dev.to/{username}"),
             Self::Wikipedia => format!("https://en.wikipedia.org/wiki/User:{username}"),
+            Self::Vsco => format!("https://vsco.co/{username}/gallery"),
+            Self::Twitch => format!("https://www.twitch.tv/{username}"),
+            Self::Spotify => format!("https://open.spotify.com/user/{username}"),
+            Self::Bluesky => format!("https://bsky.app/profile/{username}"),
+            Self::X => format!("https://x.com/{username}"),
+            Self::LastFm => format!("https://www.last.fm/user/{username}"),
+            Self::Steam => format!("https://steamcommunity.com/id/{username}"),
         }
     }
 
@@ -137,7 +193,84 @@ impl Platform {
                     "indeterminate"
                 };
             }
-            Self::Instagram | Self::TikTok => return "indeterminate",
+            Self::Instagram | Self::TikTok | Self::Vsco | Self::Twitch | Self::Spotify => {
+                return "indeterminate";
+            }
+            Self::Bluesky => {
+                return if body["did"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("did:"))
+                    && body["handle"]
+                        .as_str()
+                        .is_some_and(|handle| handle.eq_ignore_ascii_case(input))
+                {
+                    "match"
+                } else {
+                    "indeterminate"
+                };
+            }
+            Self::X => {
+                return if body["data"]["id"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+                    && body["data"]["username"]
+                        .as_str()
+                        .is_some_and(|handle| handle.eq_ignore_ascii_case(input))
+                {
+                    "match"
+                } else {
+                    "indeterminate"
+                };
+            }
+            Self::LastFm => {
+                return match body["error"].as_u64() {
+                    Some(29) => "rate_limited",
+                    Some(4 | 10 | 26) => "authentication_required",
+                    Some(6)
+                        if body["message"].as_str().is_some_and(|message| {
+                            message.eq_ignore_ascii_case("User not found")
+                        }) =>
+                    {
+                        "not_found"
+                    }
+                    None if body["user"]["name"]
+                        .as_str()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(input))
+                        && body["user"]["url"]
+                            .as_str()
+                            .and_then(|url| Url::parse(url).ok())
+                            .is_some_and(|url| {
+                                matches!(url.host_str(), Some("last.fm" | "www.last.fm"))
+                                    && url
+                                        .path()
+                                        .trim_end_matches('/')
+                                        .eq_ignore_ascii_case(&format!("/user/{input}"))
+                            }) =>
+                    {
+                        "match"
+                    }
+                    _ => "indeterminate",
+                };
+            }
+            Self::Steam => {
+                return match body["response"]["success"].as_u64() {
+                    Some(1)
+                        if body["response"]["steamid"].as_str().is_some_and(|id| {
+                            id.len() == 17 && id.bytes().all(|b| b.is_ascii_digit())
+                        }) =>
+                    {
+                        "match"
+                    }
+                    Some(42)
+                        if body["response"]["message"]
+                            .as_str()
+                            .is_some_and(|message| message.eq_ignore_ascii_case("No match")) =>
+                    {
+                        "not_found"
+                    }
+                    _ => "indeterminate",
+                };
+            }
             Self::Codeberg | Self::Gitea | Self::DevCommunity => {
                 let key = if matches!(self, Self::DevCommunity) {
                     "username"
@@ -247,6 +380,94 @@ fn tiktok_outcome(username: &str, html: &str) -> &'static str {
     }
 }
 
+fn public_profile_outcome(platform: Platform, username: &str, html: &str) -> &'static str {
+    let document = scraper::Html::parse_document(html);
+    let meta = scraper::Selector::parse("meta[property]").unwrap();
+    let canonical = scraper::Selector::parse("link[rel=canonical]").unwrap();
+    let expected = Url::parse(&platform.profile(username)).unwrap();
+    let same_profile = |value: &str| {
+        Url::parse(value).is_ok_and(|url| {
+            let path = url.path().trim_end_matches('/');
+            let intended = expected.path().trim_end_matches('/');
+            url.scheme() == "https"
+                && url.host_str() == expected.host_str()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.port().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+                && match platform {
+                    Platform::Spotify => path == intended,
+                    Platform::Vsco => {
+                        path.eq_ignore_ascii_case(intended)
+                            || path.eq_ignore_ascii_case(&format!("/{username}"))
+                    }
+                    _ => path.eq_ignore_ascii_case(intended),
+                }
+        })
+    };
+    let has_property = |name: &str, test: &dyn Fn(&str) -> bool| {
+        document.select(&meta).any(|element| {
+            element.value().attr("property") == Some(name)
+                && element.value().attr("content").is_some_and(test)
+        })
+    };
+    let exact_username = |value: &str| value.eq_ignore_ascii_case(username);
+    let named = has_property("og:profile:username", &exact_username)
+        || has_property("profile:username", &exact_username);
+    let canonical_matches = document
+        .select(&canonical)
+        .any(|element| element.value().attr("href").is_some_and(same_profile));
+    if has_property("og:type", &|value| value == "profile")
+        && has_property("og:url", &same_profile)
+        && match platform {
+            Platform::Twitch => named,
+            Platform::Spotify => canonical_matches,
+            Platform::Vsco => named && canonical_matches,
+            _ => false,
+        }
+    {
+        "match"
+    } else {
+        "indeterminate"
+    }
+}
+
+fn platform_valid(platform: Platform, username: &str) -> bool {
+    if !valid(username) {
+        return false;
+    }
+    match platform {
+        Platform::Instagram => {
+            username.len() <= 30 && !username.starts_with('.') && !username.contains('-')
+        }
+        Platform::Bluesky => {
+            username.contains('.')
+                && username.split('.').all(|label| {
+                    !label.is_empty()
+                        && label.len() <= 63
+                        && label.as_bytes()[0].is_ascii_alphanumeric()
+                        && label.as_bytes()[label.len() - 1].is_ascii_alphanumeric()
+                        && label
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                })
+        }
+        Platform::X | Platform::Twitch => {
+            username.len()
+                <= if matches!(platform, Platform::X) {
+                    15
+                } else {
+                    25
+                }
+                && username
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        }
+        _ => true,
+    }
+}
+
 fn valid(username: &str) -> bool {
     !matches!(username, "" | "." | "..")
         && username.len() <= 100
@@ -276,15 +497,33 @@ fn health_catalog(platforms: &[Platform]) -> Value {
 }
 
 fn probe(client: &Client, platform: Platform, username: &str) -> (&'static str, Option<u16>) {
-    if !valid(username) {
+    if !platform_valid(platform, username) {
         return ("unsupported_username", None);
     }
-    if matches!(platform, Platform::Instagram)
-        && (username.len() > 30 || username.starts_with(['.', '-']) || username.contains('-'))
-    {
-        return ("unsupported_username", None);
-    }
-    let response = client.get(platform.endpoint(username)).send();
+    let request = client.get(platform.endpoint(username));
+    let credential = match platform {
+        Platform::X => Some("VIDOCQ_X_BEARER_TOKEN"),
+        Platform::LastFm => Some("VIDOCQ_LASTFM_API_KEY"),
+        Platform::Steam => Some("VIDOCQ_STEAM_API_KEY"),
+        _ => None,
+    };
+    let request = if let Some(name) = credential {
+        let Ok(value) = std::env::var(name) else {
+            return ("authentication_required", None);
+        };
+        if value.trim().is_empty() {
+            return ("authentication_required", None);
+        }
+        match platform {
+            Platform::X => request.bearer_auth(value),
+            Platform::LastFm => request.query(&[("api_key", value)]),
+            Platform::Steam => request.header("x-webapi-key", value),
+            _ => request,
+        }
+    } else {
+        request
+    };
+    let response = request.send();
     let response = match response {
         Ok(response) => response,
         Err(error) if error.is_timeout() => return ("request_timeout", None),
@@ -293,7 +532,14 @@ fn probe(client: &Client, platform: Platform, username: &str) -> (&'static str, 
     let code = response.status().as_u16();
     let outcome = match code {
         200 => {
-            let maximum = if matches!(platform, Platform::Instagram | Platform::TikTok) {
+            let maximum = if matches!(
+                platform,
+                Platform::Instagram
+                    | Platform::TikTok
+                    | Platform::Vsco
+                    | Platform::Twitch
+                    | Platform::Spotify
+            ) {
                 2 * 1024 * 1024
             } else {
                 MAX_RESPONSE_BYTES
@@ -305,6 +551,11 @@ fn probe(client: &Client, platform: Platform, username: &str) -> (&'static str, 
                         .map_or("indeterminate", |html| instagram_outcome(username, html)),
                     Platform::TikTok => std::str::from_utf8(&bytes)
                         .map_or("indeterminate", |html| tiktok_outcome(username, html)),
+                    Platform::Vsco | Platform::Twitch | Platform::Spotify => {
+                        std::str::from_utf8(&bytes).map_or("indeterminate", |html| {
+                            public_profile_outcome(platform, username, html)
+                        })
+                    }
                     _ => serde_json::from_slice::<Value>(&bytes)
                         .map_or("indeterminate", |body| platform.decode(username, &body)),
                 },
@@ -349,6 +600,7 @@ fn probe(client: &Client, platform: Platform, username: &str) -> (&'static str, 
         {
             "rate_limited"
         }
+        401 | 403 if credential.is_some() => "authentication_required",
         401 | 403 | 407 | 451 | 999 => "blocked",
         408 | 500..=599 => "unavailable",
         _ => "indeterminate",
@@ -439,6 +691,103 @@ fn search_catalog(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_profiles_require_exact_structural_evidence() {
+        for (platform, url) in [
+            (Platform::Twitch, "https://www.twitch.tv/example"),
+            (Platform::Spotify, "https://open.spotify.com/user/example"),
+            (Platform::Vsco, "https://vsco.co/example/gallery"),
+        ] {
+            let html = format!(
+                r#"<meta property="og:type" content="profile">
+<meta property="og:url" content="{url}">
+<meta property="og:profile:username" content="example">
+<link rel="canonical" href="{url}">"#
+            );
+            assert_eq!(public_profile_outcome(platform, "example", &html), "match");
+            assert_eq!(
+                public_profile_outcome(platform, "other", &html),
+                "indeterminate"
+            );
+            assert_eq!(
+                public_profile_outcome(platform, "example", "<title>Login</title>"),
+                "indeterminate"
+            );
+            let wrong_host = html.replace(url, "https://example.org/example");
+            assert_eq!(
+                public_profile_outcome(platform, "example", &wrong_host),
+                "indeterminate"
+            );
+        }
+    }
+
+    #[test]
+    fn new_api_checks_validate_returned_identifiers() {
+        assert_eq!(
+            Platform::Bluesky.decode(
+                "example.test",
+                &json!({"handle":"example.test", "did":"did:plc:fixture"})
+            ),
+            "match"
+        );
+        assert_eq!(
+            Platform::Bluesky.decode(
+                "example.test",
+                &json!({"handle":"other.test", "did":"did:plc:fixture"})
+            ),
+            "indeterminate"
+        );
+        assert!(!platform_valid(Platform::Bluesky, "example"));
+        assert!(platform_valid(Platform::Bluesky, "example.test"));
+        assert_eq!(
+            Platform::X.decode(
+                "fixture",
+                &json!({"data":{"username":"fixture","id":"123"}})
+            ),
+            "match"
+        );
+        assert_eq!(
+            Platform::X.decode("fixture", &json!({"data":{"username":"other","id":"123"}})),
+            "indeterminate"
+        );
+        assert_eq!(
+            Platform::LastFm.decode("fixture", &json!({"error":10})),
+            "authentication_required"
+        );
+        assert_eq!(
+            Platform::LastFm.decode("fixture", &json!({"error":29})),
+            "rate_limited"
+        );
+        assert_eq!(
+            Platform::LastFm.decode(
+                "fixture",
+                &json!({"user":{"name":"fixture","url":"https://www.last.fm/user/fixture"}})
+            ),
+            "match"
+        );
+        assert_eq!(
+            Platform::Steam.decode(
+                "fixture",
+                &json!({"response":{"success":1,"steamid":"12345678901234567"}})
+            ),
+            "match"
+        );
+        assert_eq!(
+            Platform::Steam.decode(
+                "fixture",
+                &json!({"response":{"success":42,"message":"No match"}})
+            ),
+            "not_found"
+        );
+        assert_eq!(
+            Platform::Steam.decode(
+                "fixture",
+                &json!({"response":{"success":1,"steamid":"invalid"}})
+            ),
+            "indeterminate"
+        );
+    }
 
     #[test]
     fn tiktok_validates_handle_and_missing_profile_status() {

@@ -143,6 +143,7 @@ pub fn compare(left: &Value, right: &Value) -> Result<Value, String> {
                 | "request_timeout"
                 | "unavailable"
                 | "unsupported_method"
+                | "authentication_required"
                 | "unsupported_username"
                 | "indeterminate"
                 | "worker_error") => name,

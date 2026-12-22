@@ -162,6 +162,7 @@ fn summarize<'a>(checks: impl IntoIterator<Item = &'a Value>) -> BTreeMap<String
             | "network_error"
             | "request_timeout"
             | "unavailable"
+            | "authentication_required"
             | "unsupported_username"
             | "unsupported_method"
             | "indeterminate"
@@ -433,7 +434,7 @@ impl Diagnostics {
                         ("Matches", "match"), ("Profile not found", "not_found"),
                         ("Network errors", "network_error"), ("Request timeouts", "request_timeout"),
                         ("Blocked", "blocked"), ("Rate limited", "rate_limited"),
-                        ("Unavailable", "unavailable"), ("Unsupported username", "unsupported_username"),
+                        ("Authentication required", "authentication_required"), ("Unavailable", "unavailable"), ("Unsupported username", "unsupported_username"),
                         ("Unsupported method", "unsupported_method"), ("Indeterminate", "indeterminate"),
                         ("Worker errors", "worker_error"), ("Other", "other"),
                     ] {

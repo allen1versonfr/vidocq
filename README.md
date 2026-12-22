@@ -49,7 +49,13 @@ Select a run to see overall and exact-handle recall, benchmark precision, and ca
 
 ## Experimental native engine
 
-Choose Native Rust (experimental) on the Search page to check GitHub, GitLab, Hacker News, Instagram, and TikTok without starting a Python worker. Sherlock is the default and has a broader catalog. The native engine compares returned public identifiers against the supplied exact handle and uses public profile-page data for Instagram and TikTok. Native requests have a twelve-second total timeout cap and a five-second connection cap.
+Choose Native Rust (experimental) on the Search page to check 16 services without starting a Python worker. Sherlock remains the default. Native requests have a twelve-second total timeout cap and a five-second connection cap. Exact account identifiers are checked against public response evidence; a match is evidence of a profile at that identifier, not ownership by a particular person.
+
+- Public APIs: GitHub, GitLab, Hacker News, Codeberg, Gitea, DEV Community, Wikipedia, and Bluesky (fully qualified handle such as `example.test`).
+- Public profile pages: Instagram, TikTok, Twitch, Spotify (exact profile ID), and VSCO (experimental; authentication walls or weak metadata give unavailable or indeterminate results).
+- Official APIs requiring locally configured credentials: X (`VIDOCQ_X_BEARER_TOKEN`), Last.fm (`VIDOCQ_LASTFM_API_KEY`), and Steam (`VIDOCQ_STEAM_API_KEY`). Set these environment variables before launching Vidocq. Missing credentials yield `authentication_required` without making a request. Credentials are never included in the check results.
+
+Platform support depends on the availability of public evidence and service APIs. The engine does not circumvent login walls or challenges.
 
 Use the same dataset and pinned checksum for both benchmark runs. Pick separate local report paths.
 
