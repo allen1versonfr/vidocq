@@ -881,12 +881,15 @@ fn main() -> eframe::Result {
             || arg == "benchmark-phone-fixture"
             || arg == "benchmark-address-fixture"
             || arg == "benchmark-association-fixture"
+            || arg == "benchmark-native-evidence-fixture"
     }) {
         if args.len() != 3 {
             std::process::exit(2);
         }
         let output = Path::new(&args[2]);
-        let fixture = if args[1] == "benchmark-association-fixture" {
+        let fixture = if args[1] == "benchmark-native-evidence-fixture" {
+            native::fixture_report()
+        } else if args[1] == "benchmark-association-fixture" {
             association::fixture_report()
         } else if args[1] == "benchmark-address-fixture" {
             address::fixture_report()

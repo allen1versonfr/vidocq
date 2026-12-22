@@ -49,7 +49,7 @@ Select a run to see overall and exact-handle recall, benchmark precision, and ca
 
 ## Offline test runner
 
-Choose Test runner in the sidebar. Run sample comparison uses the included fictional answer key and observation files. Run regression fixtures runs the existing local phone, address, directory, account-evidence and association suites. For a custom fictional fixture, select the answer-key and observations JSON files using Browse, then choose Compare JSON files. The example files are in `crates/vidocq-app/fixtures`. Use `fixture-` platform and username identifiers and `fictional-` or `fixture-` case IDs. The production scoring function compares the supplied observations, with no network requests. Expand each case to see confirmed matches, missed targets, unexpected results, uncertain entries and seed echoes. Save results to a new JSON file if desired.
+Choose Test runner in the sidebar. Run sample comparison uses the included fictional answer key and observation files. Run regression fixtures runs the existing local phone, address, directory, account-evidence, association and native response-evidence suites. For a custom fictional fixture, select the answer-key and observations JSON files using Browse, then choose Compare JSON files. The example files are in `crates/vidocq-app/fixtures`. Use `fixture-` platform and username identifiers and `fictional-` or `fixture-` case IDs. The production scoring function compares the supplied observations, with no network requests. Expand each case to see confirmed matches, missed targets, unexpected results, uncertain entries and seed echoes. Save results to a new JSON file if desired.
 
 ## Experimental native engine
 
@@ -67,6 +67,16 @@ Use the same dataset and pinned checksum for both benchmark runs. Pick separate 
     Start-Process ./dist/Vidocq.exe -Wait -PassThru -ArgumentList 'benchmark-native "C:/private/ground_truth.json" "C:/private/ground_truth.sha256" "C:/private/native.json"'
 
 Compare both reports in Benchmarks. Recall uses the same fixed answer key for each engine. Duration depends on how many platform checks an engine attempts. The native API checks use the [GitHub user endpoint](https://docs.github.com/en/rest/users/users#get-a-user), [GitLab Users API](https://docs.gitlab.com/api/users/), and [Hacker News user API](https://github.com/HackerNews/API#users). Hacker News exposes users with public activity.
+
+### Native response validation and saved evidence
+
+Native Rust requires stable account IDs from structured APIs where available and consistent profile metadata across duplicate fields. HTTP challenges, unexpected media types and rate limits are distinguished from positive results. The implementation uses ideas documented in [Maigret’s detector development guide](https://github.com/soxoj/maigret/blob/main/CONTRIBUTING.md) and [SpiderFoot’s event/module template](https://github.com/smicallef/spiderfoot/blob/master/modules/sfp_template.py). No third-party engine code or expanded site catalogs are bundled.
+
+In Test runner, expand Review a saved native response to inspect a single supplied response artifact without network access. Use the included fictional sample or supply JSON in this shape:
+
+    {"platform":"GitHub","username":"fixture-account","source_url":"https://api.github.com/users/fixture-account","http_status":200,"content_type":"application/json","body":"{\"login\":\"fixture-account\",\"id\":123}"}
+
+The source URL must match the native endpoint exactly (omit credential parameters). The summary records the source, HTTP status, classification and SHA-256 of the body; ownership requires independent evidence. The offline fixture evaluates positive responses, conflicting identity evidence, malformed or misleading responses, rate limits and challenges.
 
 ## Supplemental API engine
 

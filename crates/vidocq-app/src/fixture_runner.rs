@@ -29,6 +29,7 @@ fn regression_report() -> Result<Value, String> {
         crate::directory::fixture_report()?,
         crate::account_evidence::fixture_report()?,
         crate::association::fixture_report()?,
+        crate::native::fixture_report()?,
     ];
     Ok(
         json!({"suite":"offline-regression-suite", "application_version":env!("CARGO_PKG_VERSION"),"network_requests":0,"reports":reports}),
@@ -42,6 +43,9 @@ pub struct FixturePanel {
     report: Option<Value>,
     status: String,
     save_path: String,
+    capture_path: String,
+    capture_result: Option<Value>,
+    capture_status: String,
 }
 
 fn file_input(ui: &mut egui::Ui, label: &str, path: &mut String) -> bool {
@@ -74,6 +78,19 @@ fn percent(value: &Value) -> String {
 }
 
 impl FixturePanel {
+    fn review_capture(&mut self, result: Result<Value, String>) {
+        match result {
+            Ok(result) => {
+                self.capture_result = Some(result);
+                self.capture_status = "Review complete.".into();
+            }
+            Err(error) => {
+                self.capture_result = None;
+                self.capture_status = error;
+            }
+        }
+    }
+
     fn finish(&mut self, result: Result<Value, String>) {
         match result {
             Ok(report) => {
@@ -89,6 +106,26 @@ impl FixturePanel {
 
     pub fn show(&mut self, ui: &mut egui::Ui) {
         ui.heading("Offline test runner");
+        ui.collapsing("Review a saved native response", |ui| {
+            ui.label("Select one supplied response capture JSON to review its source, HTTP status, evidence classification and SHA-256. No request is sent.");
+            if file_input(ui, "Response capture JSON", &mut self.capture_path) { self.capture_result = None; self.capture_status.clear(); }
+            ui.horizontal(|ui| {
+                if ui.button("Review sample capture").clicked() { self.review_capture(crate::native::review_capture(&crate::native::sample_capture())); }
+                if ui.add_enabled(!self.capture_path.trim().is_empty(), egui::Button::new("Review supplied capture")).clicked() {
+                    let result = load(Path::new(self.capture_path.trim().trim_matches('"'))).and_then(|capture| crate::native::review_capture(&capture));
+                    self.review_capture(result);
+                }
+            });
+            ui.label(&self.capture_status);
+            if let Some(result) = &self.capture_result {
+                for key in ["platform", "source_url", "http_status", "content_type", "outcome", "body_sha256"] {
+                    ui.label(format!("{}: {}", key.replace('_', " "), result[key].as_str().map(str::to_owned).unwrap_or_else(|| result[key].to_string())));
+                }
+                if ui.button("Copy evidence summary").clicked() { ui.ctx().copy_text(serde_json::to_string_pretty(result).unwrap_or_default()); }
+                ui.weak("Captured responses are supplied evidence. Account existence and ownership require independent verification.");
+            }
+        });
+        ui.separator();
         ui.label("Compare fictional account observations against a separate JSON answer key using Vidocq's scoring logic. Run included tests without network access.");
         ui.horizontal_wrapped(|ui| {
             if ui.button("Run sample comparison").clicked() {

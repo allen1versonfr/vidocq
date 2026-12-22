@@ -165,7 +165,12 @@ impl Platform {
 
     fn decode(self, input: &str, body: &Value) -> &'static str {
         let login = match self {
-            Self::GitHub => body["login"].as_str(),
+            Self::GitHub => {
+                if !body["id"].as_u64().is_some_and(|id| id > 0) {
+                    return "indeterminate";
+                }
+                body["login"].as_str()
+            }
             Self::GitLab => {
                 let Some(rows) = body.as_array() else {
                     return "indeterminate";
@@ -173,11 +178,12 @@ impl Platform {
                 if rows.is_empty() {
                     return "not_found";
                 }
-                return if rows.iter().any(|row| {
-                    row["username"]
+                return if rows.len() == 1
+                    && rows[0]["id"].as_u64().is_some_and(|id| id > 0)
+                    && rows[0]["username"]
                         .as_str()
                         .is_some_and(|username| username.eq_ignore_ascii_case(input))
-                }) {
+                {
                     "match"
                 } else {
                     "indeterminate"
@@ -241,6 +247,12 @@ impl Platform {
                             .and_then(|url| Url::parse(url).ok())
                             .is_some_and(|url| {
                                 matches!(url.host_str(), Some("last.fm" | "www.last.fm"))
+                                    && matches!(url.scheme(), "https" | "http")
+                                    && url.username().is_empty()
+                                    && url.password().is_none()
+                                    && url.port().is_none()
+                                    && url.query().is_none()
+                                    && url.fragment().is_none()
                                     && url
                                         .path()
                                         .trim_end_matches('/')
@@ -325,27 +337,37 @@ fn instagram_outcome(username: &str, html: &str) -> &'static str {
     }
     let document = scraper::Html::parse_document(html);
     let selector = scraper::Selector::parse("meta[property]").unwrap();
-    let mut url = None;
-    let mut label = None;
+    let expected = format!("/{username}/");
+    let handle = format!("(@{})", username.to_ascii_lowercase());
+    let mut urls = Vec::new();
+    let mut titles = Vec::new();
     for item in document.select(&selector) {
         let attrs = item.value();
         match attrs.attr("property") {
-            Some("og:url") => {
-                url = attrs
-                    .attr("content")
-                    .and_then(|value| Url::parse(value).ok())
-            }
-            Some("og:title") => label = attrs.attr("content"),
+            Some("og:url") => urls.push(attrs.attr("content")),
+            Some("og:title") => titles.push(attrs.attr("content")),
             _ => {}
         }
     }
-    let expected = format!("/{username}/");
-    let handle = format!("(@{})", username.to_ascii_lowercase());
-    if url.is_some_and(|url| {
-        url.scheme() == "https"
-            && matches!(url.host_str(), Some("instagram.com" | "www.instagram.com"))
-            && url.path().eq_ignore_ascii_case(&expected)
-    }) && label.is_some_and(|label| label.to_ascii_lowercase().contains(&handle))
+    if !urls.is_empty()
+        && urls.iter().all(|value| {
+            value
+                .and_then(|value| Url::parse(value).ok())
+                .is_some_and(|url| {
+                    url.scheme() == "https"
+                        && matches!(url.host_str(), Some("instagram.com" | "www.instagram.com"))
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                        && url.port().is_none()
+                        && url.query().is_none()
+                        && url.fragment().is_none()
+                        && url.path().eq_ignore_ascii_case(&expected)
+                })
+        })
+        && !titles.is_empty()
+        && titles
+            .iter()
+            .all(|title| title.is_some_and(|label| label.to_ascii_lowercase().contains(&handle)))
     {
         "match"
     } else {
@@ -356,9 +378,13 @@ fn instagram_outcome(username: &str, html: &str) -> &'static str {
 fn tiktok_outcome(username: &str, html: &str) -> &'static str {
     let document = scraper::Html::parse_document(html);
     let selector = scraper::Selector::parse("script#__UNIVERSAL_DATA_FOR_REHYDRATION__").unwrap();
-    let Some(payload) = document.select(&selector).next() else {
+    let mut payloads = document.select(&selector);
+    let Some(payload) = payloads.next() else {
         return "indeterminate";
     };
+    if payloads.next().is_some() {
+        return "indeterminate";
+    }
     let Ok(data) = serde_json::from_str::<Value>(&payload.inner_html()) else {
         return "indeterminate";
     };
@@ -406,20 +432,28 @@ fn public_profile_outcome(platform: Platform, username: &str, html: &str) -> &'s
                 }
         })
     };
-    let has_property = |name: &str, test: &dyn Fn(&str) -> bool| {
-        document.select(&meta).any(|element| {
-            element.value().attr("property") == Some(name)
-                && element.value().attr("content").is_some_and(test)
-        })
+    let properties = |name: &str| {
+        document
+            .select(&meta)
+            .filter(|element| element.value().attr("property") == Some(name))
+            .map(|element| element.value().attr("content"))
+            .collect::<Vec<_>>()
     };
-    let exact_username = |value: &str| value.eq_ignore_ascii_case(username);
-    let named = has_property("og:profile:username", &exact_username)
-        || has_property("profile:username", &exact_username);
-    let canonical_matches = document
+    let all_match = |values: &[Option<&str>], test: &dyn Fn(&str) -> bool| {
+        !values.is_empty() && values.iter().all(|value| value.is_some_and(test))
+    };
+    let mut names = properties("og:profile:username");
+    names.extend(properties("profile:username"));
+    let named = all_match(&names, &|value| value.eq_ignore_ascii_case(username));
+    let canonical_urls = document
         .select(&canonical)
-        .any(|element| element.value().attr("href").is_some_and(same_profile));
-    if has_property("og:type", &|value| value == "profile")
-        && has_property("og:url", &same_profile)
+        .map(|element| element.value().attr("href"))
+        .collect::<Vec<_>>();
+    let canonical_matches = all_match(&canonical_urls, &same_profile);
+    if all_match(&properties("og:type"), &|value| value == "profile")
+        && all_match(&properties("og:url"), &same_profile)
+        && (canonical_urls.is_empty() || canonical_matches)
+        && (names.is_empty() || named)
         && match platform {
             Platform::Twitch => named,
             Platform::Spotify => canonical_matches,
@@ -496,6 +530,154 @@ fn health_catalog(platforms: &[Platform]) -> Value {
     })
 }
 
+fn html_platform(platform: Platform) -> bool {
+    matches!(
+        platform,
+        Platform::Instagram
+            | Platform::TikTok
+            | Platform::Vsco
+            | Platform::Twitch
+            | Platform::Spotify
+    )
+}
+
+fn body_limit(platform: Platform) -> u64 {
+    if html_platform(platform) {
+        2 * 1024 * 1024
+    } else {
+        MAX_RESPONSE_BYTES
+    }
+}
+
+// A challenge or an error page cannot establish profile existence or absence.
+fn challenge_outcome(html: &str) -> Option<&'static str> {
+    let document = scraper::Html::parse_document(html);
+    let titles = scraper::Selector::parse("title").unwrap();
+    for title in document.select(&titles) {
+        let value = title.text().collect::<String>().trim().to_ascii_lowercase();
+        match value.as_str() {
+            "too many requests" | "rate limit exceeded" => return Some("rate_limited"),
+            "just a moment..."
+            | "checking your browser"
+            | "access denied"
+            | "verify you are human" => return Some("blocked"),
+            "service unavailable" | "temporarily unavailable" => return Some("unavailable"),
+            _ => {}
+        }
+    }
+    let challenge =
+        scraper::Selector::parse("form#challenge-form, #cf-challenge-running, #cf-please-wait")
+            .unwrap();
+    document.select(&challenge).next().map(|_| "blocked")
+}
+
+fn decode_response(
+    platform: Platform,
+    username: &str,
+    content_type: Option<&str>,
+    bytes: &[u8],
+) -> &'static str {
+    if bytes.len() as u64 > body_limit(platform) {
+        return "indeterminate";
+    }
+    let mime = content_type.map(|value| {
+        value
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+    });
+    let looks_html = mime
+        .as_deref()
+        .is_some_and(|value| matches!(value, "text/html" | "application/xhtml+xml"))
+        || std::str::from_utf8(bytes).is_ok_and(|value| value.trim_start().starts_with('<'));
+    if looks_html
+        && let Ok(html) = std::str::from_utf8(bytes)
+        && let Some(outcome) = challenge_outcome(html)
+    {
+        return outcome;
+    }
+    if let Some(mime) = mime.as_deref() {
+        let appropriate = if html_platform(platform) {
+            matches!(mime, "text/html" | "application/xhtml+xml")
+        } else {
+            mime == "application/json" || mime.ends_with("+json")
+        };
+        if !appropriate {
+            return "indeterminate";
+        }
+    }
+    match platform {
+        Platform::Instagram => std::str::from_utf8(bytes)
+            .map_or("indeterminate", |html| instagram_outcome(username, html)),
+        Platform::TikTok => std::str::from_utf8(bytes)
+            .map_or("indeterminate", |html| tiktok_outcome(username, html)),
+        Platform::Vsco | Platform::Twitch | Platform::Spotify => std::str::from_utf8(bytes)
+            .map_or("indeterminate", |html| {
+                public_profile_outcome(platform, username, html)
+            }),
+        _ => serde_json::from_slice::<Value>(bytes)
+            .map_or("indeterminate", |body| platform.decode(username, &body)),
+    }
+}
+
+fn status_outcome(
+    platform: Platform,
+    username: &str,
+    code: u16,
+    headers: &reqwest::header::HeaderMap,
+) -> &'static str {
+    if headers
+        .get("cf-mitigated")
+        .is_some_and(|value| value == "challenge")
+    {
+        return "blocked";
+    }
+    match code {
+        404 if matches!(
+            platform,
+            Platform::GitHub
+                | Platform::Instagram
+                | Platform::TikTok
+                | Platform::Codeberg
+                | Platform::Gitea
+                | Platform::DevCommunity
+        ) =>
+        {
+            "not_found"
+        }
+        410 if matches!(platform, Platform::Instagram) => "not_found",
+        300..=399
+            if matches!(platform, Platform::Instagram)
+                && headers
+                    .get("location")
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|location| platform.endpoint(username).join(location).ok())
+                    .is_some_and(|url| {
+                        url.path().starts_with("/accounts/login")
+                            || url.path().starts_with("/challenge/")
+                    }) =>
+        {
+            "blocked"
+        }
+        429 => "rate_limited",
+        403 if headers
+            .get("x-ratelimit-remaining")
+            .is_some_and(|value| value == "0")
+            || headers.contains_key("retry-after") =>
+        {
+            "rate_limited"
+        }
+        401 | 403 if matches!(platform, Platform::X | Platform::LastFm | Platform::Steam) => {
+            "authentication_required"
+        }
+        401 | 403 | 407 | 451 | 999 => "blocked",
+        408 | 500..=599 => "unavailable",
+        _ => "indeterminate",
+    }
+}
+
 fn probe(client: &Client, platform: Platform, username: &str) -> (&'static str, Option<u16>) {
     if !platform_valid(platform, username) {
         return ("unsupported_username", None);
@@ -530,82 +712,279 @@ fn probe(client: &Client, platform: Platform, username: &str) -> (&'static str, 
         Err(_) => return ("network_error", None),
     };
     let code = response.status().as_u16();
-    let outcome = match code {
-        200 => {
-            let maximum = if matches!(
-                platform,
-                Platform::Instagram
-                    | Platform::TikTok
-                    | Platform::Vsco
-                    | Platform::Twitch
-                    | Platform::Spotify
-            ) {
-                2 * 1024 * 1024
-            } else {
-                MAX_RESPONSE_BYTES
-            };
-            let mut bytes = Vec::new();
-            match response.take(maximum + 1).read_to_end(&mut bytes) {
-                Ok(_) if bytes.len() as u64 <= maximum => match platform {
-                    Platform::Instagram => std::str::from_utf8(&bytes)
-                        .map_or("indeterminate", |html| instagram_outcome(username, html)),
-                    Platform::TikTok => std::str::from_utf8(&bytes)
-                        .map_or("indeterminate", |html| tiktok_outcome(username, html)),
-                    Platform::Vsco | Platform::Twitch | Platform::Spotify => {
-                        std::str::from_utf8(&bytes).map_or("indeterminate", |html| {
-                            public_profile_outcome(platform, username, html)
-                        })
-                    }
-                    _ => serde_json::from_slice::<Value>(&bytes)
-                        .map_or("indeterminate", |body| platform.decode(username, &body)),
-                },
-                Ok(_) => "indeterminate",
-                Err(error) if error.kind() == std::io::ErrorKind::TimedOut => "request_timeout",
-                Err(_) => "network_error",
-            }
-        }
-        404 if matches!(
-            platform,
-            Platform::GitHub
-                | Platform::Instagram
-                | Platform::TikTok
-                | Platform::Codeberg
-                | Platform::Gitea
-                | Platform::DevCommunity
-        ) =>
+    let headers = response.headers();
+    let outcome = if code == 200
+        && !headers
+            .get("cf-mitigated")
+            .is_some_and(|value| value == "challenge")
+    {
+        let content_type = headers
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let mut bytes = Vec::new();
+        match response
+            .take(body_limit(platform) + 1)
+            .read_to_end(&mut bytes)
         {
-            "not_found"
+            Ok(_) => decode_response(platform, username, content_type.as_deref(), &bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => "request_timeout",
+            Err(_) => "network_error",
         }
-        410 if matches!(platform, Platform::Instagram) => "not_found",
-        300..=399
-            if matches!(platform, Platform::Instagram)
-                && response
-                    .headers()
-                    .get("location")
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(|location| platform.endpoint(username).join(location).ok())
-                    .is_some_and(|url| {
-                        url.path().starts_with("/accounts/login")
-                            || url.path().starts_with("/challenge/")
-                    }) =>
-        {
-            "blocked"
-        }
-        429 => "rate_limited",
-        403 if response
-            .headers()
-            .get("x-ratelimit-remaining")
-            .is_some_and(|value| value == "0")
-            || response.headers().contains_key("retry-after") =>
-        {
-            "rate_limited"
-        }
-        401 | 403 if credential.is_some() => "authentication_required",
-        401 | 403 | 407 | 451 | 999 => "blocked",
-        408 | 500..=599 => "unavailable",
-        _ => "indeterminate",
+    } else {
+        status_outcome(platform, username, code, headers)
     };
     (outcome, Some(code))
+}
+
+/// Inspect one supplied response artifact. This never requests a remote resource.
+pub(crate) fn review_capture(capture: &Value) -> Result<Value, String> {
+    use sha2::{Digest, Sha256};
+    let field = |name: &str| {
+        capture[name]
+            .as_str()
+            .ok_or_else(|| format!("Missing {name}."))
+    };
+    let platform_name = field("platform")?;
+    let platform = PLATFORMS
+        .iter()
+        .copied()
+        .find(|platform| platform.name().eq_ignore_ascii_case(platform_name))
+        .ok_or("Unsupported native response platform.")?;
+    let username = field("username")?;
+    if !platform_valid(platform, username) {
+        return Err("Invalid supplied identifier for the platform.".into());
+    }
+    let source = Url::parse(field("source_url")?).map_err(|_| "Invalid response source URL.")?;
+    if source != platform.endpoint(username) {
+        return Err(
+            "Source URL must match the exact native response endpoint, with credentials removed."
+                .into(),
+        );
+    }
+    let status = capture["http_status"]
+        .as_u64()
+        .filter(|status| (100..=999).contains(status))
+        .ok_or("Missing or invalid HTTP status.")? as u16;
+    let content_type = field("content_type")?;
+    let body = field("body")?;
+    if body.len() as u64 > body_limit(platform) {
+        return Err("Response body exceeds the native size limit.".into());
+    }
+    let mut headers = reqwest::header::HeaderMap::new();
+    for name in [
+        "location",
+        "retry-after",
+        "x-ratelimit-remaining",
+        "cf-mitigated",
+    ] {
+        if let Some(value) = capture["headers"][name].as_str() {
+            let value = reqwest::header::HeaderValue::from_str(value)
+                .map_err(|_| "Invalid response header.")?;
+            headers.insert(reqwest::header::HeaderName::from_static(name), value);
+        }
+    }
+    let outcome = if status == 200
+        && headers
+            .get("cf-mitigated")
+            .is_none_or(|value| value != "challenge")
+    {
+        decode_response(platform, username, Some(content_type), body.as_bytes())
+    } else {
+        status_outcome(platform, username, status, &headers)
+    };
+    Ok(
+        json!({"platform":platform.name(),"source_url":source.as_str(),"http_status":status,"content_type":content_type,"outcome":outcome,"body_sha256":format!("{:x}", Sha256::digest(body.as_bytes())),"network_requests":0,"evidence_method":"supplied_response_review"}),
+    )
+}
+
+fn synthetic_capture(platform: Platform, username: &str, content_type: &str, body: &str) -> Value {
+    json!({"platform":platform.name(),"username":username,"source_url":platform.endpoint(username).as_str(),"http_status":200,"content_type":content_type,"body":body})
+}
+
+pub(crate) fn sample_capture() -> Value {
+    synthetic_capture(
+        Platform::GitHub,
+        "fixture-account",
+        "application/json",
+        r#"{"login":"fixture-account","id":123}"#,
+    )
+}
+
+pub(crate) fn fixture_report() -> Result<Value, String> {
+    let user = "fixture-account";
+    let twitch = r#"<meta property="og:type" content="profile"><meta property="og:url" content="https://www.twitch.tv/fixture_account"><meta property="og:profile:username" content="fixture_account">"#;
+    let twitch_conflict = format!(
+        r#"{twitch}<meta property="og:url" content="https://www.twitch.tv/other_fixture">"#
+    );
+    let spotify = r#"<meta property="og:type" content="profile"><meta property="og:url" content="https://open.spotify.com/user/fixture-account"><link rel="canonical" href="https://open.spotify.com/user/fixture-account">"#;
+    let spotify_conflict = format!(
+        r#"{spotify}<link rel="canonical" href="https://open.spotify.com/user/other-fixture">"#
+    );
+    let instagram = r#"<meta property="og:url" content="https://www.instagram.com/fixture_account/"><meta property="og:title" content="Fixture (@fixture_account)"><script>{"profile_id":"123"}</script>"#;
+    let instagram_conflict = format!(
+        r#"<meta property="og:url" content="https://www.instagram.com/other_fixture/">{instagram}"#
+    );
+    let tiktok = r#"<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__">{"__DEFAULT_SCOPE__":{"webapp.user-detail":{"statusCode":0,"userInfo":{"user":{"uniqueId":"fixture_account","id":"123"}}}}}</script>"#;
+    let tiktok_duplicate = format!("{tiktok}{tiktok}");
+    let mut rate = sample_capture();
+    rate["http_status"] = json!(429);
+    let mut challenge = sample_capture();
+    challenge["headers"] = json!({"cf-mitigated":"challenge"});
+    let fixtures = [
+        ("structured account identity", sample_capture(), "match"),
+        (
+            "missing stable account ID",
+            synthetic_capture(
+                Platform::GitHub,
+                user,
+                "application/json",
+                r#"{"login":"fixture-account"}"#,
+            ),
+            "indeterminate",
+        ),
+        (
+            "wrong media type",
+            synthetic_capture(
+                Platform::GitHub,
+                user,
+                "text/plain",
+                r#"{"login":"fixture-account","id":123}"#,
+            ),
+            "indeterminate",
+        ),
+        (
+            "single exact API row",
+            synthetic_capture(
+                Platform::GitLab,
+                user,
+                "application/json",
+                r#"[{"username":"fixture-account","id":123}]"#,
+            ),
+            "match",
+        ),
+        (
+            "ambiguous API rows",
+            synthetic_capture(
+                Platform::GitLab,
+                user,
+                "application/json",
+                r#"[{"username":"fixture-account","id":123},{"username":"other-fixture","id":999}]"#,
+            ),
+            "indeterminate",
+        ),
+        (
+            "explicit empty API results",
+            synthetic_capture(Platform::GitLab, user, "application/json", "[]"),
+            "not_found",
+        ),
+        (
+            "Twitch profile evidence",
+            synthetic_capture(Platform::Twitch, "fixture_account", "text/html", twitch),
+            "match",
+        ),
+        (
+            "conflicting Twitch URLs",
+            synthetic_capture(
+                Platform::Twitch,
+                "fixture_account",
+                "text/html",
+                &twitch_conflict,
+            ),
+            "indeterminate",
+        ),
+        (
+            "Spotify canonical evidence",
+            synthetic_capture(Platform::Spotify, user, "text/html", spotify),
+            "match",
+        ),
+        (
+            "conflicting canonical links",
+            synthetic_capture(Platform::Spotify, user, "text/html", &spotify_conflict),
+            "indeterminate",
+        ),
+        (
+            "Instagram structural evidence",
+            synthetic_capture(
+                Platform::Instagram,
+                "fixture_account",
+                "text/html",
+                instagram,
+            ),
+            "match",
+        ),
+        (
+            "conflicting Instagram metadata",
+            synthetic_capture(
+                Platform::Instagram,
+                "fixture_account",
+                "text/html",
+                &instagram_conflict,
+            ),
+            "indeterminate",
+        ),
+        (
+            "TikTok exact payload",
+            synthetic_capture(Platform::TikTok, "fixture_account", "text/html", tiktok),
+            "match",
+        ),
+        (
+            "duplicate TikTok payloads",
+            synthetic_capture(
+                Platform::TikTok,
+                "fixture_account",
+                "text/html",
+                &tiktok_duplicate,
+            ),
+            "indeterminate",
+        ),
+        ("challenge status header", challenge, "blocked"),
+        (
+            "challenge page",
+            synthetic_capture(
+                Platform::GitHub,
+                user,
+                "text/html",
+                "<title>Just a moment...</title>",
+            ),
+            "blocked",
+        ),
+        ("rate-limited response", rate, "rate_limited"),
+        (
+            "soft rate limit",
+            synthetic_capture(
+                Platform::GitHub,
+                user,
+                "text/html",
+                "<title>Too Many Requests</title>",
+            ),
+            "rate_limited",
+        ),
+    ];
+    let mut counts = vidocq_benchmark::Counts::default();
+    let mut results = Vec::new();
+    let mut correct = 0;
+    for (name, capture, expected) in fixtures {
+        let result = review_capture(&capture)?;
+        let observed = result["outcome"].as_str().unwrap_or_default();
+        correct += usize::from(observed == expected);
+        if expected == "match" {
+            counts.eligible_confirmed += 1;
+            counts.eligible_active += 1;
+        }
+        if observed == "match" {
+            if observed == expected {
+                counts.confirmed_found += 1;
+                counts.active_found += 1;
+            } else {
+                counts.unexpected += 1;
+            }
+        }
+        results.push(json!({"case":name,"expected":expected,"observed":observed}));
+    }
+    Ok(
+        json!({"suite":"synthetic-native-response-evidence-v1","application_version":env!("CARGO_PKG_VERSION"),"cases":results.len(),"correct_cases":correct,"counts":counts,"scores":counts.scores(),"results":results,"network_requests":0}),
+    )
 }
 
 pub fn search(request: &SearchRequest, cancel: &AtomicBool) -> Result<Value, String> {
@@ -691,6 +1070,21 @@ fn search_catalog(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn response_fixture_and_source_binding() {
+        let report = fixture_report().unwrap();
+        assert_eq!(report["correct_cases"], report["cases"]);
+        assert_eq!(report["scores"]["precision"], 1.0);
+        assert_eq!(report["scores"]["overall_recall"], 1.0);
+        let mut capture = sample_capture();
+        capture["source_url"] = json!("https://example.invalid/fixture-account");
+        assert!(review_capture(&capture).is_err());
+        let report = review_capture(&sample_capture()).unwrap();
+        assert_eq!(report["body_sha256"].as_str().unwrap().len(), 64);
+        assert!(report.get("body").is_none());
+        assert_eq!(report["network_requests"], 0);
+    }
 
     #[test]
     fn public_profiles_require_exact_structural_evidence() {
@@ -822,7 +1216,7 @@ mod tests {
     #[test]
     fn only_exact_platform_identities_count() {
         assert_eq!(
-            Platform::GitHub.decode("Example", &json!({"login":"example"})),
+            Platform::GitHub.decode("Example", &json!({"login":"example", "id":7})),
             "match"
         );
         assert_eq!(
