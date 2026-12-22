@@ -16,6 +16,8 @@ Instagram is checked directly against its public profile page. A match requires 
 
 Open Diagnostics to check Sherlock startup, native engine availability, the local history connection, and the latest search's network outcomes. The page samples CPU and resident memory for Vidocq and its child processes once per second. Peak memory sums process resident working sets and may count shared pages more than once. New benchmarks record peak resource use; the latest local report is summarized on Diagnostics.
 
+Export redacted diagnostics to a new local JSON file. It contains aggregate network outcomes, engine readiness, resource measurements and history connection status. Search queries, profile URLs, raw engine responses, report paths and answer-key contents are excluded.
+
 ## Updating Vidocq
 
 Open Settings and select Check for updates. If GitHub has a newer stable release, select Install update to download and verify the Windows executable, replace the existing file, and restart Vidocq. The update needs write access next to the current EXE. Open release notes before installing if desired. Roll back can restore a locally verified older backup or download the previous stable GitHub release. Each operation requires confirmation and waits for the previous process to exit. A Vidocq-rollback folder beside the EXE holds the previous version, its checksum, and the installation result.

@@ -129,6 +129,10 @@ struct Scan {
     unfinished: u64,
 }
 
+fn scan_summary(scan: &Scan) -> Value {
+    json!({"elapsed_seconds":scan.elapsed_seconds,"outcomes":scan.outcomes,"unfinished_checks":scan.unfinished})
+}
+
 impl Scan {
     fn completed(engine: Engine, elapsed: Duration, result: &SearchOutput) -> Self {
         let outcomes = summarize(result.checks.iter());
@@ -256,6 +260,8 @@ pub struct Diagnostics {
     pending: Option<mpsc::Receiver<Health>>,
     health_cancel: Arc<AtomicBool>,
     health_thread: Option<thread::JoinHandle<()>>,
+    export_path: String,
+    export_status: String,
 }
 
 impl Diagnostics {
@@ -270,7 +276,29 @@ impl Diagnostics {
             pending: None,
             health_cancel: Arc::new(AtomicBool::new(false)),
             health_thread: None,
+            export_path: String::new(),
+            export_status: String::new(),
         }
+    }
+
+    fn redacted_report(&self, database_available: bool) -> Value {
+        let health: Vec<_> = self.health.iter().map(|(engine, result, duration)| {
+            json!({"engine":engine.name(),"version":engine.version(),"ready":result.is_ok(),"elapsed_seconds":duration})
+        }).collect();
+        json!({
+            "application_version":env!("CARGO_PKG_VERSION"),
+            "operating_system":std::env::consts::OS,
+            "architecture":std::env::consts::ARCH,
+            "history_connected":database_available,
+            "engine_health":health,
+            "resource_usage":self.resources.report(),
+            "last_search":self.scan.as_ref().map(scan_summary),
+            "latest_benchmark":self.benchmark.as_ref().map(|benchmark| json!({
+                "scan":scan_summary(&benchmark.scan),
+                "peak_memory":benchmark.peak_memory,
+                "peak_cpu":benchmark.peak_cpu,
+            }))
+        })
     }
 
     pub fn record(
@@ -440,6 +468,16 @@ impl Diagnostics {
             } else {
                 ui.label("No benchmark report found in the local folder.");
             }
+            ui.separator();
+            ui.heading("Diagnostic export");
+            ui.label("Export aggregate health and resource statistics to a new local JSON file.");
+            ui.text_edit_singleline(&mut self.export_path);
+            if ui.add_enabled(!self.export_path.trim().is_empty(), egui::Button::new("Export redacted diagnostics")).clicked() {
+                let diagnostic = self.redacted_report(database_available);
+                self.export_status = crate::export::write_json(Path::new(self.export_path.trim()), &diagnostic)
+                    .map(|_| "Diagnostic report exported.".into()).unwrap_or_else(|error| error.to_string());
+            }
+            ui.weak(&self.export_status);
         });
         ui.ctx().request_repaint_after(Duration::from_secs(1));
     }
@@ -478,5 +516,28 @@ mod tests {
         assert_eq!(scan.unfinished, 2);
         assert_eq!(scan.status, "Partial timeout");
         assert!(!scan.outcomes.contains_key("private"));
+        let summary = scan_summary(&scan).to_string();
+        assert!(!summary.contains("private"));
+        assert!(summary.contains("network_error"));
+    }
+
+    #[test]
+    fn exported_report_omits_raw_engine_errors_and_benchmark_metadata() {
+        let mut diagnostics = Diagnostics::new(PathBuf::from("private-report-path"));
+        diagnostics.health = vec![(Engine::Sherlock, Err("private-error-details".into()), 1.0)];
+        diagnostics.benchmark = Some(StoredBenchmark {
+            scan: Scan {
+                engine: "private-engine-metadata".into(),
+                status: "private-status".into(),
+                ..Scan::default()
+            },
+            peak_memory: Some(123),
+            peak_cpu: None,
+        });
+        let report = diagnostics.redacted_report(true);
+        assert_eq!(report["history_connected"], true);
+        assert_eq!(report["engine_health"][0]["ready"], false);
+        assert_eq!(report["latest_benchmark"]["peak_memory"], 123);
+        assert!(!report.to_string().contains("private-"));
     }
 }

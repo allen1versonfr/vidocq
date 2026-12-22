@@ -28,19 +28,35 @@ def main():
         report_data = json.loads(report.read_text())
         assert report_data["status"] == "passed", report_data
         user32 = ctypes.WinDLL("user32")
-        user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
-        user32.FindWindowW.restype = wintypes.HWND
+        callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        user32.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
+        user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
         user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
         user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
         child = subprocess.Popen([executable], cwd=folder, env=env)
         try:
-            for _ in range(100):
-                window = user32.FindWindowW(None, "Vidocq")
-                owner = wintypes.DWORD()
-                if window:
+            def find_child_window():
+                found = []
+
+                @callback_type
+                def inspect(window, _):
+                    owner = wintypes.DWORD()
                     user32.GetWindowThreadProcessId(window, ctypes.byref(owner))
                     if owner.value == child.pid:
-                        break
+                        title = ctypes.create_unicode_buffer(256)
+                        user32.GetWindowTextW(window, title, len(title))
+                        if title.value == "Vidocq":
+                            found.append(window)
+                            return False
+                    return True
+
+                user32.EnumWindows(inspect, 0)
+                return found[0] if found else None
+
+            for _ in range(100):
+                window = find_child_window()
+                if window:
+                    break
                 if child.poll() is not None:
                     raise RuntimeError(f"Desktop exited during launch: {child.returncode}")
                 time.sleep(0.1)

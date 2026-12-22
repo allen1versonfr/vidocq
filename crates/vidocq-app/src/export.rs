@@ -38,16 +38,30 @@ fn csv(rows: &[Value]) -> String {
 }
 
 pub fn write(path: &Path, rows: &[Value], as_csv: bool) -> std::io::Result<()> {
+    if !as_csv {
+        return write_file(path, |file| {
+            serde_json::to_writer_pretty(file, rows).map_err(std::io::Error::other)
+        });
+    }
+    write_file(path, |file| file.write_all(csv(rows).as_bytes()))
+}
+
+pub fn write_json(path: &Path, value: &Value) -> std::io::Result<()> {
+    write_file(path, |file| {
+        serde_json::to_writer_pretty(file, value).map_err(std::io::Error::other)
+    })
+}
+
+fn write_file(
+    path: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let parent = path
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    if as_csv {
-        file.write_all(csv(rows).as_bytes())?;
-    } else {
-        serde_json::to_writer_pretty(file.as_file_mut(), rows).map_err(std::io::Error::other)?;
-    }
+    write(file.as_file_mut())?;
     file.as_file().sync_all()?;
     file.persist_noclobber(path).map_err(|error| error.error)?;
     Ok(())

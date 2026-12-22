@@ -29,6 +29,16 @@ try {
     if ($test.ExitCode -ne 0) {
         throw "Smoke test failed. See $report"
     }
+    $fixtures = @('directory', 'account-evidence', 'phone', 'address', 'association')
+    foreach ($fixture in $fixtures) {
+        $fixtureReport = Join-Path $build "$fixture-$([Guid]::NewGuid()).json"
+        $test = Start-Process $exe -ArgumentList "benchmark-$fixture-fixture `"$fixtureReport`"" -WindowStyle Hidden -PassThru -Wait
+        if ($test.ExitCode -ne 0) { throw "Packaged fixture $fixture failed" }
+        $result = Get-Content -Raw $fixtureReport | ConvertFrom-Json
+        if ($result.scores.precision -ne 1 -or $result.scores.overall_recall -ne 1) { throw "Packaged fixture $fixture regressed" }
+        if ($null -ne $result.correct_cases -and $result.correct_cases -ne $result.cases) { throw "Packaged fixture $fixture has incorrect cases" }
+        if ($fixture -eq 'association' -and (!$result.artifact_digest_matched -or !$result.artifact_change_detected)) { throw 'Packaged artifact integrity fixture regressed' }
+    }
     $out = (New-Item -ItemType Directory -Force $Output).FullName
     Copy-Item $exe "$out/Vidocq.exe"
     $digest = (Get-FileHash "$out/Vidocq.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
