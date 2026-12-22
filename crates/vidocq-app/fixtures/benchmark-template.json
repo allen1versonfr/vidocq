@@ -1,0 +1,23 @@
+[
+  {
+    "id": "fictional-case-001",
+    "inputs": {
+      "seed_accounts": [
+        {"platform": "fixture-origin", "username": "fixture-alpha"}
+      ]
+    },
+    "ground_truth": {
+      "confirmed": [
+        {"platform": "fixture-social-a", "username": "fixture-alpha", "tier": "exact_handle"},
+        {"platform": "fixture-social-b", "username": "fixture-alpha", "tier": "exact_handle"},
+        {"platform": "fixture-social-c", "username": "fixture-alpha", "tier": "exact_handle"}
+      ],
+      "uncertain": [
+        {"platform": "fixture-social-d", "username": "fixture-alpha", "tier": "exact_handle"}
+      ],
+      "false_positives": [
+        {"platform": "fixture-negative-control", "username": "fixture-alpha"}
+      ]
+    }
+  }
+]

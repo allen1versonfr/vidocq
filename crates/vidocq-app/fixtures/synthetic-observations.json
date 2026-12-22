@@ -1,0 +1,12 @@
+[
+  {
+    "id": "fictional-case-001",
+    "profiles": [
+      {"platform": "fixture-origin", "username": "fixture-alpha"},
+      {"platform": "fixture-social-a", "username": "fixture-alpha"},
+      {"platform": "fixture-social-b", "username": "fixture-alpha"},
+      {"platform": "fixture-social-d", "username": "fixture-alpha"},
+      {"platform": "fixture-negative-control", "username": "fixture-alpha"}
+    ]
+  }
+]

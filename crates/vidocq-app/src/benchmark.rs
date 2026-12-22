@@ -223,6 +223,80 @@ fn score(case: &Case, rows: &[Value], active_tiers: &[&str]) -> Result<(Counts, 
     Ok((counts, output))
 }
 
+// Replay recorded fictional observations through the production scoring function, entirely offline.
+fn fixture_profile(row: &Value) -> Result<(), String> {
+    for field in ["platform", "username"] {
+        let value = text(row, field)?;
+        if !value.starts_with("fixture-")
+            || !value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        {
+            return Err("Use fictional fixture- identifiers in this offline demonstration.".into());
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn score_replay(truth: &Value, observations: &Value) -> Result<Value, String> {
+    let cases = truth
+        .as_array()
+        .ok_or("Expected an array of benchmark cases.")?;
+    let observed = observations
+        .as_array()
+        .ok_or("Expected an array of observation cases.")?;
+    if cases.is_empty() || cases.len() > 1000 || observed.len() != cases.len() {
+        return Err(
+            "Answer key and observations need matching, nonempty case lists (up to 1000).".into(),
+        );
+    }
+    let mut by_id = BTreeMap::new();
+    for row in observed {
+        let id = text(row, "id")?;
+        if by_id.insert(id, row).is_some() {
+            return Err("Duplicate observation case ID.".into());
+        }
+    }
+    let mut total = Counts::default();
+    let mut results = Vec::new();
+    for raw in cases {
+        let id = text(raw, "id")?;
+        if !(id.starts_with("fictional-") || id.starts_with("fixture-")) {
+            return Err("Use fictional- or fixture- case IDs.".into());
+        }
+        let observed = by_id.remove(id).ok_or("Missing or duplicate case ID.")?;
+        for row in array(&raw["inputs"], "seed_accounts")? {
+            fixture_profile(row)?;
+        }
+        for label in ["confirmed", "uncertain", "false_positives"] {
+            for row in array(&raw["ground_truth"], label)? {
+                fixture_profile(row)?;
+                if label != "false_positives" && row["tier"] != "exact_handle" {
+                    return Err("Offline fixtures use the exact_handle tier.".into());
+                }
+            }
+        }
+        let mut rows = Vec::new();
+        for profile in array(observed, "profiles")? {
+            fixture_profile(profile)?;
+            rows.push(json!({"profile":profile}));
+        }
+        let case = Case::parse(raw)?;
+        let (counts, matches) = score(&case, &rows, &TIERS[..1])?;
+        total.eligible_confirmed += counts.eligible_confirmed;
+        total.eligible_active += counts.eligible_active;
+        total.confirmed_found += counts.confirmed_found;
+        total.active_found += counts.active_found;
+        total.uncertain_found += counts.uncertain_found;
+        total.unexpected += counts.unexpected;
+        total.trap_violations += counts.trap_violations;
+        results.push(json!({"id":id,"scores":counts.scores(),"counts":counts,"matches":matches}));
+    }
+    Ok(
+        json!({"suite":"synthetic-account-replay-v1", "application_version":env!("CARGO_PKG_VERSION"), "network_requests":0, "counts":total, "scores":total.scores(),"cases":results}),
+    )
+}
+
 pub(crate) fn run(
     engine: super::Engine,
     variant_mode: super::variants::Mode,

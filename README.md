@@ -47,6 +47,10 @@ Open Benchmarks and enter a local folder containing saved benchmark JSON reports
 
 Select a run to see overall and exact-handle recall, benchmark precision, and case timeouts. The summary shows percentage-point changes from the preceding comparable run. The selectable trend uses runs with the same dataset checksum, active tiers, and request timeout. Runs are ordered by file modification time. Skipped cases are excluded from the timeout rate. Older reports can omit unfinished-check counts.
 
+## Offline test runner
+
+Choose Test runner in the sidebar. Run sample comparison uses the included fictional answer key and observation files. Run regression fixtures runs the existing local phone, address, directory, account-evidence and association suites. For a custom fictional fixture, select the answer-key and observations JSON files using Browse, then choose Compare JSON files. The example files are in `crates/vidocq-app/fixtures`. Use `fixture-` platform and username identifiers and `fictional-` or `fixture-` case IDs. The production scoring function compares the supplied observations, with no network requests. Expand each case to see confirmed matches, missed targets, unexpected results, uncertain entries and seed echoes. Save results to a new JSON file if desired.
+
 ## Experimental native engine
 
 Choose Native Rust (experimental) on the Search page to check 16 services without starting a Python worker. Sherlock remains the default. Native requests have a twelve-second total timeout cap and a five-second connection cap. Exact account identifiers are checked against public response evidence; a match is evidence of a profile at that identifier, not ownership by a particular person.
@@ -151,7 +155,7 @@ Open Affiliations to record college/university or sorority information from volu
 
 ## Phone validation (experimental)
 
-Open Phone validation to normalize two supplied numbers and compare their digit sequences locally. Include a leading `+` and country code, or explicitly select North American domestic input to accept ten-digit numbers with an optional leading 1. The formatting check follows the 15-digit maximum from [ITU-T E.164](https://www.itu.int/rec/T-REC-E.164/en), and +1 numbers must satisfy the [NANPA](https://www.nanpa.com/about) ten-digit area and exchange pattern. Other country-specific numbering plans, number assignment, ownership and reachability require independent verification.
+Open Phone validation to normalize two supplied numbers and compare their digit sequences locally. Enter a leading `+` and country calling code, or supply the two-letter domestic region code (for example `US` or `GB`). The embedded [rust-phonenumber](https://github.com/whisperfish/rust-phonenumber) numbering-plan metadata checks international calling codes and number patterns. The panel displays E.164, national and international formats, calling code and number type based on the plan. The validation requires a valid numbering pattern. Actual number assignment, reachability and ownership require independent evidence.
 
 The app rejects malformed inputs and extensions instead of silently combining digits. These inputs remain in memory until cleared or the app exits.
 
@@ -159,7 +163,7 @@ Run the independent offline fixture with an unused report path.
 
     Start-Process ./dist/Vidocq.exe -Wait -PassThru -ArgumentList 'benchmark-phone-fixture "C:/private/phone-fixture.json"'
 
-The fixture uses the [NANPA reserved fictional number range](https://www.nanpa.com/numbering/555-line-numbers) and malformed input strings. It evaluates equivalent formatting, different numbers and rejected inputs. Its scores use a separate denominator from the account discovery benchmark.
+The expanded v2 fixture uses [NANPA](https://www.nanpa.com/numbering/555-line-numbers) and [Ofcom](https://www.ofcom.org.uk/phones-and-broadband/phone-numbers/numbers-for-drama) reserved fictional ranges and malformed input strings. It evaluates equivalent formatting, different numbers and rejected inputs. Its scores use a separate denominator from the account discovery benchmark.
 
 ## Street-address validation (experimental)
 

@@ -9,6 +9,7 @@ mod diagnostics;
 mod directory;
 mod evaluation;
 mod export;
+mod fixture_runner;
 mod history;
 mod native;
 mod phone;
@@ -315,6 +316,7 @@ enum Page {
     Results,
     History,
     Benchmarks,
+    TestRunner,
     Settings,
     Diagnostics,
     Directory,
@@ -358,6 +360,7 @@ struct App {
     restore_path: String,
     restore_confirmed: bool,
     dashboard: dashboard::Dashboard,
+    fixture_runner: fixture_runner::FixturePanel,
     directory: directory::DirectoryPanel,
     account_evidence: account_evidence::AccountEvidencePanel,
     profile_links: supplied_evidence::ProfileLinkPanel,
@@ -411,6 +414,7 @@ impl App {
             restore_path: String::new(),
             restore_confirmed: false,
             dashboard: dashboard::Dashboard::new(report_folder.clone()),
+            fixture_runner: fixture_runner::FixturePanel::default(),
             directory: directory::DirectoryPanel::default(),
             account_evidence: account_evidence::AccountEvidencePanel::default(),
             profile_links: supplied_evidence::ProfileLinkPanel::default(),
@@ -583,6 +587,7 @@ impl eframe::App for App {
                     (Page::Results, "Results"),
                     (Page::History, "History"),
                     (Page::Benchmarks, "Benchmarks"),
+                    (Page::TestRunner, "Test runner"),
                     (Page::Settings, "Settings"),
                     (Page::Diagnostics, "Diagnostics"),
                     (Page::Directory, "Business directory"),
@@ -817,6 +822,7 @@ impl eframe::App for App {
                 }
             }
             Page::Benchmarks => self.dashboard.show(ui),
+            Page::TestRunner => { egui::ScrollArea::vertical().show(ui, |ui| self.fixture_runner.show(ui)); }
             Page::Directory => self.directory.show(ui),
             Page::AccountEvidence => self.account_evidence.show(ui),
             Page::ProfileLinks => self.profile_links.show(ui),
