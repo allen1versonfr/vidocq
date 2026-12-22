@@ -13,6 +13,7 @@ mod history;
 mod native;
 mod phone;
 mod platforms;
+mod reliability;
 mod updater;
 mod variants;
 mod worker;
@@ -93,6 +94,7 @@ fn search(
     cancel: &AtomicBool,
     fixture: bool,
     variant_mode: variants::Mode,
+    calibration: Option<&reliability::Calibration>,
 ) -> Result<SearchOutput, String> {
     let plan = variants::plan(&request.usernames, variant_mode);
     let mut query = request.clone();
@@ -110,6 +112,12 @@ fn search(
         Engine::Native => native::search(&query, cancel)?,
         Engine::Supplemental => native::supplemental_search(&query, cancel)?,
     };
+    if let Some(calibration) = calibration {
+        if engine != Engine::Sherlock {
+            return Err("Calibration applies to Sherlock only.".into());
+        }
+        calibration.apply(&mut reply)?;
+    }
     let profiles: Vec<ProfileMatch> =
         serde_json::from_value(reply["profiles"].take()).map_err(|error| error.to_string())?;
     let source = engine.source();
@@ -180,7 +188,14 @@ fn smoke(report: &Path) -> Result<(), String> {
     };
     let SearchOutput {
         rows, unavailable, ..
-    } = search(Engine::Sherlock, &request, &stop, true, variants::Mode::Off)?;
+    } = search(
+        Engine::Sherlock,
+        &request,
+        &stop,
+        true,
+        variants::Mode::Off,
+        None,
+    )?;
     if rows.len() != 1
         || rows[0]["profile"]["url"] != "https://www.github.com/vidocqfixture"
         || rows[0]["identity_status"] != "unverified"
@@ -233,6 +248,7 @@ fn smoke(report: &Path) -> Result<(), String> {
         &stop,
         true,
         variants::Mode::Conservative,
+        None,
     )?;
     if !variant.rows.iter().any(|row| {
         row["profile"]["username"] == "samplename42"
@@ -253,6 +269,7 @@ fn smoke(report: &Path) -> Result<(), String> {
         &stop,
         true,
         variants::Mode::Expanded,
+        None,
     )?;
     if !expanded.rows.iter().any(|row| {
         row["profile"]["username"] == "Camel-Case"
@@ -323,6 +340,7 @@ struct App {
     engine: Engine,
     include_variants: bool,
     expanded_variants: bool,
+    calibration_path: String,
     platforms: platforms::PlatformPicker,
     timeout: u32,
     filter: String,
@@ -372,6 +390,7 @@ impl App {
             engine: Engine::Sherlock,
             include_variants: false,
             expanded_variants: false,
+            calibration_path: String::new(),
             platforms: platforms::PlatformPicker::new(),
             timeout: 10,
             filter: String::new(),
@@ -430,6 +449,18 @@ impl App {
         let (sender, message) = mpsc::channel();
         let repaint = ctx.clone();
         let engine = self.engine;
+        let calibration = if engine == Engine::Sherlock && !self.calibration_path.trim().is_empty()
+        {
+            match reliability::Calibration::load(Path::new(self.calibration_path.trim())) {
+                Ok(calibration) => Some(calibration),
+                Err(error) => {
+                    self.status = error;
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let variant_mode = if !self.include_variants {
             variants::Mode::Off
         } else if self.expanded_variants {
@@ -444,6 +475,7 @@ impl App {
                 &thread_cancel,
                 false,
                 variant_mode,
+                calibration.as_ref(),
             ));
             repaint.request_repaint();
         });
@@ -600,6 +632,10 @@ impl eframe::App for App {
                     } else {
                         "Up to four high-priority structural candidates."
                     });
+                }
+                if self.engine == Engine::Sherlock {
+                    ui.label("Optional local site calibration file");
+                    ui.add(egui::TextEdit::singleline(&mut self.calibration_path).hint_text("Calibration JSON path"));
                 }
                 self.platforms.show(ui, self.engine);
                 if ui
@@ -851,6 +887,10 @@ fn main() -> eframe::Result {
     }
     let benchmark_engine = match args.get(1).and_then(|arg| arg.to_str()) {
         Some("benchmark") => Some((Engine::Sherlock, variants::Mode::Off)),
+        Some("benchmark-calibrated") => Some((Engine::Sherlock, variants::Mode::Off)),
+        Some("benchmark-calibrated-variants") => {
+            Some((Engine::Sherlock, variants::Mode::Conservative))
+        }
         Some("benchmark-variants") => Some((Engine::Sherlock, variants::Mode::Conservative)),
         Some("benchmark-native") => Some((Engine::Native, variants::Mode::Off)),
         Some("benchmark-supplemental") => Some((Engine::Supplemental, variants::Mode::Off)),
@@ -867,7 +907,9 @@ fn main() -> eframe::Result {
         _ => None,
     };
     if let Some((engine, variant_mode)) = benchmark_engine {
-        if !matches!(args.len(), 5 | 6) {
+        let calibrated =
+            args[1] == "benchmark-calibrated" || args[1] == "benchmark-calibrated-variants";
+        if !matches!(args.len(), 5 | 6) || calibrated && args.len() != 6 {
             std::process::exit(2);
         }
         let output = Path::new(&args[4]);
@@ -877,7 +919,16 @@ fn main() -> eframe::Result {
             Path::new(&args[2]),
             Path::new(&args[3]),
             output,
-            args.get(5).map(Path::new),
+            if calibrated {
+                None
+            } else {
+                args.get(5).map(Path::new)
+            },
+            if calibrated {
+                args.get(5).map(Path::new)
+            } else {
+                None
+            },
         ) {
             let diagnostic = output.with_extension("error.txt");
             let _ = std::fs::write(diagnostic, error);

@@ -35,6 +35,10 @@ The package script builds a standalone executable with the pinned Sherlock worke
 
 Site checks use up to five seconds to connect and twelve seconds of read inactivity. Smaller search timeout settings take precedence. Blocked and rate-limited sites are recorded without retries. Sherlock checks redirected successes against the original profile request; unrelated destinations and search pages are reported as indeterminate, and login redirects are blocked. Benchmark reports include per-site elapsed times and the transport policy.
 
+An optional local site calibration file records the results of three independent synthetic control handles checked against the same Sherlock catalog. Sites claiming all three controls are treated as indeterminate when they subsequently claim a profile match. This is a conservative reliability judgment from the controls, so a real match can also be withheld. Choose the calibration JSON file on Search to enable it. Calibration files stay local, and benchmark reports record the calibration digest.
+
+    Start-Process ./dist/Vidocq.exe -Wait -PassThru -ArgumentList 'benchmark-calibrated "C:/private/ground_truth.json" "C:/private/ground_truth.sha256" "C:/private/calibrated.json" "C:/private/site-calibration.json"'
+
 ## Benchmark dashboard
 
 Open Benchmarks and enter a local folder containing saved benchmark JSON reports, then select Load reports. You can also open the dashboard directly.

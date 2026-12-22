@@ -230,6 +230,7 @@ pub(crate) fn run(
     checksum: &Path,
     output: &Path,
     supplemental: Option<&Path>,
+    calibration_path: Option<&Path>,
 ) -> Result<(), String> {
     let bytes = std::fs::read(dataset).map_err(|error| error.to_string())?;
     let actual = format!("{:x}", Sha256::digest(&bytes));
@@ -263,6 +264,12 @@ pub(crate) fn run(
     } else {
         None
     };
+    let calibration = calibration_path
+        .map(super::reliability::Calibration::load)
+        .transpose()?;
+    if calibration.is_some() && engine != super::Engine::Sherlock {
+        return Err("Calibration applies to Sherlock only.".into());
+    }
     let include_variants = variant_mode.enabled();
     let active_tiers = if include_variants {
         &TIERS[..2]
@@ -295,7 +302,14 @@ pub(crate) fn run(
                 "no_exact_handle_input".to_owned(),
             )
         } else {
-            match super::search(engine, &case.request, &cancel, false, variant_mode) {
+            match super::search(
+                engine,
+                &case.request,
+                &cancel,
+                false,
+                variant_mode,
+                calibration.as_ref(),
+            ) {
                 Ok(super::SearchOutput {
                     rows,
                     unavailable,
@@ -385,7 +399,7 @@ pub(crate) fn run(
     let result = json!({
         "application_version":env!("CARGO_PKG_VERSION"), "engine":format!("{} {}", engine.name(), engine.version()), "catalog_size":catalog.len(),
         "network_policy":health["network_policy"], "resource_usage":resources.report(),
-        "dataset_sha256":actual, "supplemental_seed_sha256":supplemental_digest, "active_tiers":active_tiers, "tier_scores":tier_scores, "variant_mode":include_variants, "variant_policy":variant_mode.policy(), "request_timeout_seconds":120,
+        "dataset_sha256":actual, "supplemental_seed_sha256":supplemental_digest, "calibration_sha256":calibration.as_ref().map(|calibration| &calibration.digest),"calibrated_suspect_sites":calibration.as_ref().map(|calibration|calibration.count()), "active_tiers":active_tiers, "tier_scores":tier_scores, "variant_mode":include_variants, "variant_policy":variant_mode.policy(), "request_timeout_seconds":120,
         "counts":total, "scores":total.scores(), "completed_cases":complete,
         "skipped_cases":skipped, "cases":reports
     });
@@ -421,6 +435,7 @@ mod tests {
             &dataset,
             &checksum,
             &report,
+            None,
             None,
         )
         .unwrap_err();

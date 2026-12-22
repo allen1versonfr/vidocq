@@ -50,6 +50,7 @@ const METRICS: [Metric; 4] = [
 struct Cohort {
     digest: String,
     supplemental_seed_digest: Option<String>,
+    calibration_digest: Option<String>,
     tiers: Vec<String>,
     timeout: u64,
 }
@@ -131,6 +132,7 @@ impl Run {
                 supplemental_seed_digest: report["supplemental_seed_sha256"]
                     .as_str()
                     .map(str::to_owned),
+                calibration_digest: report["calibration_sha256"].as_str().map(str::to_owned),
                 tiers,
                 timeout: report["request_timeout_seconds"].as_u64()?,
             },
