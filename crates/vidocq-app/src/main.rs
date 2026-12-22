@@ -340,6 +340,7 @@ struct App {
     engine: Engine,
     include_variants: bool,
     expanded_variants: bool,
+    typo_variants: bool,
     calibration_path: String,
     platforms: platforms::PlatformPicker,
     timeout: u32,
@@ -390,6 +391,7 @@ impl App {
             engine: Engine::Sherlock,
             include_variants: false,
             expanded_variants: false,
+            typo_variants: false,
             calibration_path: String::new(),
             platforms: platforms::PlatformPicker::new(),
             timeout: 10,
@@ -463,6 +465,8 @@ impl App {
         };
         let variant_mode = if !self.include_variants {
             variants::Mode::Off
+        } else if self.expanded_variants && self.typo_variants && engine != Engine::Sherlock {
+            variants::Mode::Typo
         } else if self.expanded_variants {
             variants::Mode::Expanded
         } else {
@@ -627,7 +631,14 @@ impl eframe::App for App {
                 );
                 if self.include_variants {
                     ui.checkbox(&mut self.expanded_variants, "Expanded candidates (experimental)");
-                    ui.weak(if self.expanded_variants {
+                    if self.expanded_variants && self.engine != Engine::Sherlock {
+                        ui.checkbox(&mut self.typo_variants, "Single-edit candidates (experimental)");
+                    } else if self.engine == Engine::Sherlock {
+                        self.typo_variants = false;
+                    }
+                    ui.weak(if self.expanded_variants && self.typo_variants {
+                        "Up to twenty-four candidates; includes omissions and adjacent swaps. Additional unrelated leads are likely."
+                    } else if self.expanded_variants {
                         "Up to fourteen candidates; broader coverage can produce additional unrelated leads."
                     } else {
                         "Up to four high-priority structural candidates."
@@ -903,6 +914,10 @@ fn main() -> eframe::Result {
         Some("benchmark-native-variants") => Some((Engine::Native, variants::Mode::Conservative)),
         Some("benchmark-native-expanded-variants") => {
             Some((Engine::Native, variants::Mode::Expanded))
+        }
+        Some("benchmark-native-typo-variants") => Some((Engine::Native, variants::Mode::Typo)),
+        Some("benchmark-supplemental-typo-variants") => {
+            Some((Engine::Supplemental, variants::Mode::Typo))
         }
         _ => None,
     };

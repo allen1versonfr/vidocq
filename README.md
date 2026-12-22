@@ -72,6 +72,8 @@ Use the same private answer key and a new local report path.
 
 Enable Check suggested username variants on the Search page to search up to four conservative candidates per input. Expanded candidates is a separate experimental option, capped at fourteen. Its rules normalize digit and case boundaries, trim repeated characters and edge punctuation, derive abbreviated handles from existing alphabetic tokens, and combine numeric suffix removal with separator normalization. It never uses expected benchmark labels. Results indicate whether the username was supplied or generated and record the source seed in JSON. Sherlock variant searches require a platform selection to limit network requests.
 
+For Native Rust and Supplemental API, an additional optional single-edit mode permits up to twenty-four candidates using character omissions and adjacent swaps. It can substantially increase unrelated matches, so it is experimental and disabled by default. Benchmark it separately with `benchmark-native-typo-variants` or `benchmark-supplemental-typo-variants`.
+
 Run the private evaluation with both exact-handle and handle-variant tiers enabled using the native engine.
 
     Start-Process ./dist/Vidocq.exe -Wait -PassThru -ArgumentList 'benchmark-native-variants "C:/private/ground_truth.json" "C:/private/ground_truth.sha256" "C:/private/variants.json"'

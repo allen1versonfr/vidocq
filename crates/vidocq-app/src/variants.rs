@@ -2,12 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const CONSERVATIVE_LIMIT: usize = 4;
 const EXPANDED_LIMIT: usize = 14;
+const TYPO_LIMIT: usize = 24;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Off,
     Conservative,
     Expanded,
+    Typo,
 }
 
 impl Mode {
@@ -20,6 +22,7 @@ impl Mode {
             Self::Off => None,
             Self::Conservative => Some("structural-v1"),
             Self::Expanded => Some("structural-v3"),
+            Self::Typo => Some("single-edit-v1"),
         }
     }
 
@@ -28,6 +31,7 @@ impl Mode {
             Self::Off => 0,
             Self::Conservative => CONSERVATIVE_LIMIT,
             Self::Expanded => EXPANDED_LIMIT,
+            Self::Typo => TYPO_LIMIT,
         }
     }
 }
@@ -112,7 +116,7 @@ fn candidates(seed: &str, mode: Mode) -> Vec<String> {
         );
     }
 
-    if mode == Mode::Expanded {
+    if matches!(mode, Mode::Expanded | Mode::Typo) {
         // Derive boundaries from the seed's own punctuation, case and digit transitions.
         let words = tokens(seed);
         if words.len() > 1 {
@@ -174,6 +178,20 @@ fn candidates(seed: &str, mode: Mode) -> Vec<String> {
         }
         candidates.push(format!("{trimmed}_"));
         candidates.push(format!("_{trimmed}"));
+    }
+    if mode == Mode::Typo {
+        // Two standard one-edit operations. They do not introduce arbitrary characters.
+        let characters: Vec<_> = seed.chars().collect();
+        for index in 0..characters.len() {
+            let mut shortened = characters.clone();
+            shortened.remove(index);
+            candidates.push(shortened.into_iter().collect());
+            if index + 1 < characters.len() {
+                let mut transposed = characters.clone();
+                transposed.swap(index, index + 1);
+                candidates.push(transposed.into_iter().collect());
+            }
+        }
     }
     let mut seen = BTreeSet::new();
     candidates
@@ -298,5 +316,15 @@ mod tests {
         assert!(!planned.variants.contains_key("samplename"));
         assert_eq!(planned.variants["sample-name"].len(), 2);
         assert_eq!(plan(&seeds, Mode::Off).usernames, seeds);
+    }
+
+    #[test]
+    fn single_edit_policy_handles_synthetic_typos_without_arbitrary_additions() {
+        let planned = plan(&["fixture".into()], Mode::Typo);
+        assert!(planned.usernames.contains(&"fxture".into()));
+        assert!(planned.usernames.contains(&"fitxure".into()));
+        assert!(planned.usernames.contains(&"fixtur".into()));
+        assert!(planned.variants.len() <= TYPO_LIMIT);
+        assert!(!planned.variants.contains_key("unrelated"));
     }
 }
