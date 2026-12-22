@@ -49,6 +49,7 @@ const METRICS: [Metric; 4] = [
 #[derive(PartialEq, Eq)]
 struct Cohort {
     digest: String,
+    supplemental_seed_digest: Option<String>,
     tiers: Vec<String>,
     timeout: u64,
 }
@@ -127,6 +128,9 @@ impl Run {
             engine: report["engine"].as_str()?.to_owned(),
             cohort: Cohort {
                 digest: digest.to_ascii_lowercase(),
+                supplemental_seed_digest: report["supplemental_seed_sha256"]
+                    .as_str()
+                    .map(str::to_owned),
                 tiers,
                 timeout: report["request_timeout_seconds"].as_u64()?,
             },

@@ -92,6 +92,14 @@ Pin the SHA-256 digest of the authorized source file once. Keep the source file,
 
 The digest file begins with the 64-character SHA-256 value. The runner validates the file before any discovery requests and refuses to overwrite reports. The discovery request contains only exact usernames from seed accounts and generic search settings. The report records worker-observed usernames, HTTP outcomes, and why each confirmed target was missed. Site checks are processed as they finish. If the scan reaches its deadline, completed checks remain in the results and the report records the number of unfinished checks. These details are sensitive. Keep it local. Unlabeled discoveries count as unexpected for the precision calculation. Cases without seed usernames are scored against the fixed denominator and recorded as skipped.
 
+For a separate expanded-input experiment, an optional fifth argument points to a local supplemental seed manifest. Include only independently supplied authorized accounts, with platform, username and provenance, and the corresponding existing case ID.
+
+    {"cases":[{"id":"synthetic-case","seed_accounts":[{"platform":"github","username":"fixture","source":"owner provided"}]}]}
+
+    Start-Process ./dist/Vidocq.exe -Wait -PassThru -ArgumentList 'benchmark-native "C:/private/ground_truth.json" "C:/private/ground_truth.sha256" "C:/private/expanded-input.json" "C:/private/supplemental-seeds.json"'
+
+The original answer-key denominator stays fixed. Supplemental accounts themselves are treated as seed echoes and excluded from discovery counts. The manifest digest is recorded in the report, and dashboard comparisons group reports with the same supplemental input digest. Keep the manifest and reports local.
+
 See the [capability roadmap](docs/ROADMAP.md) for planned discovery features.
 
 ## Business directory (experimental)

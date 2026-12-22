@@ -64,6 +64,7 @@ fn key(value: &Value) -> Result<Key, String> {
 struct Case {
     id: String,
     seeds: BTreeSet<Key>,
+    supplemental_seeds: BTreeSet<Key>,
     request: SearchRequest,
     confirmed: BTreeMap<Key, String>,
     uncertain: BTreeSet<Key>,
@@ -123,12 +124,56 @@ impl Case {
         Ok(Self {
             id,
             seeds,
+            supplemental_seeds: BTreeSet::new(),
             request,
             confirmed,
             uncertain,
             traps,
         })
     }
+}
+
+fn add_supplemental_seeds(cases: &mut [Case], manifest: &Value) -> Result<usize, String> {
+    let mut seen = BTreeSet::new();
+    let mut added = 0;
+    for entry in array(manifest, "cases")? {
+        let id = text(entry, "id")?;
+        if !seen.insert(id) {
+            return Err("Duplicate supplemental case ID.".into());
+        }
+        let case = cases
+            .iter_mut()
+            .find(|case| case.id == id)
+            .ok_or("Unknown supplemental case ID.")?;
+        let mut usernames: BTreeSet<_> = case.request.usernames.iter().cloned().collect();
+        for seed in array(entry, "seed_accounts")? {
+            let username = normalize_username(text(seed, "username")?);
+            if matches!(username, "" | "." | "..")
+                || username.len() > 100
+                || !username.chars().all(|character| {
+                    character.is_alphanumeric() || matches!(character, '_' | '-' | '.')
+                })
+            {
+                return Err("Invalid supplemental seed username.".into());
+            }
+            // Provenance is required locally; neither provenance nor case IDs enter search requests.
+            text(seed, "source")?;
+            let profile = (
+                platform_key(text(seed, "platform")?),
+                username.to_lowercase(),
+            );
+            if case.seeds.insert(profile.clone()) {
+                case.supplemental_seeds.insert(profile);
+                added += 1;
+            }
+            usernames.insert(username.to_owned());
+        }
+        if usernames.len() > 20 {
+            return Err("A benchmark case may have at most 20 seed usernames.".into());
+        }
+        case.request.usernames = usernames.into_iter().collect();
+    }
+    Ok(added)
 }
 
 fn score(case: &Case, rows: &[Value], active_tiers: &[&str]) -> Result<(Counts, Value), String> {
@@ -152,7 +197,7 @@ fn score(case: &Case, rows: &[Value], active_tiers: &[&str]) -> Result<(Counts, 
         }));
     };
     for (profile, tier) in &case.confirmed {
-        if !found.contains(profile) {
+        if !found.contains(profile) || case.supplemental_seeds.contains(profile) {
             add("missed", profile, Some(tier));
         }
     }
@@ -184,6 +229,7 @@ pub(crate) fn run(
     dataset: &Path,
     checksum: &Path,
     output: &Path,
+    supplemental: Option<&Path>,
 ) -> Result<(), String> {
     let bytes = std::fs::read(dataset).map_err(|error| error.to_string())?;
     let actual = format!("{:x}", Sha256::digest(&bytes));
@@ -194,7 +240,7 @@ pub(crate) fn run(
     let data: Vec<Value> =
         serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes))
             .map_err(|error| error.to_string())?;
-    let cases = data
+    let mut cases = data
         .iter()
         .map(Case::parse)
         .collect::<Result<Vec<_>, _>>()?;
@@ -205,6 +251,18 @@ pub(crate) fn run(
     if output.exists() {
         return Err("Choose a new report path.".into());
     }
+    let supplemental_digest = if let Some(path) = supplemental {
+        let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+        let manifest: Value =
+            serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes))
+                .map_err(|error| error.to_string())?;
+        if add_supplemental_seeds(&mut cases, &manifest)? == 0 {
+            return Err("Supplemental manifest contains no new seed accounts.".into());
+        }
+        Some(format!("{:x}", Sha256::digest(&bytes)))
+    } else {
+        None
+    };
     let include_variants = variant_mode.enabled();
     let active_tiers = if include_variants {
         &TIERS[..2]
@@ -266,7 +324,9 @@ pub(crate) fn run(
                 text(missed, "platform")?.to_owned(),
                 text(missed, "identifier")?.to_owned(),
             );
-            let reason = if !active_tiers.contains(&text(missed, "tier")?) {
+            let reason = if case.supplemental_seeds.contains(&profile) {
+                "supplied_seed_account"
+            } else if !active_tiers.contains(&text(missed, "tier")?) {
                 "tier_disabled"
             } else if !plan
                 .usernames
@@ -325,7 +385,7 @@ pub(crate) fn run(
     let result = json!({
         "application_version":env!("CARGO_PKG_VERSION"), "engine":format!("{} {}", engine.name(), engine.version()), "catalog_size":catalog.len(),
         "network_policy":health["network_policy"], "resource_usage":resources.report(),
-        "dataset_sha256":actual, "active_tiers":active_tiers, "tier_scores":tier_scores, "variant_mode":include_variants, "variant_policy":variant_mode.policy(), "request_timeout_seconds":120,
+        "dataset_sha256":actual, "supplemental_seed_sha256":supplemental_digest, "active_tiers":active_tiers, "tier_scores":tier_scores, "variant_mode":include_variants, "variant_policy":variant_mode.policy(), "request_timeout_seconds":120,
         "counts":total, "scores":total.scores(), "completed_cases":complete,
         "skipped_cases":skipped, "cases":reports
     });
@@ -361,6 +421,7 @@ mod tests {
             &dataset,
             &checksum,
             &report,
+            None,
         )
         .unwrap_err();
         assert_eq!(failure, "Ground-truth SHA-256 mismatch.");
@@ -425,5 +486,38 @@ mod tests {
         assert_eq!(counts.unexpected, 1);
         assert_eq!(counts.trap_violations, 1);
         assert_eq!(report["seed_echoes"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn supplementary_seeds_preserve_denominator_and_do_not_score_known_accounts() {
+        let mut cases = [Case::parse(&json!({
+            "id":"fixture", "inputs":{"seed_accounts":[{"platform":"github","username":"original"}]},
+            "ground_truth":{"confirmed":[
+                {"platform":"github","username":"newseed","tier":"exact_handle"},
+                {"platform":"reddit","username":"newseed","tier":"handle_variant"}
+            ],"uncertain":[],"false_positives":[]}
+        })).unwrap()];
+        let manifest = json!({"cases":[{"id":"fixture","seed_accounts":[{"platform":"github","username":"newseed","source":"independent owner provided"}]}]});
+        assert_eq!(add_supplemental_seeds(&mut cases, &manifest).unwrap(), 1);
+        assert_eq!(
+            serde_json::to_value(&cases[0].request).unwrap(),
+            json!({"usernames":["newseed","original"],"platforms":[],"timeout_seconds":120})
+        );
+        let rows = [
+            json!({"profile":{"platform":"github","username":"newseed"}}),
+            json!({"profile":{"platform":"reddit","username":"newseed"}}),
+        ];
+        let (counts, report) = score(&cases[0], &rows, &TIERS[..2]).unwrap();
+        assert_eq!(counts.eligible_confirmed, 2);
+        assert_eq!(counts.confirmed_found, 1);
+        assert_eq!(report["seed_echoes"].as_array().unwrap().len(), 1);
+        assert_eq!(report["missed"].as_array().unwrap().len(), 1);
+        assert!(
+            add_supplemental_seeds(
+                &mut cases,
+                &json!({"cases":[{"id":"unknown","seed_accounts":[]}]})
+            )
+            .is_err()
+        );
     }
 }

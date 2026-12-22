@@ -104,6 +104,9 @@ pub fn compare(left: &Value, right: &Value) -> Result<Value, String> {
             ));
         }
     }
+    if left["supplemental_seed_sha256"] != right["supplemental_seed_sha256"] {
+        return Err("Reports used different supplemental seed manifests.".into());
+    }
     if left["engine"] == right["engine"] {
         return Err("The comparison requires two different engines.".into());
     }

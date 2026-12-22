@@ -867,7 +867,7 @@ fn main() -> eframe::Result {
         _ => None,
     };
     if let Some((engine, variant_mode)) = benchmark_engine {
-        if args.len() != 5 {
+        if !matches!(args.len(), 5 | 6) {
             std::process::exit(2);
         }
         let output = Path::new(&args[4]);
@@ -877,6 +877,7 @@ fn main() -> eframe::Result {
             Path::new(&args[2]),
             Path::new(&args[3]),
             output,
+            args.get(5).map(Path::new),
         ) {
             let diagnostic = output.with_extension("error.txt");
             let _ = std::fs::write(diagnostic, error);
