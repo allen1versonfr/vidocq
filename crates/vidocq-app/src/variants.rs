@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 const CONSERVATIVE_LIMIT: usize = 4;
-const EXPANDED_LIMIT: usize = 10;
+const EXPANDED_LIMIT: usize = 14;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -19,7 +19,7 @@ impl Mode {
         match self {
             Self::Off => None,
             Self::Conservative => Some("structural-v1"),
-            Self::Expanded => Some("structural-v2"),
+            Self::Expanded => Some("structural-v3"),
         }
     }
 
@@ -146,6 +146,32 @@ fn candidates(seed: &str, mode: Mode) -> Vec<String> {
             );
         }
         candidates.push(shortened_repeats(trimmed));
+        // Compose independent structural edits: numeric suffix removal and separator normalization.
+        let suffixless = trimmed
+            .trim_end_matches(|character: char| character.is_ascii_digit())
+            .trim_end_matches(separator);
+        if suffixless.len() != trimmed.len() {
+            candidates.push(
+                suffixless
+                    .chars()
+                    .filter(|&character| !separator(character))
+                    .collect(),
+            );
+            for delimiter in ['_', '.', '-'] {
+                candidates.push(
+                    suffixless
+                        .chars()
+                        .map(|character| {
+                            if separator(character) {
+                                delimiter
+                            } else {
+                                character
+                            }
+                        })
+                        .collect(),
+                );
+            }
+        }
         candidates.push(format!("{trimmed}_"));
         candidates.push(format!("_{trimmed}"));
     }
@@ -235,6 +261,8 @@ mod tests {
         );
         assert!(planned.usernames.contains(&"sample_name_42".into()));
         assert!(planned.usernames.contains(&"sname".into()));
+        assert!(planned.usernames.contains(&"samplename".into()));
+        assert!(planned.usernames.contains(&"sample_name".into()));
         assert!(planned.variants.len() <= EXPANDED_LIMIT);
     }
 

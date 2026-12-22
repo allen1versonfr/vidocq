@@ -33,7 +33,7 @@ The package script builds a standalone executable with the pinned Sherlock worke
 
     python scripts/smoke-windows.py dist/Vidocq.exe
 
-Site checks use up to five seconds to connect and twelve seconds of read inactivity. Smaller search timeout settings take precedence. Blocked and rate-limited sites are recorded without retries. New benchmark reports include per-site elapsed times and the transport policy.
+Site checks use up to five seconds to connect and twelve seconds of read inactivity. Smaller search timeout settings take precedence. Blocked and rate-limited sites are recorded without retries. Sherlock checks redirected successes against the original profile request; unrelated destinations and search pages are reported as indeterminate, and login redirects are blocked. Benchmark reports include per-site elapsed times and the transport policy.
 
 ## Benchmark dashboard
 
@@ -56,7 +56,7 @@ Compare both reports in Benchmarks. Recall uses the same fixed answer key for ea
 
 ## Username variants
 
-Enable Check suggested username variants on the Search page to search up to four conservative candidates per input. Expanded candidates is a separate experimental option, capped at ten. Its rules also normalize digit and case boundaries, trim repeated characters and edge punctuation, and derive abbreviated handles from existing alphabetic tokens. It never uses expected benchmark labels. Results indicate whether the username was supplied or generated and record the source seed in JSON. Sherlock variant searches require a platform selection to limit network requests.
+Enable Check suggested username variants on the Search page to search up to four conservative candidates per input. Expanded candidates is a separate experimental option, capped at fourteen. Its rules normalize digit and case boundaries, trim repeated characters and edge punctuation, derive abbreviated handles from existing alphabetic tokens, and combine numeric suffix removal with separator normalization. It never uses expected benchmark labels. Results indicate whether the username was supplied or generated and record the source seed in JSON. Sherlock variant searches require a platform selection to limit network requests.
 
 Run the private evaluation with both exact-handle and handle-variant tiers enabled using the native engine.
 

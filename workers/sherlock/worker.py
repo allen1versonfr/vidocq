@@ -4,7 +4,7 @@ import json
 import re
 from html.parser import HTMLParser
 from time import monotonic
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 import requests
 from pathlib import Path
@@ -40,6 +40,7 @@ def execute(request, emit=None):
                 "connect_timeout_cap_seconds": CONNECT_TIMEOUT_SECONDS,
                 "read_timeout_cap_seconds": READ_TIMEOUT_SECONDS,
                 "automatic_retries": 0,
+                "redirect_profile_guard": True,
             },
         }
     if request.get("fixture"):
@@ -132,13 +133,44 @@ def instagram_check(username, timeout):
         return "network_error", None, url
 
 
+def profile_redirect_outcome(response, username):
+    """Reject redirected successes whose destination lacks the requested handle."""
+    if not response.history:
+        return "match"
+    original = urlsplit(response.history[0].url or "")
+    final = urlsplit(response.url or "")
+    if not final.hostname:
+        return "indeterminate"
+    path = unquote(final.path).strip("/").casefold()
+    if any(part in {"login", "signin", "sign-in", "challenge"} for part in path.split("/")):
+        return "blocked"
+    if (original.hostname or "").removeprefix("www.") == final.hostname.removeprefix("www.") and original.path.rstrip("/") == final.path.rstrip("/") and original.query == final.query:
+        return "match"
+    handle = username.casefold()
+    segments = [part.lstrip("@") for part in path.split("/")]
+    if "search" in segments:
+        return "indeterminate"
+    identifiers = segments + [value.casefold().lstrip("@") for _, value in parse_qsl(final.query)]
+    # A username subdomain must already be the scope of the original request.
+    host_parts = final.hostname.split(".")
+    if original.hostname == final.hostname and len(host_parts) >= 3 and not original.path.strip("/"):
+        identifiers.append(host_parts[0].casefold())
+    # A bare homepage, search page, or unrelated destination cannot substantiate the claim.
+    if handle not in identifiers:
+        return "indeterminate"
+    if (original.hostname or "").removeprefix("www.") != final.hostname.removeprefix("www."):
+        return "indeterminate"
+    return "match"
+
+
 def check_site(username, name, site, timeout):
     started = monotonic()
     if name == "Instagram":
         outcome, http_status, url = instagram_check(username, timeout)
     else:
+        probe_site = dict(site)
         result = sherlock(
-            username, {name: dict(site)}, QueryNotify(), timeout=request_timeout(timeout)
+            username, {name: probe_site}, QueryNotify(), timeout=request_timeout(timeout)
         )[name]
         raw_status = result.get("http_status")
         http_status = raw_status if isinstance(raw_status, int) else None
@@ -147,6 +179,9 @@ def check_site(username, name, site, timeout):
         if outcome == "network_error" and status.context == "Timeout Error":
             outcome = "request_timeout"
         url = result["url_user"]
+        if outcome == "match" and "request_future" in probe_site:
+            response = probe_site["request_future"].result()
+            outcome = profile_redirect_outcome(response, username)
 
     check = {
         "platform": name, "username": username, "outcome": outcome,

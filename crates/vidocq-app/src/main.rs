@@ -594,7 +594,7 @@ impl eframe::App for App {
                 if self.include_variants {
                     ui.checkbox(&mut self.expanded_variants, "Expanded candidates (experimental)");
                     ui.weak(if self.expanded_variants {
-                        "Up to ten candidates; broader coverage can produce additional unrelated leads."
+                        "Up to fourteen candidates; broader coverage can produce additional unrelated leads."
                     } else {
                         "Up to four high-priority structural candidates."
                     });

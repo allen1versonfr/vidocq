@@ -1,4 +1,5 @@
 import unittest
+from concurrent.futures import Future
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -6,7 +7,7 @@ import requests
 
 from sherlock_project.result import QueryStatus
 
-from worker import check_site, classify, instagram_check, instagram_outcome, request_timeout, search
+from worker import check_site, classify, instagram_check, instagram_outcome, profile_redirect_outcome, request_timeout, search
 
 
 def response(code, html="", location=None):
@@ -20,6 +21,42 @@ def response(code, html="", location=None):
 
 
 class ClassifyTests(unittest.TestCase):
+    def test_redirect_destination_must_preserve_profile_identity(self):
+        initial = response(302)
+        initial.url = "https://www.example.invalid/example"
+        redirected = response(200)
+        redirected.history = [initial]
+        for url, expected in [
+            ("https://example.invalid/", "indeterminate"),
+            ("https://example.invalid/login?next=example", "blocked"),
+            ("https://example.invalid/example/", "match"),
+            ("https://example.invalid/users/example", "match"),
+            ("https://other.invalid/example", "indeterminate"),
+            ("https://example.invalid/users/example2", "indeterminate"),
+        ]:
+            redirected.url = url
+            with self.subTest(url=url):
+                self.assertEqual(profile_redirect_outcome(redirected, "example"), expected)
+
+    def test_completed_redirect_is_downgraded_in_search_result(self):
+        initial = response(302)
+        initial.url = "https://example.invalid/example"
+        redirected = response(200)
+        redirected.url = "https://example.invalid/"
+        redirected.history = [initial]
+
+        def probe(username, sites, *_args, **_kwargs):
+            future = Future()
+            future.set_result(redirected)
+            sites["Fixture"]["request_future"] = future
+            return {"Fixture": {"status": SimpleNamespace(status=QueryStatus.CLAIMED),
+                                "http_status": 200, "url_user": initial.url}}
+
+        with patch("worker.sherlock", side_effect=probe):
+            check, profile = check_site("example", "Fixture", {}, 10)
+        self.assertEqual(check["outcome"], "indeterminate")
+        self.assertIsNone(profile)
+
     def test_non_success_responses_cannot_be_profile_matches(self):
         for code, outcome in [
             (403, "blocked"),
