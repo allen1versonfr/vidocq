@@ -8,6 +8,7 @@ mod dashboard;
 mod diagnostics;
 mod directory;
 mod evaluation;
+mod export;
 mod history;
 mod native;
 mod phone;
@@ -188,17 +189,33 @@ fn smoke(report: &Path) -> Result<(), String> {
     let encoded = json!(rows).to_string();
     history::save(&db, "vidocqfixture", &encoded).map_err(|error| error.to_string())?;
     drop(db);
-    let db = history::open(&path).map_err(|error| error.to_string())?;
+    let mut db = history::open(&path).map_err(|error| error.to_string())?;
     let records = history::list(&db).map_err(|error| error.to_string())?;
     if records.len() != 1 || records[0].3 != encoded {
         return Err("SQLite persistence check failed.".into());
     }
+    let backup = temp.path().join("backup.sqlite");
+    history::backup(&db, &backup)?;
     history::delete(&db, records[0].0).map_err(|error| error.to_string())?;
     if !history::list(&db)
         .map_err(|error| error.to_string())?
         .is_empty()
     {
         return Err("SQLite deletion check failed.".into());
+    }
+    let recovery = temp.path().join("recovery.sqlite");
+    if history::restore(&mut db, &backup, &recovery)? != 1
+        || history::list(&db).map_err(|error| error.to_string())? != records
+    {
+        return Err("SQLite backup/restore check failed.".into());
+    }
+    let csv = temp.path().join("results.csv");
+    export::write(&csv, &rows, true).map_err(|error| error.to_string())?;
+    if !std::fs::read_to_string(&csv)
+        .map_err(|error| error.to_string())?
+        .contains("vidocqfixture")
+    {
+        return Err("CSV export check failed.".into());
     }
     let variant_request = SearchRequest {
         usernames: vec!["sample.name42".into()],
@@ -265,7 +282,7 @@ fn smoke(report: &Path) -> Result<(), String> {
     if usage["sampled"] != true || usage["peak_resident_bytes"].as_u64().unwrap_or(0) == 0 {
         return Err("Resource sampling did not find the running Vidocq process.".into());
     }
-    std::fs::write(report, json!({"resources":usage,"status":"passed","worker":health["version"],"checks":["bundled catalog","platform checkbox catalogs","offline Sherlock search","normalization","variant provenance","expanded variants","SQLite save/reopen/delete","partial timeout retention","cancellation","resource sampling"]}).to_string())
+    std::fs::write(report, json!({"resources":usage,"status":"passed","worker":health["version"],"checks":["bundled catalog","platform checkbox catalogs","offline Sherlock search","normalization","variant provenance","expanded variants","SQLite save/reopen/delete","SQLite backup/restore","CSV export","partial timeout retention","cancellation","resource sampling"]}).to_string())
         .map_err(|error| error.to_string())
 }
 
@@ -310,6 +327,9 @@ struct App {
     db: Option<Connection>,
     status: String,
     export_path: String,
+    backup_path: String,
+    restore_path: String,
+    restore_confirmed: bool,
     dashboard: dashboard::Dashboard,
     directory: directory::DirectoryPanel,
     account_evidence: account_evidence::AccountEvidencePanel,
@@ -356,6 +376,9 @@ impl App {
             db: db.ok(),
             status,
             export_path: String::new(),
+            backup_path: String::new(),
+            restore_path: String::new(),
+            restore_confirmed: false,
             dashboard: dashboard::Dashboard::new(report_folder.clone()),
             directory: directory::DirectoryPanel::default(),
             account_evidence: account_evidence::AccountEvidencePanel::default(),
@@ -606,23 +629,14 @@ impl eframe::App for App {
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.export_path)
-                            .hint_text("Full path to export JSON"),
+                            .hint_text("New export file path"),
                     );
-                    if ui.button("Export JSON").clicked() {
-                        let path = Path::new(self.export_path.trim());
-                        let result = serde_json::to_vec_pretty(&self.rows)
-                            .map_err(std::io::Error::other)
-                            .and_then(|bytes| {
-                                use std::io::Write;
-                                std::fs::OpenOptions::new()
-                                    .write(true)
-                                    .create_new(true)
-                                    .open(path)?
-                                    .write_all(&bytes)
-                            });
-                        self.status = result
-                            .map(|_| "Results exported.".into())
-                            .unwrap_or_else(|error| error.to_string());
+                    for (label, as_csv) in [("Export JSON", false), ("Export CSV", true)] {
+                        if ui.add_enabled(!self.export_path.trim().is_empty(), egui::Button::new(label)).clicked() {
+                            self.status = export::write(Path::new(self.export_path.trim()), &self.rows, as_csv)
+                                .map(|_| "Results exported.".into())
+                                .unwrap_or_else(|error| error.to_string());
+                        }
                     }
                 });
                 let filter = self.filter.to_lowercase();
@@ -685,7 +699,30 @@ impl eframe::App for App {
             Page::History => {
                 ui.heading("Search history");
                 ui.weak("Stored locally · Times are UTC");
-                if let Some(db) = &self.db {
+                if let Some(db) = &mut self.db {
+                    ui.collapsing("Backup and restore", |ui| {
+                        ui.label("New backup or recovery file path");
+                        if ui.text_edit_singleline(&mut self.backup_path).changed() {
+                            self.restore_confirmed = false;
+                        }
+                        if ui.add_enabled(!self.backup_path.trim().is_empty(), egui::Button::new("Create backup")).clicked() {
+                            self.status = history::backup(db, Path::new(self.backup_path.trim()))
+                                .map(|_| "History backup created.".into())
+                                .unwrap_or_else(|error| error);
+                        }
+                        ui.label("Existing backup to restore");
+                        if ui.text_edit_singleline(&mut self.restore_path).changed() {
+                            self.restore_confirmed = false;
+                        }
+                        ui.weak("Restoring replaces saved searches after writing the current searches to the new recovery file above.");
+                        ui.checkbox(&mut self.restore_confirmed, "I want to restore this backup and save a recovery copy.");
+                        if ui.add_enabled(self.task.is_none() && self.restore_confirmed && !self.backup_path.trim().is_empty() && !self.restore_path.trim().is_empty(), egui::Button::new("Restore history")).clicked() {
+                            self.restore_confirmed = false;
+                            self.status = history::restore(db, Path::new(self.restore_path.trim()), Path::new(self.backup_path.trim()))
+                                .map(|count| format!("Restored {count} saved searches. Recovery copy created."))
+                                .unwrap_or_else(|error| error);
+                        }
+                    });
                     match history::list(db) {
                         Ok(records) => {
                             if records.is_empty() {
