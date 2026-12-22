@@ -749,26 +749,34 @@ pub(crate) fn review_capture(capture: &Value) -> Result<Value, String> {
     let platform = PLATFORMS
         .iter()
         .copied()
-        .find(|platform| platform.name().eq_ignore_ascii_case(platform_name))
-        .ok_or("Unsupported native response platform.")?;
-    let username = field("username")?;
-    if !platform_valid(platform, username) {
-        return Err("Invalid supplied identifier for the platform.".into());
-    }
+        .find(|platform| platform.name().eq_ignore_ascii_case(platform_name));
+    let extra = crate::offline_sources::PROVIDERS
+        .iter()
+        .copied()
+        .find(|provider| provider.name().eq_ignore_ascii_case(platform_name));
     let source = Url::parse(field("source_url")?).map_err(|_| "Invalid response source URL.")?;
-    if source != platform.endpoint(username) {
-        return Err(
-            "Source URL must match the exact native response endpoint, with credentials removed."
-                .into(),
-        );
-    }
+    let identifier = if let Some(platform) = platform {
+        let username = field("username")?;
+        if !platform_valid(platform, username) || source != platform.endpoint(username) {
+            return Err("Source URL must match the exact supported native response endpoint, with credentials removed.".into());
+        }
+        username
+    } else if let Some(provider) = extra {
+        let identifier = field("identifier")?;
+        if !provider.source_matches(&source, identifier) {
+            return Err("Source URL does not match the supplied identifier or includes unsupported parameters or credentials.".into());
+        }
+        identifier
+    } else {
+        return Err("Unsupported native response platform.".into());
+    };
     let status = capture["http_status"]
         .as_u64()
         .filter(|status| (100..=999).contains(status))
         .ok_or("Missing or invalid HTTP status.")? as u16;
     let content_type = field("content_type")?;
     let body = field("body")?;
-    if body.len() as u64 > body_limit(platform) {
+    if body.len() as u64 > platform.map_or(MAX_RESPONSE_BYTES, body_limit) {
         return Err("Response body exceeds the native size limit.".into());
     }
     let mut headers = reqwest::header::HeaderMap::new();
@@ -784,17 +792,44 @@ pub(crate) fn review_capture(capture: &Value) -> Result<Value, String> {
             headers.insert(reqwest::header::HeaderName::from_static(name), value);
         }
     }
-    let outcome = if status == 200
-        && headers
-            .get("cf-mitigated")
-            .is_none_or(|value| value != "challenge")
-    {
-        decode_response(platform, username, Some(content_type), body.as_bytes())
+    let challenge = headers
+        .get("cf-mitigated")
+        .is_some_and(|value| value == "challenge");
+    let outcome = if let Some(platform) = platform {
+        if status == 200 && !challenge {
+            decode_response(platform, identifier, Some(content_type), body.as_bytes())
+        } else {
+            status_outcome(platform, identifier, status, &headers)
+        }
+    } else if let Some(provider) = extra {
+        let media = content_type
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if challenge {
+            "blocked"
+        } else {
+            match status {
+                429 => "rate_limited",
+                401 | 403 => "blocked",
+                408 | 500..=599 => "unavailable",
+                200 if media == "application/json" || media.ends_with("+json") => {
+                    serde_json::from_str::<Value>(body).map_or("indeterminate", |body| {
+                        provider.decode(identifier, &body, &source)
+                    })
+                }
+                200 if media == "text/html" => challenge_outcome(body).unwrap_or("indeterminate"),
+                _ => "indeterminate",
+            }
+        }
     } else {
-        status_outcome(platform, username, status, &headers)
+        unreachable!()
     };
+
     Ok(
-        json!({"platform":platform.name(),"source_url":source.as_str(),"http_status":status,"content_type":content_type,"outcome":outcome,"body_sha256":format!("{:x}", Sha256::digest(body.as_bytes())),"network_requests":0,"evidence_method":"supplied_response_review"}),
+        json!({"platform":platform_name,"source_url":source.as_str(),"http_status":status,"content_type":content_type,"outcome":outcome,"body_sha256":format!("{:x}", Sha256::digest(body.as_bytes())),"network_requests":0,"evidence_method":"supplied_response_review"}),
     )
 }
 

@@ -30,6 +30,7 @@ fn regression_report() -> Result<Value, String> {
         crate::account_evidence::fixture_report()?,
         crate::association::fixture_report()?,
         crate::native::fixture_report()?,
+        crate::offline_sources::fixture_report()?,
     ];
     Ok(
         json!({"suite":"offline-regression-suite", "application_version":env!("CARGO_PKG_VERSION"),"network_requests":0,"reports":reports}),
@@ -44,6 +45,7 @@ pub struct FixturePanel {
     status: String,
     save_path: String,
     capture_path: String,
+    document_path: String,
     capture_result: Option<Value>,
     capture_status: String,
 }
@@ -106,6 +108,13 @@ impl FixturePanel {
 
     pub fn show(&mut self, ui: &mut egui::Ui) {
         ui.heading("Offline test runner");
+        ui.collapsing("Validate an information JSON document", |ui| {
+            ui.label("Check the structure and completeness of the supplied records locally. Only aggregate counts appear in the report.");
+            if file_input(ui, "Information JSON", &mut self.document_path) { self.report = None; self.status.clear(); }
+            if ui.add_enabled(!self.document_path.trim().is_empty(), egui::Button::new("Validate document")).clicked() {
+                self.finish(crate::document_check::review(Path::new(self.document_path.trim().trim_matches('"'))));
+            }
+        });
         ui.collapsing("Review a saved native response", |ui| {
             ui.label("Select one supplied response capture JSON to review its source, HTTP status, evidence classification and SHA-256. No request is sent.");
             if file_input(ui, "Response capture JSON", &mut self.capture_path) { self.capture_result = None; self.capture_status.clear(); }
@@ -168,7 +177,34 @@ impl FixturePanel {
             return;
         };
         ui.separator();
-        if let Some(reports) = report["reports"].as_array() {
+        if report["suite"] == "private-information-document-integrity-v1" {
+            ui.strong(format!(
+                "Document integrity: {}",
+                report["status"].as_str().unwrap_or_default()
+            ));
+            egui::Grid::new("document-integrity-summary")
+                .striped(true)
+                .show(ui, |ui| {
+                    for (label, key) in [
+                        ("Records", "records"),
+                        (
+                            "Explicit starting identifiers",
+                            "records_with_explicit_start",
+                        ),
+                        ("Missing explicit start", "records_missing_explicit_start"),
+                        ("Supplied account rows", "supplied_account_rows"),
+                        ("Invalid rows", "invalid_account_rows"),
+                        ("Duplicate rows", "duplicate_account_rows"),
+                        ("Malformed records", "malformed_records"),
+                        ("Network requests", "network_requests"),
+                    ] {
+                        ui.label(label);
+                        ui.label(report[key].to_string());
+                        ui.end_row();
+                    }
+                });
+            ui.weak("File integrity checks evaluate supplied text and structure. Discovery accuracy is unmeasured.");
+        } else if let Some(reports) = report["reports"].as_array() {
             egui::Grid::new("offline-regression-summary")
                 .striped(true)
                 .show(ui, |ui| {

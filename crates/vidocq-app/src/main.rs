@@ -7,11 +7,13 @@ mod benchmark;
 mod dashboard;
 mod diagnostics;
 mod directory;
+mod document_check;
 mod evaluation;
 mod export;
 mod fixture_runner;
 mod history;
 mod native;
+mod offline_sources;
 mod phone;
 mod platforms;
 mod reliability;
@@ -862,6 +864,23 @@ fn main() -> eframe::Result {
         updater::apply(&args[2], &args[3], &args[4], parent);
         return Ok(());
     }
+    if args
+        .get(1)
+        .is_some_and(|arg| arg == "validate-information-document")
+    {
+        if args.len() != 4 {
+            std::process::exit(2);
+        }
+        let output = Path::new(&args[3]);
+        let result = document_check::review(Path::new(&args[2])).and_then(|report| {
+            export::write_json(output, &report).map_err(|error| error.to_string())
+        });
+        if let Err(error) = result {
+            let _ = std::fs::write(output.with_extension("error.txt"), error);
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if args.get(1).is_some_and(|arg| arg == "compare-benchmarks") {
         if args.len() != 5 {
             std::process::exit(2);
@@ -882,12 +901,15 @@ fn main() -> eframe::Result {
             || arg == "benchmark-address-fixture"
             || arg == "benchmark-association-fixture"
             || arg == "benchmark-native-evidence-fixture"
+            || arg == "benchmark-supplied-platforms-fixture"
     }) {
         if args.len() != 3 {
             std::process::exit(2);
         }
         let output = Path::new(&args[2]);
-        let fixture = if args[1] == "benchmark-native-evidence-fixture" {
+        let fixture = if args[1] == "benchmark-supplied-platforms-fixture" {
+            offline_sources::fixture_report()
+        } else if args[1] == "benchmark-native-evidence-fixture" {
             native::fixture_report()
         } else if args[1] == "benchmark-association-fixture" {
             association::fixture_report()
