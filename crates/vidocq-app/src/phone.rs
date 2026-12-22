@@ -32,32 +32,67 @@ fn normalize(input: &str) -> Result<String, &'static str> {
     Ok(format!("+{digits}"))
 }
 
+fn normalize_for_input(input: &str, north_american: bool) -> Result<String, &'static str> {
+    let input = input.trim();
+    let number = if north_american && !input.starts_with('+') {
+        let national = normalize(&format!("+{input}"))?;
+        match national.len() {
+            11 => format!("+1{}", &national[1..]),
+            12 if national.starts_with("+1") => national,
+            _ => return Err("Enter ten North American digits, or include + and a country code."),
+        }
+    } else {
+        normalize(input)?
+    };
+    if let Some(national) = number.strip_prefix("+1") {
+        let digits = national.as_bytes();
+        if digits.len() != 10
+            || !matches!(digits[0], b'2'..=b'9')
+            || !matches!(digits[3], b'2'..=b'9')
+        {
+            return Err(
+                "North American numbering requires ten digits with area and exchange codes beginning at 2–9.",
+            );
+        }
+    }
+    Ok(number)
+}
+
 fn same_number(left: &str, right: &str) -> Result<bool, &'static str> {
-    Ok(normalize(left)? == normalize(right)?)
+    Ok(normalize_for_input(left, false)? == normalize_for_input(right, false)?)
 }
 
 #[derive(Default)]
 pub struct PhonePanel {
     left: String,
     right: String,
+    north_american: bool,
 }
 
 impl PhonePanel {
     pub fn show(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Phone number formatting");
+        ui.heading("Phone number validation");
         ui.label("Normalize and compare supplied numbers locally. Enter international format with a leading + and country code.");
-        ui.weak("The check evaluates number syntax. Number assignment, reachability and ownership require independent verification.");
+        ui.checkbox(
+            &mut self.north_american,
+            "Accept North American domestic numbers (+1)",
+        );
+        ui.weak("The check evaluates syntax and the +1 numbering pattern. Assignment, reachability and ownership require independent verification.");
         ui.add_space(8.0);
         ui.label("First supplied number");
         ui.add(egui::TextEdit::singleline(&mut self.left).hint_text("+1 (202) 555-0100"));
-        show_normalized(ui, &self.left);
+        show_normalized(ui, &self.left, self.north_american);
         ui.add_space(10.0);
         ui.label("Second supplied number (optional)");
         ui.add(egui::TextEdit::singleline(&mut self.right).hint_text("+1 202 555 0100"));
-        show_normalized(ui, &self.right);
+        show_normalized(ui, &self.right, self.north_american);
         if !self.left.trim().is_empty() && !self.right.trim().is_empty() {
             ui.separator();
-            if let Ok(equal) = same_number(&self.left, &self.right) {
+            if let (Ok(left), Ok(right)) = (
+                normalize_for_input(&self.left, self.north_american),
+                normalize_for_input(&self.right, self.north_american),
+            ) {
+                let equal = left == right;
                 ui.strong(if equal {
                     "Same normalized number."
                 } else {
@@ -72,12 +107,17 @@ impl PhonePanel {
     }
 }
 
-fn show_normalized(ui: &mut egui::Ui, input: &str) {
+fn show_normalized(ui: &mut egui::Ui, input: &str, north_american: bool) {
     if input.trim().is_empty() {
         return;
     }
-    match normalize(input) {
+    match normalize_for_input(input, north_american) {
         Ok(number) => {
+            ui.weak(if number.starts_with("+1") {
+                "North American numbering pattern valid."
+            } else {
+                "International syntax valid. Country-specific plan not checked."
+            });
             ui.horizontal(|ui| {
                 ui.label(&number);
                 if ui.button("Copy normalized number").clicked() {
@@ -152,6 +192,31 @@ mod tests {
         assert_eq!(report["scores"]["precision"], 1.0);
         assert_eq!(report["scores"]["overall_recall"], 1.0);
         assert_eq!(report["rejected_cases"], 5);
+    }
+
+    #[test]
+    fn explicit_domestic_mode_and_nanp_pattern() {
+        assert_eq!(
+            normalize_for_input("(202) 555-0100", true),
+            Ok("+12025550100".into())
+        );
+        assert_eq!(
+            normalize_for_input("1 202 555 0100", true),
+            Ok("+12025550100".into())
+        );
+        assert!(normalize_for_input("2025550100", false).is_err());
+        for invalid in [
+            "+10125550100",
+            "+12021550100",
+            "+1202555010",
+            "+120255501001",
+        ] {
+            assert!(normalize_for_input(invalid, false).is_err());
+        }
+        assert_eq!(
+            normalize_for_input("+44 20 7946 0958", false),
+            Ok("+442079460958".into())
+        );
     }
 
     #[test]

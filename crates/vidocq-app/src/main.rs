@@ -14,6 +14,7 @@ mod native;
 mod phone;
 mod platforms;
 mod reliability;
+mod supplied_evidence;
 mod updater;
 mod variants;
 mod worker;
@@ -318,6 +319,8 @@ enum Page {
     Diagnostics,
     Directory,
     AccountEvidence,
+    ProfileLinks,
+    Affiliations,
     Phone,
     Address,
     Association,
@@ -357,6 +360,8 @@ struct App {
     dashboard: dashboard::Dashboard,
     directory: directory::DirectoryPanel,
     account_evidence: account_evidence::AccountEvidencePanel,
+    profile_links: supplied_evidence::ProfileLinkPanel,
+    affiliations: supplied_evidence::AffiliationPanel,
     phone: phone::PhonePanel,
     address: address::AddressPanel,
     association: association::AssociationPanel,
@@ -408,6 +413,8 @@ impl App {
             dashboard: dashboard::Dashboard::new(report_folder.clone()),
             directory: directory::DirectoryPanel::default(),
             account_evidence: account_evidence::AccountEvidencePanel::default(),
+            profile_links: supplied_evidence::ProfileLinkPanel::default(),
+            affiliations: supplied_evidence::AffiliationPanel::default(),
             phone: phone::PhonePanel::default(),
             address: address::AddressPanel::default(),
             association: association::AssociationPanel::default(),
@@ -580,7 +587,9 @@ impl eframe::App for App {
                     (Page::Diagnostics, "Diagnostics"),
                     (Page::Directory, "Business directory"),
                     (Page::AccountEvidence, "Account evidence"),
-                    (Page::Phone, "Phone formatting"),
+                    (Page::ProfileLinks, "Profile links"),
+                    (Page::Affiliations, "Affiliations"),
+                    (Page::Phone, "Phone validation"),
                     (Page::Address, "Street address"),
                     (Page::Association, "Association review"),
                 ] {
@@ -810,6 +819,8 @@ impl eframe::App for App {
             Page::Benchmarks => self.dashboard.show(ui),
             Page::Directory => self.directory.show(ui),
             Page::AccountEvidence => self.account_evidence.show(ui),
+            Page::ProfileLinks => self.profile_links.show(ui),
+            Page::Affiliations => { egui::ScrollArea::vertical().show(ui, |ui| self.affiliations.show(ui)); }
             Page::Phone => self.phone.show(ui),
             Page::Address => self.address.show(ui),
             Page::Association => {

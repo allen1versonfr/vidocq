@@ -27,6 +27,23 @@ fn normalize_field(value: &str) -> String {
         .to_lowercase()
 }
 
+fn normalize_country(value: &str) -> String {
+    let country = normalize_field(value);
+    match country.as_str() {
+        "us" | "usa" | "u.s." | "u.s.a." | "united states of america" => "united states".into(),
+        _ => country,
+    }
+}
+
+fn valid_us_zip(postal: &str) -> bool {
+    let five_digits = |part: &str| part.len() == 5 && part.bytes().all(|b| b.is_ascii_digit());
+    if let Some((first, last)) = postal.split_once('-') {
+        five_digits(first) && last.len() == 4 && last.bytes().all(|b| b.is_ascii_digit())
+    } else {
+        five_digits(postal)
+    }
+}
+
 impl Address {
     fn normalized(&self) -> Result<Self, &'static str> {
         let fields = [
@@ -53,13 +70,18 @@ impl Address {
                 return Err("Optional fields must contain letters or digits when supplied.");
             }
         }
+        let country = normalize_country(&self.country);
+        let postal = normalize_field(&self.postal);
+        if country == "united states" && !postal.is_empty() && !valid_us_zip(&postal) {
+            return Err("Enter a five-digit US ZIP code or ZIP+4 (12345-6789).");
+        }
         Ok(Self {
             street: normalize_field(&self.street),
             unit: normalize_field(&self.unit),
             city: normalize_field(&self.city),
             region: normalize_field(&self.region),
-            postal: normalize_field(&self.postal),
-            country: normalize_field(&self.country),
+            postal,
+            country,
         })
     }
 
@@ -156,8 +178,37 @@ fn address_form(ui: &mut egui::Ui, title: &str, address: &mut Address) {
     }
     if address.has_input() {
         match address.normalized() {
-            Ok(_) => ui.weak("Required fields are present."),
-            Err(error) => ui.weak(error),
+            Ok(normalized) => {
+                if normalized.region.is_empty() || normalized.postal.is_empty() {
+                    ui.weak("Add region and postal code for a complete comparison.");
+                } else {
+                    ui.weak(if normalized.country == "united states" {
+                        "Required fields and US ZIP format are valid."
+                    } else {
+                        "Required fields are present."
+                    });
+                }
+                if ui.button("Copy normalized address").clicked() {
+                    let parts = [
+                        normalized.street,
+                        normalized.unit,
+                        normalized.city,
+                        normalized.region,
+                        normalized.postal,
+                        normalized.country,
+                    ];
+                    ui.ctx().copy_text(
+                        parts
+                            .into_iter()
+                            .filter(|value| !value.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    );
+                }
+            }
+            Err(error) => {
+                ui.weak(error);
+            }
         };
     }
 }
@@ -303,6 +354,44 @@ mod tests {
         assert_eq!(report["scores"]["overall_recall"], 1.0);
         assert_eq!(report["ambiguous_cases"], 3);
         assert_eq!(report["rejected_cases"], 2);
+    }
+
+    #[test]
+    fn us_zip_format_and_country_aliases() {
+        let reference = Address {
+            country: "US".into(),
+            postal: "01234-5678".into(),
+            ..sample()
+        };
+        assert!(reference.normalized().is_ok());
+        assert_eq!(
+            compare(
+                &reference,
+                &Address {
+                    country: "United States".into(),
+                    ..reference.clone()
+                }
+            ),
+            Ok(Comparison::Same)
+        );
+        for invalid in ["1234", "123456789", "12345-123", "abcde", "12345-12345"] {
+            assert!(
+                Address {
+                    postal: invalid.into(),
+                    ..reference.clone()
+                }
+                .normalized()
+                .is_err()
+            );
+        }
+        assert!(
+            Address {
+                postal: "01234".into(),
+                ..reference
+            }
+            .normalized()
+            .is_ok()
+        );
     }
 
     #[test]

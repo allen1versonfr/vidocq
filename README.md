@@ -143,9 +143,15 @@ Run the separate synthetic timeline regression with an unused report path.
 
 The fixture measures retrieval of source observations for the requested account URL, including duplicate records, conflicting statuses and unrelated account URLs. Its denominator is independent of the private username benchmark.
 
-## Phone formatting (experimental)
+## Supplied profile links and affiliation evidence
 
-Open Phone formatting to normalize two supplied international-format telephone numbers and compare their digit sequences locally. Include a leading `+` and country code. The formatting check follows the 15-digit maximum from [ITU-T E.164](https://www.itu.int/rec/T-REC-E.164/en). Country-specific numbering plans, number assignment, ownership and reachability require independent verification.
+Open Profile links to validate the syntax of a supplied BeReal sharing link (`https://bere.al/fixture`) or a Venmo profile link (`https://venmo.com/u/fixture`). The app recognizes exact service hosts and direct identifier paths. Account existence and ownership require confirmation from the account holder. No network request or payment is made. BeReal describes its sharing workflow in the [Help Center](https://help.bereal.com/hc/en-us/articles/7350581733277-Username-Full-Name).
+
+Open Affiliations to record college/university or sorority information from voluntarily supplied evidence. Enter an organization, relationship, dated source reference and reviewer assessment. Records can be removed or explicitly saved as local JSON to a new path. Assessment is user-provided. The app does not query membership listings or identify an individual's affiliations.
+
+## Phone validation (experimental)
+
+Open Phone validation to normalize two supplied numbers and compare their digit sequences locally. Include a leading `+` and country code, or explicitly select North American domestic input to accept ten-digit numbers with an optional leading 1. The formatting check follows the 15-digit maximum from [ITU-T E.164](https://www.itu.int/rec/T-REC-E.164/en), and +1 numbers must satisfy the [NANPA](https://www.nanpa.com/about) ten-digit area and exchange pattern. Other country-specific numbering plans, number assignment, ownership and reachability require independent verification.
 
 The app rejects malformed inputs and extensions instead of silently combining digits. These inputs remain in memory until cleared or the app exits.
 
@@ -159,7 +165,7 @@ The fixture uses the [NANPA reserved fictional number range](https://www.nanpa.c
 
 Open Street address to check supplied address fields and compare two records locally. Enter the street, city and country. Region and postal code are required for a complete comparison. Enter the unit or suite where applicable. The comparison normalizes whitespace and case and preserves significant punctuation and unit differences. Missing comparison fields produce an ambiguous result.
 
-The address check evaluates the supplied text. Existence, deliverability and source verification require independent evidence. Inputs stay in memory until cleared or the application exits.
+The address check evaluates supplied text, additionally normalizes common United States country abbreviations and checks US postal syntax against the [USPS ZIP and ZIP+4 format](https://faq.usps.com/articles/Knowledge/ZIP-Code-The-Basics). Copy a normalized address using the form. Existence, deliverability and source verification require independent evidence. Inputs stay in memory until cleared or the application exits.
 
 Run the independent synthetic address fixture with an unused report path.
 
