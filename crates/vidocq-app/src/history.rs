@@ -47,21 +47,40 @@ pub struct Phone {
     pub case: Option<i64>,
 }
 
+/// Usernames, accounts and phone numbers that the user says belong together.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Person {
+    pub id: i64,
+    pub name: String,
+    pub notes: String,
+    /// JSON list, see `people::Member`.
+    pub members: String,
+}
+
+/// What a search is saved under.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Filed {
+    pub case: Option<i64>,
+    /// Set when this was a check of everything a person has.
+    pub person: Option<i64>,
+}
+
 /// How a saved search relates to others.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Place {
     pub created: String,
-    pub case: Option<i64>,
+    pub filed: Filed,
     /// The earlier search this one repeated.
     pub previous: Option<i64>,
 }
 
 const SCHEMA_VERSION: i64 = 1;
 /// Columns added since the first release.
-const ADDED: [(&str, &str); 3] = [
+const ADDED: [(&str, &str); 4] = [
     ("checks", "TEXT NOT NULL DEFAULT '[]'"),
     ("case_id", "INTEGER"),
     ("previous", "INTEGER"),
+    ("person_id", "INTEGER"),
 ];
 
 fn has_column(database: &Connection, name: &str) -> Result<bool> {
@@ -118,6 +137,12 @@ pub fn open(path: &Path) -> Result<Connection> {
             report TEXT NOT NULL,
             note TEXT NOT NULL DEFAULT '',
             case_id INTEGER
+        );
+        CREATE TABLE IF NOT EXISTS people (
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            members TEXT NOT NULL DEFAULT '[]'
         );",
     )?;
     transaction.commit()?;
@@ -186,13 +211,17 @@ pub fn summaries(database: &Connection) -> Result<Vec<Summary>> {
 pub fn place(database: &Connection, id: i64) -> Result<Option<Place>> {
     database
         .query_row(
-            "SELECT datetime(created, 'localtime'), case_id, previous FROM searches WHERE id = ?1",
+            "SELECT datetime(created, 'localtime'), case_id, person_id, previous
+             FROM searches WHERE id = ?1",
             [id],
             |row| {
                 Ok(Place {
                     created: row.get::<_, Option<String>>(0)?.unwrap_or_default(),
-                    case: row.get(1)?,
-                    previous: row.get(2)?,
+                    filed: Filed {
+                        case: row.get(1)?,
+                        person: row.get(2)?,
+                    },
+                    previous: row.get(3)?,
                 })
             },
         )
@@ -213,6 +242,80 @@ pub fn set_case(database: &Connection, id: i64, case: Option<i64>) -> Result<()>
         params![id, case],
     )?;
     Ok(())
+}
+
+pub fn set_person(database: &Connection, id: i64, person: Option<i64>) -> Result<()> {
+    database.execute(
+        "UPDATE searches SET person_id = ?2 WHERE id = ?1",
+        params![id, person],
+    )?;
+    Ok(())
+}
+
+pub fn people(database: &Connection) -> Result<Vec<Person>> {
+    database
+        .prepare("SELECT id, name, notes, members FROM people ORDER BY name COLLATE NOCASE, id")?
+        .query_map([], |row| {
+            Ok(Person {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                notes: row.get(2)?,
+                members: row.get(3)?,
+            })
+        })?
+        .collect()
+}
+
+pub fn person(database: &Connection, id: i64) -> Result<Option<Person>> {
+    Ok(people(database)?.into_iter().find(|person| person.id == id))
+}
+
+pub fn add_person(database: &Connection, name: &str) -> Result<i64> {
+    database.execute("INSERT INTO people(name) VALUES (?1)", [name])?;
+    Ok(database.last_insert_rowid())
+}
+
+/// Saves the name and notes.
+pub fn update_person(database: &Connection, person: &Person) -> Result<()> {
+    database.execute(
+        "UPDATE people SET name = ?2, notes = ?3 WHERE id = ?1",
+        params![person.id, person.name, person.notes],
+    )?;
+    Ok(())
+}
+
+pub fn set_members(database: &Connection, id: i64, members: &str) -> Result<()> {
+    database.execute(
+        "UPDATE people SET members = ?2 WHERE id = ?1",
+        params![id, members],
+    )?;
+    Ok(())
+}
+
+/// The person's searches stay in history.
+pub fn delete_person(database: &Connection, id: i64) -> Result<()> {
+    database.execute(
+        "UPDATE searches SET person_id = NULL WHERE person_id = ?1",
+        [id],
+    )?;
+    database.execute("DELETE FROM people WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+/// Every check of a person with its local time, newest first.
+pub fn person_searches(database: &Connection, person: i64) -> Result<Vec<(i64, String)>> {
+    database
+        .prepare(
+            "SELECT id, datetime(created, 'localtime') FROM searches
+             WHERE person_id = ?1 ORDER BY id DESC",
+        )?
+        .query_map([person], |row| {
+            Ok((
+                row.get(0)?,
+                row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+            ))
+        })?
+        .collect()
 }
 
 pub fn cases(database: &Connection) -> Result<Vec<Case>> {
@@ -426,7 +529,7 @@ fn read_backup(source: &Path) -> std::result::Result<(Connection, Vec<Record>), 
     Ok((database, records))
 }
 
-/// Copies cases, saved answers, phone numbers and links between searches. Older backups have none.
+/// Copies cases, people, saved answers, phone numbers and links between searches. Older backups have none.
 fn copy_extras(from: &Connection, to: &Connection) -> Result<()> {
     if has_table(from, "cases")? {
         for case in cases(from)? {
@@ -463,6 +566,22 @@ fn copy_extras(from: &Connection, to: &Connection) -> Result<()> {
                     row.get::<_, Option<i64>>(5)?
                 ],
             )?;
+        }
+    }
+    if has_table(from, "people")? {
+        for person in people(from)? {
+            to.execute(
+                "INSERT INTO people(id, name, notes, members) VALUES (?1, ?2, ?3, ?4)",
+                params![person.id, person.name, person.notes, person.members],
+            )?;
+        }
+    }
+    if has_column(from, "person_id")? {
+        let mut statement =
+            from.prepare("SELECT id, person_id FROM searches WHERE person_id IS NOT NULL")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            set_person(to, row.get(0)?, row.get(1)?)?;
         }
     }
     if has_column(from, "case_id")? && has_column(from, "previous")? {
@@ -534,7 +653,8 @@ pub fn restore(
         .map_err(|error| error.to_string())?;
     transaction
         .execute_batch(
-            "DELETE FROM searches; DELETE FROM cases; DELETE FROM proofs; DELETE FROM phones;",
+            "DELETE FROM searches; DELETE FROM cases; DELETE FROM proofs; DELETE FROM phones;
+             DELETE FROM people;",
         )
         .map_err(|error| error.to_string())?;
     insert_records(&transaction, &replacement).map_err(|error| error.to_string())?;
@@ -621,6 +741,10 @@ mod tests {
         assert_eq!((again.id, again.note.as_str()), (phone.id, "made up"));
         assert_eq!(again.report, "[1]");
 
+        let person = add_person(&database, "Fixture Person").unwrap();
+        set_members(&database, person, "[1]").unwrap();
+        set_person(&database, second, Some(person)).unwrap();
+
         let copy = temp.path().join("backup.sqlite");
         backup(&database, &copy).unwrap();
         delete(&database, first).unwrap();
@@ -634,10 +758,15 @@ mod tests {
         restore(&mut database, &copy, &temp.path().join("recovery.sqlite")).unwrap();
         let restored = place(&database, second).unwrap().unwrap();
         assert_eq!(
-            (restored.case, restored.previous),
+            (restored.filed.case, restored.previous),
             (Some(case), Some(first))
         );
         assert_eq!(cases(&database).unwrap()[0].name, "Fictional case");
+        assert_eq!(people(&database).unwrap()[0].members, "[1]");
+        assert_eq!(person_searches(&database, person).unwrap()[0].0, second);
+        delete_person(&database, person).unwrap();
+        assert!(person_searches(&database, person).unwrap().is_empty());
+        assert!(get(&database, second).unwrap().is_some());
         assert_eq!(phones(&database).unwrap()[0].case, Some(case));
         let mut packer = GzEncoder::new(Vec::new(), Compression::default());
         packer.write_all(b"changed").unwrap();
@@ -646,7 +775,7 @@ mod tests {
             .unwrap();
         assert!(proof(&database, &sha256).unwrap_err().contains("changed"));
         delete_case(&database, case).unwrap();
-        assert_eq!(place(&database, second).unwrap().unwrap().case, None);
+        assert_eq!(place(&database, second).unwrap().unwrap().filed.case, None);
         assert_eq!(phones(&database).unwrap()[0].case, None);
     }
 

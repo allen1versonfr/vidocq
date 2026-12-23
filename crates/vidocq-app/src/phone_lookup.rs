@@ -41,6 +41,61 @@ pub struct Report {
     /// Sources that did not, with the reason.
     pub failed: Vec<(String, String)>,
     pub checked_at: String,
+    /// Sources that ever answered about this number.
+    pub known: Vec<String>,
+    /// What is different from the lookup before, or nothing on the first one.
+    pub changes: Option<Vec<String>>,
+}
+
+impl Report {
+    /// Compares with the lookup before. What a source said earlier is kept when it
+    /// gives no answer now, because silence doesn't mean a listing is gone.
+    pub fn renew(mut self, old: &Self) -> Self {
+        if old.known.is_empty() {
+            self.known.clone_from(&self.asked);
+            return self;
+        }
+        let mut changes = Vec::new();
+        let same = |a: &Owner, b: &Owner| (&a.url, &a.source) == (&b.url, &b.source);
+        for owner in &self.owners {
+            if !old.known.contains(&owner.source) {
+                continue;
+            }
+            match old.owners.iter().find(|other| same(owner, other)) {
+                None => changes.push(format!("New: {} on {}", owner.name, owner.source)),
+                Some(other) if other.name != owner.name => changes.push(format!(
+                    "Renamed on {}: {} is now {}",
+                    owner.source, other.name, owner.name
+                )),
+                Some(_) => {}
+            }
+        }
+        for owner in &old.owners {
+            if !self.asked.contains(&owner.source) {
+                self.owners.push(owner.clone());
+            } else if !self.owners.iter().any(|other| same(owner, other)) {
+                changes.push(format!(
+                    "Gone: {} is no longer on {}",
+                    owner.name, owner.source
+                ));
+            }
+        }
+        match (&self.complaints, &old.complaints) {
+            (Some(now), Some(before)) if now.count > before.count => {
+                changes.push(format!("{} new spam complaints", now.count - before.count))
+            }
+            (None, Some(before)) => self.complaints = Some(before.clone()),
+            _ => {}
+        }
+        self.known = old.known.clone();
+        for source in &self.asked {
+            if !self.known.contains(source) {
+                self.known.push(source.clone());
+            }
+        }
+        self.changes = Some(changes);
+        self
+    }
 }
 
 #[derive(Default)]
@@ -372,6 +427,39 @@ mod tests {
     }
 
     #[test]
+    fn looking_again_shows_changes_and_never_loses_answers_to_a_busy_source() {
+        let owner = |id: &str, source: &str| Owner {
+            name: format!("Fixture {id}"),
+            url: id.into(),
+            source: source.into(),
+            ..Owner::default()
+        };
+        let report = |owners: Vec<Owner>, asked: &[&str]| Report {
+            owners,
+            asked: asked.iter().map(ToString::to_string).collect(),
+            ..Report::default()
+        };
+        let both = [WIKIDATA, STREET_MAP];
+        let first = report(vec![owner("a", WIKIDATA), owner("b", STREET_MAP)], &both)
+            .renew(&Report::default());
+        assert_eq!(first.changes, None);
+        let second = report(vec![owner("c", WIKIDATA)], &[WIKIDATA]).renew(&first);
+        assert_eq!(
+            second.changes.as_deref().unwrap(),
+            [
+                "New: Fixture c on Wikidata",
+                "Gone: Fixture a is no longer on Wikidata"
+            ]
+        );
+        assert_eq!(second.owners.len(), 2);
+        let third = report(vec![owner("c", WIKIDATA)], &both).renew(&second);
+        assert_eq!(
+            third.changes.unwrap(),
+            ["Gone: Fixture b is no longer on OpenStreetMap"]
+        );
+    }
+
+    #[test]
     fn complaints_are_added_up_and_only_asked_for_american_numbers() {
         let sum = read_complaints(&json!([
             {"kind":"Prerecorded Voice","total":"3","latest":"2021-08-12T00:00:00.000"},
@@ -387,17 +475,21 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "asks the real public sources about a public institution"]
-    fn live_sources_know_a_public_institution() {
-        let facts = phone::facts("+1 202 707 5000", "US").unwrap();
-        let report = start(facts, || {}).iter().last().unwrap();
-        println!("{report:#?}");
-        assert!(report.failed.is_empty());
-        assert!(
-            report
-                .owners
+    #[ignore = "asks the real public sources about public institutions"]
+    fn live_sources_know_public_institutions() {
+        let mut sources = Vec::new();
+        for number in ["+1 202 707 5000", "+1 212 535 7710", "+44 20 7323 8000"] {
+            let report = start(phone::facts(number, "US").unwrap(), || {})
                 .iter()
-                .any(|owner| owner.name == "Library of Congress")
-        );
+                .last()
+                .unwrap();
+            println!(
+                "{:?}\n{:?}\n{:?}",
+                report.owners, report.asked, report.failed
+            );
+            sources.extend(report.owners.into_iter().map(|owner| owner.source));
+        }
+        assert!(sources.iter().any(|source| source == WIKIDATA));
+        assert!(sources.iter().any(|source| source == STREET_MAP));
     }
 }

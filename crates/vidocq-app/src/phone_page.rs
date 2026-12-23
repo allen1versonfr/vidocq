@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::{
     clock, dialogs, export,
     history::{self, Phone},
-    library,
+    library, people,
     phone::{self, Facts},
     phone_lookup::{self, Report},
     report,
@@ -100,6 +100,85 @@ fn web_search(facts: &Facts) -> String {
         .map_or_else(|_| "https://www.google.com".into(), Into::into)
 }
 
+pub fn country_menu(ui: &mut egui::Ui, region: &mut &'static str, find: &mut String) {
+    let current = phone::country(region).map_or("", |country| country.name);
+    egui::ComboBox::from_id_salt("phone_country")
+        .selected_text(current)
+        .width(200.0)
+        .height(320.0)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show_ui(ui, |ui| {
+            ui.add(egui::TextEdit::singleline(find).hint_text("Find a country"));
+            let wanted = find.trim().to_lowercase();
+            for country in phone::COUNTRIES.iter() {
+                if !country.name.to_lowercase().contains(&wanted) {
+                    continue;
+                }
+                let label = format!("{} (+{})", country.name, country.code);
+                if ui
+                    .selectable_label(*region == country.region, label)
+                    .clicked()
+                {
+                    *region = country.region;
+                    find.clear();
+                    ui.memory_mut(egui::Memory::close_popup);
+                }
+            }
+        });
+}
+
+/// Saves a finished lookup on top of the one before.
+pub fn keep(database: &Connection, report: Report) -> Result<(Phone, Report), String> {
+    let old = saved(database, &report.facts.number)?
+        .and_then(|phone| serde_json::from_str(&phone.report).ok())
+        .unwrap_or_default();
+    let report = report.renew(&old);
+    let text = serde_json::json!(report).to_string();
+    let phone = history::save_phone(database, &report.facts.number, &text)
+        .map_err(|error| format!("This could not be saved. {error}"))?;
+    Ok((phone, report))
+}
+
+fn saved(database: &Connection, number: &str) -> Result<Option<Phone>, String> {
+    let phones = history::phones(database).map_err(|error| error.to_string())?;
+    Ok(phones.into_iter().find(|phone| phone.number == number))
+}
+
+/// Never says "nothing changed" about a source that gave no answer.
+fn unchanged(report: &Report) -> String {
+    let failed: Vec<_> = report
+        .failed
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    if report.asked.is_empty() {
+        "This number couldn't be checked this time. What you see is from before.".into()
+    } else if failed.is_empty() {
+        "Nothing changed since last time.".into()
+    } else {
+        format!(
+            "No changes found, but {} couldn't be checked.",
+            failed.join(" and ")
+        )
+    }
+}
+
+/// What the latest lookup found out compared with the one before.
+pub fn show_changes(ui: &mut egui::Ui, report: &Report) {
+    match report.changes.as_deref() {
+        None => {}
+        Some([]) => {
+            ui.label(unchanged(report));
+        }
+        Some(changes) => {
+            ui.strong("What changed since last time");
+            for change in changes {
+                ui.colored_label(super::caution_color(ui), change);
+            }
+        }
+    }
+}
+
 pub struct PhonePage {
     input: String,
     region: &'static str,
@@ -111,6 +190,8 @@ pub struct PhonePage {
     saved: Option<i64>,
     note: String,
     mentions: Vec<Mention>,
+    /// People this number was added to.
+    people: Vec<String>,
     confirm_delete: Option<i64>,
     compare: [String; 2],
 }
@@ -127,6 +208,7 @@ impl Default for PhonePage {
             saved: None,
             note: String::new(),
             mentions: Vec::new(),
+            people: Vec::new(),
             confirm_delete: None,
             compare: Default::default(),
         }
@@ -150,7 +232,16 @@ impl PhonePage {
         });
         self.note.clear();
         self.saved = None;
-        self.save(database);
+        // An earlier lookup of this number stays as it is until the new one is done.
+        match database.map(|database| saved(database, &facts.number)) {
+            Some(Ok(Some(phone))) => {
+                self.saved = Some(phone.id);
+                self.note = phone.note;
+            }
+            Some(Ok(None)) => self.save(database),
+            Some(Err(error)) => self.problem = error,
+            None => {}
+        }
         self.find_mentions(database);
         let repaint = ctx.clone();
         self.running = Some(phone_lookup::start(facts, move || {
@@ -160,7 +251,9 @@ impl PhonePage {
 
     fn find_mentions(&mut self, database: Option<&Connection>) {
         self.mentions.clear();
+        self.people.clear();
         if let (Some(database), Some(report)) = (database, &self.report) {
+            self.people = people::with_phone(database, &report.facts.number);
             match mentions(database, &report.facts) {
                 Ok(found) => self.mentions = found,
                 Err(error) => self.problem = error,
@@ -172,17 +265,18 @@ impl PhonePage {
         let (Some(database), Some(report)) = (database, &self.report) else {
             return;
         };
-        let text = serde_json::json!(report).to_string();
-        match history::save_phone(database, &report.facts.number, &text) {
-            Ok(phone) => {
+        match keep(database, report.clone()) {
+            Ok((phone, report)) => {
                 self.saved = Some(phone.id);
                 self.note = phone.note;
+                self.report = Some(report);
             }
-            Err(error) => self.problem = format!("This could not be saved. {error}"),
+            Err(error) => self.problem = error,
         }
     }
 
-    fn receive(&mut self, database: Option<&Connection>) {
+    /// Runs on every frame, so a lookup is also saved while another page is open.
+    pub fn poll(&mut self, database: Option<&Connection>) {
         let Some(receiver) = &self.running else {
             return;
         };
@@ -237,35 +331,6 @@ impl PhonePage {
         };
     }
 
-    fn country_menu(&mut self, ui: &mut egui::Ui) {
-        let current = phone::country(self.region).map_or("", |country| country.name);
-        egui::ComboBox::from_id_salt("phone_country")
-            .selected_text(current)
-            .width(200.0)
-            .height(320.0)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show_ui(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.find_country).hint_text("Find a country"),
-                );
-                let wanted = self.find_country.trim().to_lowercase();
-                for country in phone::COUNTRIES.iter() {
-                    if !country.name.to_lowercase().contains(&wanted) {
-                        continue;
-                    }
-                    let label = format!("{} (+{})", country.name, country.code);
-                    if ui
-                        .selectable_label(self.region == country.region, label)
-                        .clicked()
-                    {
-                        self.region = country.region;
-                        self.find_country.clear();
-                        ui.memory_mut(egui::Memory::close_popup);
-                    }
-                }
-            });
-    }
-
     /// Returns a saved search the user wants to open.
     pub fn show(
         &mut self,
@@ -273,7 +338,6 @@ impl PhonePage {
         database: Option<&Connection>,
         status: &mut String,
     ) -> Option<i64> {
-        self.receive(database);
         let mut open = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -282,7 +346,7 @@ impl PhonePage {
                 ui.label("Type a number any way you like. Vidocq looks for who it belongs to and what is known about it.");
                 let mut go = false;
                 ui.horizontal(|ui| {
-                    self.country_menu(ui);
+                    country_menu(ui, &mut self.region, &mut self.find_country);
                     let field = ui.add(
                         egui::TextEdit::singleline(&mut self.input)
                             .hint_text("For example: 202-555-0100")
@@ -359,7 +423,12 @@ impl PhonePage {
                     }
                 });
             }
-            let nobody = report.owners.is_empty() && self.mentions.is_empty();
+            for name in &self.people {
+                ui.label(format!("You added this number to {name}, under People."));
+            }
+            let nobody = report.owners.is_empty()
+                && self.mentions.is_empty()
+                && self.people.is_empty();
             if nobody && self.running.is_none() {
                 if report.asked.is_empty() {
                     ui.label("No source could be asked. Check your internet connection and try again.");
@@ -380,6 +449,9 @@ impl PhonePage {
             });
         });
 
+        if self.running.is_none() {
+            show_changes(ui, &report);
+        }
         ui.add_space(6.0);
         ui.strong("About the number");
         egui::Grid::new("phone_facts")
@@ -440,6 +512,13 @@ impl PhonePage {
                 && let Some(message) = save_report(database, phone)
             {
                 *status = message;
+            }
+            let member = people::Member::Phone {
+                number: phone.number.clone(),
+            };
+            if let Some(message) = people::menu(ui, database, &member, &phone.number) {
+                *status = message;
+                self.people = people::with_phone(database, &phone.number);
             }
             let cases = history::cases(database).unwrap_or_default();
             if !cases.is_empty()
@@ -591,6 +670,21 @@ mod tests {
         let places: Vec<_> = found.iter().map(|mention| mention.place.as_str()).collect();
         assert_eq!(places, ["GitHub / in_bio", "GitHub / in_note"]);
         assert_eq!(found[0].search, id);
+    }
+
+    #[test]
+    fn an_unanswered_lookup_is_not_called_unchanged() {
+        let report = |asked: &[&str], failed: &[&str]| Report {
+            asked: asked.iter().map(ToString::to_string).collect(),
+            failed: failed
+                .iter()
+                .map(|name| (name.to_string(), "Could not connect".into()))
+                .collect(),
+            ..Report::default()
+        };
+        assert!(unchanged(&report(&[], &["Wikidata"])).contains("couldn't be checked"));
+        assert!(unchanged(&report(&["Wikidata"], &["OpenStreetMap"])).contains("OpenStreetMap"));
+        assert!(unchanged(&report(&["Wikidata"], &[])).starts_with("Nothing changed"));
     }
 
     #[test]

@@ -209,17 +209,23 @@ Open Profile links to validate the syntax of a supplied BeReal sharing link (`ht
 
 Open Affiliations to record college/university or sorority information from voluntarily supplied evidence. Enter an organization, relationship, dated source reference and reviewer assessment. Records can be removed or explicitly saved as local JSON to a new path. Check a supplied affiliation claim compares the organization and role against the records and highlights conflicting reviewer assessments. Assessment is user-provided. The app does not query membership listings or identify an individual's affiliations.
 
-## Phone validation (experimental)
+## Phone numbers
 
-Open Phone validation to normalize two supplied numbers and compare their digit sequences locally. Enter a leading `+` and country calling code, or supply the two-letter domestic region code (for example `US` or `GB`). The embedded [rust-phonenumber](https://github.com/whisperfish/rust-phonenumber) numbering-plan metadata checks international calling codes and number patterns. The panel displays E.164, national and international formats, calling code and number type based on the plan. The validation requires a valid numbering pattern. Actual number assignment, reachability and ownership require independent evidence.
+Open Phone number and type a number the way it is usually written. Spaces, dashes, brackets, `00`, `011`, `tel:` links and extensions are accepted. Choose the country when the number has no country code.
 
-The app rejects malformed inputs and extensions instead of silently combining digits. These inputs remain in memory until cleared or the app exits.
+Looking a number up sends it to [Wikidata](https://www.wikidata.org/) and [OpenStreetMap](https://wiki.openstreetmap.org/wiki/Overpass_API), which list numbers of organizations, businesses and some public figures. For North American numbers it is also sent to the [FCC list of unwanted calls](https://opendata.fcc.gov/d/vakf-fz8e). A source that gives no answer is listed under "Couldn't check". The page also shows accounts in saved searches that contain the number. "Search the web for it" opens the browser only when clicked.
+
+The country, place, first phone company and kind of number come from data inside the app, see [crates/vidocq-app/data](crates/vidocq-app/data/README.md). They describe where the number started, not where its owner is now. No free public source names the owners of most private numbers, and Vidocq does not guess.
 
 Run the independent offline fixture with an unused report path.
 
     Start-Process ./dist/Vidocq.exe -Wait -PassThru -ArgumentList 'benchmark-phone-fixture "C:/private/phone-fixture.json"'
 
-The expanded v2 fixture uses [NANPA](https://www.nanpa.com/numbering/555-line-numbers) and [Ofcom](https://www.ofcom.org.uk/phones-and-broadband/phone-numbers/numbers-for-drama) reserved fictional ranges and malformed input strings. It evaluates equivalent formatting, different numbers and rejected inputs. Its scores use a separate denominator from the account discovery benchmark.
+The v3 fixture uses [NANPA](https://www.nanpa.com/numbering/555-line-numbers) and [Ofcom](https://www.ofcom.org.uk/phones-and-broadband/phone-numbers/numbers-for-drama) reserved fictional ranges and malformed input strings. Extensions and a missing bracket, which v2 rejected, are now read. Its scores use a separate denominator from the account discovery benchmark.
+
+## People
+
+A person holds the usernames, single accounts and phone numbers that you say belong together. "Check everything now" looks for each username on all selected sites, looks at each saved account again and looks up each phone number, then shows what changed. An account is compared with its latest real answer, so one failed check does not hide a later change. Vidocq never adds an account to a person by itself.
 
 ## Street-address validation (experimental)
 

@@ -21,6 +21,7 @@ mod leads;
 mod library;
 mod native;
 mod offline_sources;
+mod people;
 mod phone;
 mod phone_lookup;
 mod phone_page;
@@ -49,6 +50,7 @@ use std::{
 };
 
 use eframe::egui;
+use history::Filed;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use vidocq_core::{
@@ -386,6 +388,7 @@ enum Page {
     ProfileLinks,
     Affiliations,
     Phone,
+    People,
     Address,
     Association,
 }
@@ -411,7 +414,7 @@ struct Task {
     engine: String,
     query: String,
     target: Target,
-    case: Option<i64>,
+    filed: Filed,
     jobs: Vec<investigation::Job>,
     planned: usize,
     done: usize,
@@ -448,6 +451,7 @@ struct App {
     profile_links: supplied_evidence::ProfileLinkPanel,
     affiliations: supplied_evidence::AffiliationPanel,
     phone: phone_page::PhonePage,
+    people: people::PeoplePanel,
     address: address::AddressPanel,
     association: association::AssociationPanel,
     updates: updater::UpdatePanel,
@@ -501,6 +505,7 @@ impl App {
             profile_links: supplied_evidence::ProfileLinkPanel::default(),
             affiliations: supplied_evidence::AffiliationPanel::default(),
             phone: phone_page::PhonePage::default(),
+            people: people::PeoplePanel::default(),
             address: address::AddressPanel::default(),
             association: association::AssociationPanel::default(),
             updates: updater::UpdatePanel::new(
@@ -568,7 +573,10 @@ impl App {
             jobs,
             usernames.join(", "),
             Target::NewSearch,
-            self.case,
+            Filed {
+                case: self.case,
+                person: None,
+            },
         );
     }
 
@@ -607,16 +615,60 @@ impl App {
             }
         };
         let jobs = build(self.results.checks(), self.timeout, calibration.as_ref());
-        let (record, case) = (self.results.record(), self.results.case());
+        let (record, filed) = (self.results.record(), self.results.filed());
         let query = self.results.query().to_owned();
         if !everything {
-            self.launch(ctx, jobs, query, Target::Existing(record), case);
+            self.launch(ctx, jobs, query, Target::Existing(record), filed);
             return;
         }
         if let Err(error) = self.results.begin(self.db.as_ref()) {
             self.status = error;
         }
-        self.launch(ctx, jobs, query, Target::Repeat(record), case);
+        self.launch(ctx, jobs, query, Target::Repeat(record), filed);
+    }
+
+    /// Checks every username and account of a person.
+    fn check_person(
+        &mut self,
+        ctx: &egui::Context,
+        person: history::Person,
+        members: &[people::Member],
+    ) {
+        let everywhere: Vec<_> = self
+            .engines()
+            .into_iter()
+            .map(|engine| (engine.source().name, self.platforms.selected(engine)))
+            .collect();
+        let questions = people::questions(members, &everywhere);
+        if questions.is_empty() {
+            return;
+        }
+        let engines: Vec<_> = investigation::repeat_jobs(&questions, self.timeout, None)
+            .iter()
+            .map(|job| job.engine)
+            .collect();
+        let calibration = match self.calibration(&engines) {
+            Ok(calibration) => calibration,
+            Err(error) => {
+                self.status = error;
+                return;
+            }
+        };
+        let jobs = investigation::repeat_jobs(&questions, self.timeout, calibration.as_ref());
+        // Saves notes on the last check before it is compared with.
+        if let Err(error) = self.results.begin(self.db.as_ref()) {
+            self.status = error;
+        }
+        let last = self
+            .db
+            .as_ref()
+            .and_then(|database| history::person_searches(database, person.id).ok())
+            .and_then(|searches| searches.first().map(|(id, _)| *id));
+        let filed = Filed {
+            case: None,
+            person: Some(person.id),
+        };
+        self.launch(ctx, jobs, person.name, Target::Repeat(last), filed);
     }
 
     /// Looks up one account that a matched profile links to.
@@ -638,7 +690,7 @@ impl App {
             vec![job],
             String::new(),
             Target::Existing(record),
-            None,
+            Filed::default(),
         );
     }
 
@@ -648,7 +700,7 @@ impl App {
         jobs: Vec<investigation::Job>,
         query: String,
         target: Target,
-        case: Option<i64>,
+        filed: Filed,
     ) {
         let mut names: Vec<_> = jobs.iter().map(|job| job.engine.name()).collect();
         names.dedup();
@@ -672,7 +724,7 @@ impl App {
             engine,
             query,
             target,
-            case,
+            filed,
             jobs,
             planned,
             done: 0,
@@ -703,6 +755,7 @@ impl App {
             }
         };
         let task = self.task.take().unwrap();
+        self.people.refresh();
         let _ = task.thread.join();
         self.diagnostics.record(
             &task.engine,
@@ -722,7 +775,7 @@ impl App {
                         self.db.as_ref(),
                         &task.query,
                         &task.jobs,
-                        task.case,
+                        task.filed,
                     ) {
                         Ok(true) => self.status.push_str(" Finished checks were kept."),
                         Ok(false) => {}
@@ -745,7 +798,7 @@ impl App {
                 };
                 let database = self.db.as_ref();
                 self.results
-                    .show_new(database, &task.query, outcome.output, repeats, task.case)
+                    .show_new(database, &task.query, outcome.output, repeats, task.filed)
             }
         };
         self.status = self.results.summary();
@@ -763,6 +816,23 @@ impl App {
     }
 }
 
+/// The account that a pasted profile link belongs to.
+fn linked_account(text: &str) -> Option<(&'static sites::Site, String)> {
+    let mut url = if text.contains("://") {
+        reqwest::Url::parse(text)
+    } else if text.contains('/') {
+        reqwest::Url::parse(&format!("https://{text}"))
+    } else {
+        return None;
+    }
+    .ok()?;
+    url.set_fragment(None);
+    sites::recognize(&url).or_else(|| {
+        url.set_query(None);
+        sites::recognize(&url)
+    })
+}
+
 /// Names from the search box. A pasted profile link counts as the name in it.
 fn read_names(input: &str) -> Result<Vec<String>, String> {
     let mut names = Vec::new();
@@ -771,21 +841,7 @@ fn read_names(input: &str) -> Result<Vec<String>, String> {
         .map(str::trim)
         .filter(|part| !part.is_empty())
     {
-        let address = if part.contains("://") {
-            reqwest::Url::parse(part).ok()
-        } else if part.contains('/') {
-            reqwest::Url::parse(&format!("https://{part}")).ok()
-        } else {
-            None
-        };
-        let account = address.as_ref().and_then(|url| {
-            let mut url = url.clone();
-            url.set_fragment(None);
-            sites::recognize(&url).or_else(|| {
-                url.set_query(None);
-                sites::recognize(&url)
-            })
-        });
+        let account = linked_account(part);
         let name = match &account {
             Some((site, name)) => sites::short_name(&site.name, name),
             None if part.contains('/') => {
@@ -914,6 +970,8 @@ impl Drop for App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.receive();
+        self.phone.poll(self.db.as_ref());
+        self.people.poll(ctx, self.db.as_ref());
         if let Err(error) = self.results.autosave(ctx, self.db.as_ref()) {
             self.status = error;
         }
@@ -938,6 +996,7 @@ impl eframe::App for App {
                             (Page::Search, "Search"),
                             (Page::Results, "Results"),
                             (Page::Phone, "Phone number"),
+                            (Page::People, "People"),
                             (Page::History, "History"),
                             (Page::SiteCheck, "Test all sites"),
                             (Page::Settings, "Settings"),
@@ -1028,6 +1087,20 @@ impl App {
                     self.open_search(id);
                 }
             }
+            Page::People => {
+                let busy = self.task.is_some();
+                match self
+                    .people
+                    .show(ui, self.db.as_ref(), busy, &mut self.status)
+                {
+                    Some(people::Action::Check(person, members)) => {
+                        self.check_person(ctx, person, &members);
+                    }
+                    Some(people::Action::OpenSearch(id)) => self.open_search(id),
+                    Some(people::Action::OpenPhone(id)) => self.open_phone(id),
+                    None => {}
+                }
+            }
             Page::Address => self.address.show(ui),
             Page::Association => {
                 egui::ScrollArea::vertical().show(ui, |ui| self.association.show(ui));
@@ -1056,6 +1129,13 @@ impl App {
         }
     }
 
+    fn open_phone(&mut self, id: i64) {
+        if let Some(db) = &self.db {
+            self.phone.open(db, id);
+            self.page = Page::Phone;
+        }
+    }
+
     fn show_history(&mut self, ui: &mut egui::Ui) {
         // Pending notes belong in reports and backups made from this page.
         if let Err(error) = self.results.flush(self.db.as_ref()) {
@@ -1070,10 +1150,10 @@ impl App {
         match self.library.show(ui, db, busy, &mut self.status) {
             Some(library::Action::Open(id)) => self.open_search(id),
             Some(library::Action::OpenPhone(id)) => {
-                self.phone.open(db, id);
-                self.page = Page::Phone;
+                self.open_phone(id);
             }
             Some(library::Action::Deleted(id)) => {
+                self.people.refresh();
                 if self.results.record() == Some(id) {
                     self.results.detach();
                 }
@@ -1081,6 +1161,7 @@ impl App {
             Some(library::Action::Replaced) => {
                 self.results.detach();
                 self.phone.detach();
+                self.people.detach();
                 self.case = None;
             }
             Some(library::Action::SearchIn(id)) => {

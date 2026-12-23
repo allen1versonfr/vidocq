@@ -1,7 +1,7 @@
 //! The Results page: matches with their public details, reviewer notes and unanswered checks.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     time::{Duration, Instant},
 };
 
@@ -12,9 +12,11 @@ use serde_json::{Value, json};
 use super::{
     SearchOutput,
     changes::{self, Change, Kind},
-    dialogs, export, history, investigation,
+    dialogs, export,
+    history::{self, Filed},
+    investigation,
     leads::{self, Lead},
-    library, picture, sites,
+    library, people, picture, sites,
 };
 
 const LABELS: [(&str, &str); 4] = [
@@ -187,7 +189,7 @@ impl ResultsPanel {
         database: Option<&Connection>,
         query: &str,
         jobs: &[investigation::Job],
-        case: Option<i64>,
+        filed: Filed,
     ) -> Result<bool, String> {
         let (rows, mut checks) = self.take_running();
         if checks.is_empty() {
@@ -205,7 +207,7 @@ impl ResultsPanel {
             timed_out: false,
             checks,
         };
-        self.show_new(database, query, output, None, case)
+        self.show_new(database, query, output, None, filed)
             .map(|()| true)
     }
 
@@ -217,12 +219,13 @@ impl ResultsPanel {
         query: &str,
         mut output: SearchOutput,
         repeats: Option<i64>,
-        case: Option<i64>,
+        filed: Filed,
     ) -> Result<(), String> {
         let earlier = match (database, repeats) {
-            (Some(database), Some(id)) => saved(database, id)?,
+            (Some(database), Some(id)) => earlier(database, filed.person, Some(id), i64::MAX)?,
             _ => None,
         };
+        let repeats = repeats.filter(|_| earlier.is_some());
         if let Some((rows, checks)) = &earlier {
             investigation::copy_origins(&mut output, checks);
             keep_reviews(&mut output.rows, rows);
@@ -250,10 +253,12 @@ impl ResultsPanel {
             )
             .map_err(|error| error.to_string())?;
             self.record = Some(id);
-            let linked = history::set_case(database, id, case).and_then(|()| match repeats {
-                Some(repeats) => history::set_previous(database, id, repeats),
-                None => Ok(()),
-            });
+            let linked = history::set_case(database, id, filed.case)
+                .and_then(|()| history::set_person(database, id, filed.person))
+                .and_then(|()| match repeats {
+                    Some(repeats) => history::set_previous(database, id, repeats),
+                    None => Ok(()),
+                });
             linked.map_err(|error| error.to_string())?;
             self.place = history::place(database, id)
                 .map_err(|error| error.to_string())?
@@ -275,10 +280,7 @@ impl ResultsPanel {
         let place = history::place(database, id)
             .map_err(|error| error.to_string())?
             .unwrap_or_default();
-        let earlier = match place.previous {
-            Some(id) => saved(database, id)?,
-            None => None,
-        };
+        let earlier = earlier(database, place.filed.person, place.previous, id)?;
         if matches!(self.running, Running::OnScreen) {
             let (rows, checks) = self.take_running();
             self.running = Running::Aside(rows, checks);
@@ -359,8 +361,8 @@ impl ResultsPanel {
         }
     }
 
-    pub fn case(&self) -> Option<i64> {
-        self.place.case
+    pub fn filed(&self) -> Filed {
+        self.place.filed
     }
 
     pub fn query(&self) -> &str {
@@ -550,10 +552,10 @@ impl ResultsPanel {
         });
         if let Ok(cases) = history::cases(database)
             && !cases.is_empty()
-            && let Some(case) = library::case_menu(ui, &cases, self.place.case)
+            && let Some(case) = library::case_menu(ui, &cases, self.place.filed.case)
         {
             match history::set_case(database, id, case) {
-                Ok(()) => self.place.case = case,
+                Ok(()) => self.place.filed.case = case,
                 Err(error) => *status = error.to_string(),
             }
         }
@@ -566,22 +568,7 @@ impl ResultsPanel {
         }
         ui.group(|ui| {
             ui.set_width(ui.available_width());
-            ui.strong("What changed since last time");
-            if self.changes.is_empty() {
-                ui.label("Nothing. Everything looks the same.");
-            }
-            for change in &self.changes {
-                let (word, color) = match change.kind {
-                    Kind::New => ("New", super::good_color(ui)),
-                    Kind::Gone => ("Gone", ui.visuals().error_fg_color),
-                    Kind::Changed => ("Changed", super::caution_color(ui)),
-                    Kind::Unknown => ("Not sure", ui.visuals().weak_text_color()),
-                };
-                ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(color, word);
-                    ui.label(&change.text);
-                });
-            }
+            show_change_list(ui, &self.changes);
         });
         ui.add_space(6.0);
     }
@@ -714,6 +701,16 @@ impl ResultsPanel {
                                 && let Some(message) = show_proof(ui, database, &self.rows[index])
                             {
                                 *status = message;
+                            }
+                            if let Some(database) = database
+                                && !busy
+                                && let Some(member) =
+                                    people::Member::from_row(&self.rows[index], &self.checks)
+                            {
+                                let name = text(&self.rows[index]["profile"], "username");
+                                if let Some(message) = people::menu(ui, database, &member, name) {
+                                    *status = message;
+                                }
                             }
                         });
                     });
@@ -917,6 +914,101 @@ pub fn saved(database: &Connection, id: i64) -> Result<Option<Saved>, String> {
     }
 }
 
+/// What an earlier run is compared with: its rows and checks. For a person it is each
+/// account's latest real answer, so one failed check doesn't hide a later change.
+#[allow(clippy::type_complexity)]
+fn earlier(
+    database: &Connection,
+    person: Option<i64>,
+    previous: Option<i64>,
+    before: i64,
+) -> Result<Option<(Vec<Value>, Vec<Value>)>, String> {
+    let Some(previous) = previous else {
+        return Ok(None);
+    };
+    let Some(person) = person else {
+        return saved(database, previous);
+    };
+    let searches = history::person_searches(database, person).map_err(|error| error.to_string())?;
+    let mut runs = Vec::new();
+    for (id, _) in searches.iter().filter(|(id, _)| *id < before) {
+        runs.extend(saved(database, *id)?);
+    }
+    if runs.is_empty() {
+        return Ok(None);
+    }
+    let (mut rows, mut checks) = (Vec::new(), Vec::new());
+    let mut settled = BTreeSet::new();
+    for (run_rows, run_checks) in &runs {
+        let answered: BTreeSet<_> = run_checks
+            .iter()
+            .filter(|check| !investigation::unanswered(check))
+            .map(investigation::account_key)
+            .filter(|key| !settled.contains(key))
+            .collect();
+        rows.extend(
+            run_rows
+                .iter()
+                .filter(|row| answered.contains(&investigation::account_key(&row["profile"])))
+                .cloned(),
+        );
+        checks.extend(
+            run_checks
+                .iter()
+                .filter(|check| answered.contains(&investigation::account_key(check)))
+                .cloned(),
+        );
+        settled.extend(answered);
+    }
+    // Accounts that never gave an answer.
+    checks.extend(
+        runs[0]
+            .1
+            .iter()
+            .filter(|check| !settled.contains(&investigation::account_key(check)))
+            .cloned(),
+    );
+    Ok(Some((rows, checks)))
+}
+
+/// What changed in a saved search, or nothing when it was the first of its kind.
+pub fn changes_in(database: &Connection, id: i64) -> Result<Option<Vec<Change>>, String> {
+    let place = history::place(database, id)
+        .map_err(|error| error.to_string())?
+        .unwrap_or_default();
+    let (Some((old_rows, old_checks)), Some((rows, checks))) = (
+        earlier(database, place.filed.person, place.previous, id)?,
+        saved(database, id)?,
+    ) else {
+        return Ok(None);
+    };
+    Ok(Some(changes::compare(
+        &old_rows,
+        &old_checks,
+        &rows,
+        &checks,
+    )))
+}
+
+pub fn show_change_list(ui: &mut egui::Ui, changes: &[Change]) {
+    ui.strong("What changed since last time");
+    if changes.is_empty() {
+        ui.label("Nothing. Everything looks the same.");
+    }
+    for change in changes {
+        let (word, color) = match change.kind {
+            Kind::New => ("New", super::good_color(ui)),
+            Kind::Gone => ("Gone", ui.visuals().error_fg_color),
+            Kind::Changed => ("Changed", super::caution_color(ui)),
+            Kind::Unknown => ("Not sure", ui.visuals().weak_text_color()),
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(color, word);
+            ui.label(&change.text);
+        });
+    }
+}
+
 fn keep_reviews(rows: &mut [Value], reviewed: &[Value]) {
     for old in reviewed {
         if let Some(row) = rows
@@ -962,7 +1054,13 @@ mod tests {
         let database = history::open(&temp.path().join("history.sqlite")).unwrap();
         let mut panel = ResultsPanel::default();
         panel
-            .show_new(Some(&database), "old", output("not_found"), None, None)
+            .show_new(
+                Some(&database),
+                "old",
+                output("not_found"),
+                None,
+                Filed::default(),
+            )
             .unwrap();
         let old = panel.record().unwrap();
 
@@ -977,7 +1075,13 @@ mod tests {
         panel.progress(output("match"));
         assert!(panel.rows.is_empty());
         panel
-            .show_new(Some(&database), "new", output("match"), None, None)
+            .show_new(
+                Some(&database),
+                "new",
+                output("match"),
+                None,
+                Filed::default(),
+            )
             .unwrap();
         assert_eq!(panel.rows[0]["review"]["note"], "early");
 
@@ -996,7 +1100,12 @@ mod tests {
         };
         assert!(
             panel
-                .keep_partial(Some(&database), "stopped", std::slice::from_ref(&job), None)
+                .keep_partial(
+                    Some(&database),
+                    "stopped",
+                    std::slice::from_ref(&job),
+                    Filed::default()
+                )
                 .unwrap()
         );
         assert_eq!(panel.rows.len(), 1);
@@ -1005,7 +1114,7 @@ mod tests {
         panel.begin(Some(&database)).unwrap();
         assert!(
             !panel
-                .keep_partial(Some(&database), "none", &[job], None)
+                .keep_partial(Some(&database), "none", &[job], Filed::default())
                 .unwrap()
         );
         assert_eq!(history::list(&database).unwrap().len(), 3);
@@ -1023,7 +1132,10 @@ mod tests {
                 "fixture",
                 output("match"),
                 None,
-                Some(case),
+                Filed {
+                    case: Some(case),
+                    person: None,
+                },
             )
             .unwrap();
         panel.rows[0]["review"] = json!({"label":"likely","note":"kept"});
@@ -1036,7 +1148,7 @@ mod tests {
                 "fixture",
                 output("match"),
                 Some(first),
-                panel.case(),
+                panel.filed(),
             )
             .unwrap();
         assert_eq!(panel.rows[0]["review"]["note"], "kept");
@@ -1048,7 +1160,10 @@ mod tests {
                 "fixture",
                 output("not_found"),
                 Some(second),
-                Some(case),
+                Filed {
+                    case: Some(case),
+                    person: None,
+                },
             )
             .unwrap();
         assert_eq!(panel.changes[0].kind, Kind::Gone);
@@ -1056,7 +1171,54 @@ mod tests {
         let mut reopened = ResultsPanel::default();
         reopened.open(&database, third).unwrap();
         assert_eq!(reopened.changes[0].kind, Kind::Gone);
-        assert_eq!((reopened.case(), reopened.query()), (Some(case), "fixture"));
+        assert_eq!(
+            (reopened.filed().case, reopened.query()),
+            (Some(case), "fixture")
+        );
+    }
+
+    #[test]
+    fn a_failed_check_does_not_hide_a_later_change_of_a_person() {
+        let temp = tempfile::tempdir().unwrap();
+        let database = history::open(&temp.path().join("history.sqlite")).unwrap();
+        let person = history::add_person(&database, "Fixture Person").unwrap();
+        let filed = Filed {
+            case: None,
+            person: Some(person),
+        };
+        let mut panel = ResultsPanel::default();
+        let mut previous = None;
+        for outcome in ["match", "blocked", "not_found", "not_found"] {
+            panel
+                .show_new(
+                    Some(&database),
+                    "Fixture Person",
+                    output(outcome),
+                    previous,
+                    filed,
+                )
+                .unwrap();
+            previous = panel.record();
+        }
+        let searches = history::person_searches(&database, person).unwrap();
+        let kinds: Vec<_> = searches
+            .iter()
+            .rev()
+            .map(|(id, _)| {
+                changes_in(&database, *id)
+                    .unwrap()
+                    .map(|changes| changes.iter().map(|change| change.kind).collect::<Vec<_>>())
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                None,
+                Some(vec![Kind::Unknown]),
+                Some(vec![Kind::Gone]),
+                Some(vec![])
+            ]
+        );
     }
 
     #[test]
@@ -1065,14 +1227,26 @@ mod tests {
         let database = history::open(&temp.path().join("history.sqlite")).unwrap();
         let mut panel = ResultsPanel::default();
         panel
-            .show_new(Some(&database), "fixture", output("blocked"), None, None)
+            .show_new(
+                Some(&database),
+                "fixture",
+                output("blocked"),
+                None,
+                Filed::default(),
+            )
             .unwrap();
         let first = panel.record();
         assert!(panel.summary().starts_with("0 matches · 1 couldn't"));
 
         // A second search is on screen when the first one's retry finishes.
         panel
-            .show_new(Some(&database), "other", output("not_found"), None, None)
+            .show_new(
+                Some(&database),
+                "other",
+                output("not_found"),
+                None,
+                Filed::default(),
+            )
             .unwrap();
         panel
             .finish_retry(Some(&database), first, output("match"))
