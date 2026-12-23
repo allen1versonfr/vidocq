@@ -412,7 +412,7 @@ impl FeedbackPanel {
 
 fn fixture_title(name: &str) -> &str {
     match name {
-        "synthetic-phone-plan-v2" => "Phone validation",
+        "synthetic-phone-plan-v3" => "Phone validation",
         "synthetic-street-address-v1" => "Address validation",
         "synthetic-business-directory-v1" => "Business directory",
         "synthetic-account-evidence-v1" => "Account evidence",

@@ -1,0 +1,716 @@
+//! The "People" page: everything that belongs to one person, checked in one go.
+
+use std::sync::mpsc;
+
+use eframe::egui;
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use vidocq_core::normalize_username;
+
+use crate::{
+    changes::Change,
+    history::{self, Person},
+    investigation, library,
+    phone::{self, Facts},
+    phone_lookup::{self, Report},
+    phone_page, results, sites,
+};
+
+/// Something the user says belongs to a person.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Member {
+    /// Looked for on every site.
+    Name { name: String },
+    /// One account on one site.
+    Account {
+        platform: String,
+        username: String,
+        url: String,
+        engine: String,
+    },
+    /// In standard form, such as +12025550100.
+    Phone { number: String },
+}
+
+impl Member {
+    /// The account in a results row, asked by the engine that can ask again.
+    pub fn from_row(row: &Value, checks: &[Value]) -> Option<Self> {
+        let profile = &row["profile"];
+        let platform = profile["platform"].as_str()?;
+        let username = sites::short_name(platform, profile["username"].as_str()?).to_owned();
+        let (platform, engine) = match sites::find(platform) {
+            Some(site) => (site.name.clone(), "native".to_owned()),
+            None => {
+                let key = investigation::account_key(profile);
+                let check = checks.iter().find(|check| {
+                    check["outcome"] == "match" && investigation::account_key(check) == key
+                })?;
+                (
+                    check["platform"].as_str()?.to_owned(),
+                    check["engine"].as_str()?.to_owned(),
+                )
+            }
+        };
+        Some(Self::Account {
+            platform,
+            username,
+            url: profile["url"].as_str().unwrap_or_default().to_owned(),
+            engine,
+        })
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Name { name: a }, Self::Name { name: b }) => a.eq_ignore_ascii_case(b),
+            (
+                Self::Account {
+                    platform: a,
+                    username: x,
+                    ..
+                },
+                Self::Account {
+                    platform: b,
+                    username: y,
+                    ..
+                },
+            ) => a.eq_ignore_ascii_case(b) && x.eq_ignore_ascii_case(y),
+            _ => self == other,
+        }
+    }
+
+    fn describe(&self) -> String {
+        match self {
+            Self::Name { name } => format!("Username {name}, on every site"),
+            Self::Account {
+                platform, username, ..
+            } => format!("{username} on {platform}"),
+            Self::Phone { number } => format!("Phone number {number}"),
+        }
+    }
+}
+
+pub fn members(person: &Person) -> Result<Vec<Member>, String> {
+    serde_json::from_str(&person.members)
+        .map_err(|_| format!("What was saved for {} is damaged.", person.name))
+}
+
+/// Returns false when the person already has it.
+pub fn add(database: &Connection, person: i64, member: &Member) -> Result<bool, String> {
+    let person = history::person(database, person)
+        .map_err(|error| error.to_string())?
+        .ok_or("This person was deleted.")?;
+    let mut all = members(&person)?;
+    if all.iter().any(|other| other.same(member)) {
+        return Ok(false);
+    }
+    all.push(member.clone());
+    store(database, person.id, &all)?;
+    Ok(true)
+}
+
+fn store(database: &Connection, person: i64, members: &[Member]) -> Result<(), String> {
+    history::set_members(database, person, &json!(members).to_string())
+        .map_err(|error| error.to_string())
+}
+
+/// Names of the people a phone number was added to.
+pub fn with_phone(database: &Connection, number: &str) -> Vec<String> {
+    let has = |person: &Person| {
+        members(person).is_ok_and(|members| {
+            members
+                .iter()
+                .any(|member| matches!(member, Member::Phone { number: own } if own == number))
+        })
+    };
+    history::people(database)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(has)
+        .map(|person| person.name)
+        .collect()
+}
+
+/// A button that files something under a person. Returns a message for the status bar.
+pub fn menu(
+    ui: &mut egui::Ui,
+    database: &Connection,
+    member: &Member,
+    new_name: &str,
+) -> Option<String> {
+    let mut message = None;
+    ui.menu_button("Add to a person", |ui| {
+        let people = match history::people(database) {
+            Ok(people) => people,
+            Err(error) => {
+                ui.label(error.to_string());
+                return;
+            }
+        };
+        let mut chosen = None;
+        for person in people {
+            if ui.button(&person.name).clicked() {
+                chosen = Some(Ok((person.id, person.name)));
+            }
+        }
+        if ui.button(format!("New person: {new_name}")).clicked() {
+            chosen = Some(history::add_person(database, new_name).map(|id| (id, new_name.into())));
+        }
+        if let Some(chosen) = chosen {
+            ui.close_menu();
+            message = Some(
+                match chosen
+                    .map_err(|error| error.to_string())
+                    .and_then(|(id, name)| Ok((add(database, id, member)?, name)))
+                {
+                    Ok((true, name)) => format!("Added to {name}. See People in the menu."),
+                    Ok((false, name)) => format!("{name} already has this."),
+                    Err(error) => error,
+                },
+            );
+        }
+    });
+    message
+}
+
+/// Every account question a full check asks. `everywhere` lists the sites each engine
+/// asks about a plain username.
+pub fn questions(members: &[Member], everywhere: &[(String, Vec<String>)]) -> Vec<Value> {
+    let ask = |engine: &str, platform: &str, username: &str| json!({"engine":engine,"platform":platform,"username":username});
+    let mut questions = Vec::new();
+    for member in members {
+        match member {
+            Member::Name { name } => {
+                for (engine, platforms) in everywhere {
+                    questions.extend(platforms.iter().map(|platform| ask(engine, platform, name)));
+                }
+            }
+            Member::Account {
+                platform,
+                username,
+                engine,
+                ..
+            } => questions.push(ask(engine, platform, username)),
+            Member::Phone { .. } => {}
+        }
+    }
+    questions
+}
+
+/// Reads what was typed: a profile link is one account, anything else a username.
+fn read_account(input: &str) -> Result<Member, String> {
+    let input = input.trim();
+    if input.contains([',', ';', '\n']) {
+        return Err("Add one at a time.".into());
+    }
+    // Also explains anything that can't be a username.
+    let name = crate::read_names(input)?.remove(0);
+    if !input.contains('/') {
+        return Ok(Member::Name {
+            name: normalize_username(&name).to_owned(),
+        });
+    }
+    let (site, username) =
+        crate::linked_account(input).ok_or("Vidocq doesn't know this website.")?;
+    let username = sites::short_name(&site.name, &username).to_owned();
+    Ok(Member::Account {
+        url: site.profile(&site.full_name(&username)),
+        platform: site.name.clone(),
+        username,
+        engine: "native".into(),
+    })
+}
+
+pub enum Action {
+    /// Check the accounts of this person. Phone numbers are already on their way.
+    Check(Person, Vec<Member>),
+    OpenSearch(i64),
+    OpenPhone(i64),
+}
+
+/// The latest answers about one person, read once and not on every frame.
+struct Overview {
+    person: i64,
+    search: Option<(i64, String)>,
+    changes: Option<Vec<Change>>,
+}
+
+pub struct PeoplePanel {
+    open: Option<i64>,
+    new_name: String,
+    input: String,
+    region: &'static str,
+    find_country: String,
+    problem: String,
+    confirm_delete: bool,
+    overview: Option<Overview>,
+    /// Numbers still to look up, and the one being looked up now.
+    waiting: Vec<Facts>,
+    running: Option<mpsc::Receiver<Report>>,
+    latest: Option<Report>,
+}
+
+impl Default for PeoplePanel {
+    fn default() -> Self {
+        Self {
+            open: None,
+            new_name: String::new(),
+            input: String::new(),
+            region: "US",
+            find_country: String::new(),
+            problem: String::new(),
+            confirm_delete: false,
+            overview: None,
+            waiting: Vec::new(),
+            running: None,
+            latest: None,
+        }
+    }
+}
+
+impl PeoplePanel {
+    /// Reads the latest answers again.
+    pub fn refresh(&mut self) {
+        self.overview = None;
+    }
+
+    /// History was replaced: nothing on screen or on its way belongs to it.
+    pub fn detach(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Numbers are looked up one after another, because the public sources
+    /// refuse visitors who ask a lot at once.
+    pub fn poll(&mut self, ctx: &egui::Context, database: Option<&Connection>) {
+        while let Some(receiver) = &self.running {
+            match receiver.try_recv() {
+                Ok(report) => self.latest = Some(report),
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.running = None;
+                    if let (Some(database), Some(report)) = (database, self.latest.take())
+                        && let Err(error) = phone_page::keep(database, report)
+                    {
+                        self.problem = error;
+                    }
+                }
+            }
+        }
+        if let Some(facts) = self.waiting.pop() {
+            let repaint = ctx.clone();
+            self.running = Some(phone_lookup::start(facts, move || {
+                repaint.request_repaint();
+            }));
+        }
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        database: Option<&Connection>,
+        busy: bool,
+        status: &mut String,
+    ) -> Option<Action> {
+        let Some(database) = database else {
+            ui.heading("People");
+            ui.label("Your history could not be opened, so people can't be saved.");
+            return None;
+        };
+        let person = self
+            .open
+            .and_then(|id| history::person(database, id).ok().flatten());
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| match person {
+                Some(person) => self.show_person(ui, database, person, busy, status),
+                None => {
+                    self.show_list(ui, database);
+                    None
+                }
+            })
+            .inner
+    }
+
+    fn go_to(&mut self, person: Option<i64>) {
+        self.open = person;
+        self.overview = None;
+        self.confirm_delete = false;
+        self.problem.clear();
+        self.input.clear();
+    }
+
+    fn show_list(&mut self, ui: &mut egui::Ui, database: &Connection) {
+        ui.heading("People");
+        ui.label(
+            "Many people have several usernames, second accounts and phone numbers. Keep them \
+             together here, then check them all with one click.",
+        );
+        ui.horizontal(|ui| {
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut self.new_name)
+                    .hint_text("Name of the person")
+                    .desired_width(260.0),
+            );
+            let enter = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            let name = self.new_name.trim().to_owned();
+            let button = ui.add_enabled(!name.is_empty(), egui::Button::new("Add this person"));
+            if button.clicked() || (enter && !name.is_empty()) {
+                match history::add_person(database, &name) {
+                    Ok(id) => {
+                        self.new_name.clear();
+                        self.go_to(Some(id));
+                    }
+                    Err(error) => self.problem = error.to_string(),
+                }
+            }
+        });
+        if !self.problem.is_empty() {
+            ui.colored_label(ui.visuals().error_fg_color, &self.problem);
+        }
+        ui.separator();
+        let people = match history::people(database) {
+            Ok(people) => people,
+            Err(error) => {
+                ui.label(error.to_string());
+                return;
+            }
+        };
+        if people.is_empty() {
+            ui.label("Nobody here yet. Type a name above. Any name works, it's only for you.");
+        }
+        for person in people {
+            ui.push_id(person.id, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.link(&person.name).clicked() {
+                        self.go_to(Some(person.id));
+                    }
+                    ui.weak(match members(&person).map(|members| members.len()) {
+                        Ok(0) => "nothing added yet".to_owned(),
+                        Ok(1) => "1 thing saved".to_owned(),
+                        Ok(count) => format!("{count} things saved"),
+                        Err(problem) => problem,
+                    });
+                });
+            });
+        }
+    }
+
+    fn show_person(
+        &mut self,
+        ui: &mut egui::Ui,
+        database: &Connection,
+        person: Person,
+        busy: bool,
+        status: &mut String,
+    ) -> Option<Action> {
+        if ui.button("Back to all people").clicked() {
+            self.go_to(None);
+            return None;
+        }
+        ui.heading(&person.name);
+        let mut members = match members(&person) {
+            Ok(members) => members,
+            Err(problem) => {
+                ui.colored_label(ui.visuals().error_fg_color, problem);
+                self.show_edit(ui, database, &person, status);
+                return None;
+            }
+        };
+        ui.strong("What belongs to this person");
+        if members.is_empty() {
+            ui.label("Nothing yet. Add a username, a profile link or a phone number below.");
+        }
+        let mut remove = None;
+        for (index, member) in members.iter().enumerate() {
+            ui.push_id(("member", index), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(member.describe());
+                    if let Member::Account { url, .. } = member {
+                        ui.hyperlink_to("Open page", url);
+                    }
+                    if ui.small_button("Remove").clicked() {
+                        remove = Some(index);
+                    }
+                });
+            });
+        }
+        if let Some(index) = remove {
+            members.remove(index);
+            if let Err(error) = store(database, person.id, &members) {
+                *status = error;
+            }
+        }
+        self.show_add(ui, database, &person);
+        ui.add_space(8.0);
+
+        let mut action = None;
+        let looking = self.running.is_some() || !self.waiting.is_empty();
+        let ready = !busy && !looking && !members.is_empty();
+        let button = egui::Button::new(egui::RichText::new("Check everything now").size(17.0))
+            .min_size(egui::vec2(190.0, 36.0));
+        if ui.add_enabled(ready, button).clicked() {
+            self.problem.clear();
+            self.waiting = members
+                .iter()
+                .filter_map(|member| match member {
+                    Member::Phone { number } => phone::facts(number, self.region).ok(),
+                    _ => None,
+                })
+                .collect();
+            action = Some(Action::Check(person.clone(), members.clone()));
+        }
+        if busy || looking {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Checking. You can keep using the other pages.");
+            });
+        } else {
+            ui.label(
+                "Looks for every username on all sites, looks at every account again, and looks \
+                 up every phone number. Do it again any time to see what changed.",
+            );
+        }
+        self.show_latest(ui, database, &person, &members, status, &mut action);
+        ui.add_space(10.0);
+        self.show_edit(ui, database, &person, status);
+        action
+    }
+
+    fn show_add(&mut self, ui: &mut egui::Ui, database: &Connection, person: &Person) {
+        // Only a number needs a country.
+        let number = self.input.chars().any(|c| c.is_ascii_digit())
+            && !self.input.chars().any(char::is_alphabetic);
+        let (mut name, mut phone) = (false, false);
+        ui.horizontal_wrapped(|ui| {
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut self.input)
+                    .hint_text("Username, profile link or phone number")
+                    .desired_width(300.0),
+            );
+            let enter = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            let filled = !self.input.trim().is_empty();
+            if number {
+                phone = ui.button("Add as phone number").clicked() || enter;
+                name = ui.button("Add as username").clicked();
+            } else {
+                let button = ui.add_enabled(filled, egui::Button::new("Add"));
+                name = button.clicked() || (enter && filled);
+            }
+        });
+        if number {
+            ui.horizontal(|ui| {
+                ui.label("Country of the phone number:");
+                phone_page::country_menu(ui, &mut self.region, &mut self.find_country);
+            });
+        }
+        if name || phone {
+            let member = if phone {
+                phone::facts(&self.input, self.region).map(|facts| Member::Phone {
+                    number: facts.number,
+                })
+            } else {
+                read_account(&self.input)
+            };
+            match member.and_then(|member| add(database, person.id, &member)) {
+                Ok(true) => {
+                    self.input.clear();
+                    self.problem.clear();
+                }
+                Ok(false) => self.problem = "You already added this one.".into(),
+                Err(problem) => self.problem = problem,
+            }
+        }
+        if !self.problem.is_empty() {
+            ui.colored_label(ui.visuals().error_fg_color, &self.problem);
+        }
+    }
+
+    fn show_latest(
+        &mut self,
+        ui: &mut egui::Ui,
+        database: &Connection,
+        person: &Person,
+        members: &[Member],
+        status: &mut String,
+        action: &mut Option<Action>,
+    ) {
+        if self
+            .overview
+            .as_ref()
+            .is_none_or(|overview| overview.person != person.id)
+        {
+            let search = history::person_searches(database, person.id)
+                .unwrap_or_default()
+                .into_iter()
+                .next();
+            let changes = search
+                .as_ref()
+                .and_then(|(id, _)| results::changes_in(database, *id).ok().flatten());
+            self.overview = Some(Overview {
+                person: person.id,
+                search,
+                changes,
+            });
+        }
+        let overview = self.overview.as_ref().unwrap();
+        let phones: Vec<_> = history::phones(database)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|phone| {
+                members.iter().any(
+                    |member| matches!(member, Member::Phone { number } if *number == phone.number),
+                )
+            })
+            .collect();
+        if overview.search.is_none() && phones.is_empty() {
+            return;
+        }
+        ui.separator();
+        if let Some((id, when)) = &overview.search {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("Accounts");
+                ui.weak(format!("checked {when}"));
+                if ui.button("See all accounts found").clicked() {
+                    *action = Some(Action::OpenSearch(*id));
+                }
+            });
+            match &overview.changes {
+                Some(changes) => results::show_change_list(ui, changes),
+                None => {
+                    ui.label("Check again later and Vidocq shows what changed.");
+                }
+            }
+            ui.weak(
+                "A username can belong to someone else on another site. Found the right account? \
+                 Press \"Add to a person\" next to it in the results.",
+            );
+        }
+        for phone in &phones {
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(format!("Phone number {}", phone.number));
+                ui.weak(format!("checked {}", phone.created));
+                if ui.button("See everything about it").clicked() {
+                    *action = Some(Action::OpenPhone(phone.id));
+                }
+            });
+            if let Ok(report) = serde_json::from_str::<Report>(&phone.report) {
+                phone_page::show_changes(ui, &report);
+            }
+        }
+        ui.add_space(6.0);
+        if ui.button("Save report").clicked() {
+            let list: Vec<_> = members.iter().map(Member::describe).collect();
+            let notes = format!("{}\n\n{}", list.join("\n"), person.notes);
+            let searches: Vec<_> = overview
+                .search
+                .iter()
+                .map(|(id, _)| (*id, person.name.clone()))
+                .collect();
+            let phones: Vec<_> = phones.iter().collect();
+            let title = format!("Vidocq report - {}", person.name);
+            if let Some(message) =
+                library::save_report(database, &title, &notes, &searches, &phones)
+            {
+                *status = message;
+            }
+        }
+    }
+
+    fn show_edit(
+        &mut self,
+        ui: &mut egui::Ui,
+        database: &Connection,
+        person: &Person,
+        status: &mut String,
+    ) {
+        let mut edited = person.clone();
+        let notes = ui.add(
+            egui::TextEdit::multiline(&mut edited.notes)
+                .hint_text("Notes about this person")
+                .desired_rows(2)
+                .desired_width(f32::INFINITY),
+        );
+        ui.horizontal_wrapped(|ui| {
+            ui.menu_button("Rename", |ui| {
+                ui.text_edit_singleline(&mut edited.name);
+                if ui.button("Done").clicked() {
+                    ui.close_menu();
+                }
+            });
+            if !self.confirm_delete {
+                self.confirm_delete = ui.button("Delete person").clicked();
+                return;
+            }
+            ui.label("Delete this person? Searches and phone numbers stay in your history.");
+            if ui.button("Yes, delete").clicked() {
+                match history::delete_person(database, person.id) {
+                    Ok(()) => self.go_to(None),
+                    Err(error) => *status = error.to_string(),
+                }
+            }
+            if ui.button("No, keep it").clicked() {
+                self.confirm_delete = false;
+            }
+        });
+        if (notes.changed() || edited.name != person.name)
+            && !edited.name.trim().is_empty()
+            && let Err(error) = history::update_person(database, &edited)
+        {
+            *status = error.to_string();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typed_text_becomes_the_right_kind_of_thing() {
+        assert_eq!(
+            read_account(" @alex_smith "),
+            Ok(Member::Name {
+                name: "alex_smith".into()
+            })
+        );
+        let link = read_account("https://github.com/fixture").unwrap();
+        assert_eq!(link.describe(), "fixture on GitHub");
+        assert!(read_account("two names").is_err());
+        assert!(read_account("one,two").is_err());
+        assert!(read_account("https://example.org/fixture").is_err());
+        assert!(read_account("").is_err());
+    }
+
+    #[test]
+    fn a_check_asks_names_everywhere_and_accounts_only_on_their_site() {
+        let folder = tempfile::tempdir().unwrap();
+        let database = history::open(&folder.path().join("history.sqlite")).unwrap();
+        let id = history::add_person(&database, "Fixture Person").unwrap();
+        let name = Member::Name {
+            name: "fixture".into(),
+        };
+        let row = json!({"profile":{"platform":"some forum","username":"alt","url":"https://example.org/alt"}});
+        let checks = [
+            json!({"engine":"sherlock","platform":"Some Forum","username":"alt","outcome":"match"}),
+        ];
+        let alt = Member::from_row(&row, &checks).unwrap();
+        let phone = Member::Phone {
+            number: "+12025550100".into(),
+        };
+        for member in [&name, &alt, &phone] {
+            assert!(add(&database, id, member).unwrap());
+            assert!(!add(&database, id, member).unwrap());
+        }
+        let person = history::person(&database, id).unwrap().unwrap();
+        let everywhere = [("native".into(), vec!["GitHub".into(), "GitLab".into()])];
+        let questions = questions(&members(&person).unwrap(), &everywhere);
+        assert_eq!(questions.len(), 3);
+        assert_eq!(questions[2]["platform"], "Some Forum");
+        let jobs = investigation::repeat_jobs(&questions, 5, None);
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(with_phone(&database, "+12025550100"), ["Fixture Person"]);
+        assert!(with_phone(&database, "+12025550101").is_empty());
+    }
+}

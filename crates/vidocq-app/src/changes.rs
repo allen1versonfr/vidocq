@@ -111,8 +111,13 @@ pub fn compare(
             text(&row["profile"], "username")
         )
     };
+    // The user already said these are not of interest.
+    let hidden = |row: &Value| row["removed"] == true;
     let mut changes = Vec::new();
     for (key, row) in &after {
+        if hidden(row) {
+            continue;
+        }
         let name = title(row);
         match before.get(key) {
             Some(old) => {
@@ -125,6 +130,10 @@ pub fn compare(
                 kind: Kind::New,
                 text: format!("{name}: this account is new since last time"),
             }),
+            None if !old_answers.contains_key(key) => changes.push(Change {
+                kind: Kind::Unknown,
+                text: format!("{name}: found now. It was not asked last time"),
+            }),
             None => changes.push(Change {
                 kind: Kind::Unknown,
                 text: format!("{name}: found now, but it couldn't be checked last time"),
@@ -132,7 +141,7 @@ pub fn compare(
         }
     }
     for (key, row) in &before {
-        if after.contains_key(key) {
+        if after.contains_key(key) || hidden(row) {
             continue;
         }
         let name = title(row);

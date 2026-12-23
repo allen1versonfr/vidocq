@@ -7,12 +7,13 @@ use rusqlite::Connection;
 
 use crate::{
     changes, clock, dialogs, export,
-    history::{self, Case, Summary},
-    report, results,
+    history::{self, Case, Phone, Summary},
+    phone_page, report, results,
 };
 
 pub enum Action {
     Open(i64),
+    OpenPhone(i64),
     /// A saved search was deleted.
     Deleted(i64),
     /// All history was replaced from a backup.
@@ -55,6 +56,7 @@ pub fn save_report(
     title: &str,
     notes: &str,
     searches: &[(i64, String)],
+    phones: &[&Phone],
 ) -> Option<String> {
     let sections: Result<Vec<_>, _> = searches
         .iter()
@@ -64,8 +66,16 @@ pub fn save_report(
         Ok(sections) => sections,
         Err(error) => return Some(error),
     };
+    let phones: Result<Vec<_>, _> = phones
+        .iter()
+        .map(|phone| phone_page::section(database, phone))
+        .collect();
+    let phones = match phones {
+        Ok(phones) => phones,
+        Err(error) => return Some(error),
+    };
     let made = clock::now().replace('T', " ").replace('Z', " UTC");
-    let page = report::page(title, notes, &made, &sections);
+    let page = report::page(title, notes, &made, &sections, &phones);
     let path = match dialogs::save("Report (web page)", "html", title)? {
         Ok(path) => path,
         Err(error) => return Some(error),
@@ -89,12 +99,19 @@ impl LibraryPanel {
     ) -> Option<Action> {
         ui.heading("History");
         ui.label(
-            "Every search is saved here by itself, only on this computer. Click one to open it.",
+            "Every search and phone number is saved here by itself, only on this computer. Click one to open it.",
         );
         let mut action = None;
         let (searches, cases) = match (history::summaries(database), history::cases(database)) {
             (Ok(searches), Ok(cases)) => (searches, cases),
             (Err(error), _) | (_, Err(error)) => {
+                ui.label(error.to_string());
+                return None;
+            }
+        };
+        let phones = match history::phones(database) {
+            Ok(phones) => phones,
+            Err(error) => {
                 ui.label(error.to_string());
                 return None;
             }
@@ -125,13 +142,20 @@ impl LibraryPanel {
                         .iter()
                         .filter(|search| search.case == Some(case.id))
                         .collect();
+                    let numbers: Vec<_> = phones
+                        .iter()
+                        .filter(|phone| phone.case == Some(case.id))
+                        .collect();
+                    let count = inside.len() + numbers.len();
                     egui::CollapsingHeader::new(
-                        egui::RichText::new(format!("{} ({})", case.name, inside.len())).strong(),
+                        egui::RichText::new(format!("{} ({count})", case.name)).strong(),
                     )
                     .id_salt(("case", case.id))
                     .default_open(true)
                     .show(ui, |ui| {
-                        if let Some(id) = self.show_case(ui, database, case, &inside, status) {
+                        if let Some(id) =
+                            self.show_case(ui, database, case, &inside, &numbers, status)
+                        {
                             action = Some(Action::SearchIn(id));
                         }
                         for search in &inside {
@@ -139,13 +163,21 @@ impl LibraryPanel {
                                 .show_search(ui, database, search, &cases, status)
                                 .or(action.take());
                         }
+                        for phone in &numbers {
+                            action =
+                                show_phone(ui, database, phone, &cases, status).or(action.take());
+                        }
                     });
                 }
+                let loose_numbers: Vec<_> = phones
+                    .iter()
+                    .filter(|phone| !cases.iter().any(|case| Some(case.id) == phone.case))
+                    .collect();
                 let loose: Vec<_> = searches
                     .iter()
                     .filter(|search| !cases.iter().any(|case| Some(case.id) == search.case))
                     .collect();
-                if !cases.is_empty() && !loose.is_empty() {
+                if !cases.is_empty() && !(loose.is_empty() && loose_numbers.is_empty()) {
                     ui.add_space(8.0);
                     ui.strong("Not in a case");
                 }
@@ -154,7 +186,10 @@ impl LibraryPanel {
                         .show_search(ui, database, search, &cases, status)
                         .or(action.take());
                 }
-                if searches.is_empty() {
+                for phone in loose_numbers {
+                    action = show_phone(ui, database, phone, &cases, status).or(action.take());
+                }
+                if searches.is_empty() && phones.is_empty() {
                     ui.label("Nothing here yet. Your first search will show up here.");
                 }
                 ui.add_space(16.0);
@@ -172,6 +207,7 @@ impl LibraryPanel {
         database: &Connection,
         case: &Case,
         inside: &[&Summary],
+        phones: &[&Phone],
         status: &mut String,
     ) -> Option<i64> {
         let mut chosen = None;
@@ -187,7 +223,10 @@ impl LibraryPanel {
                 chosen = Some(case.id);
             }
             let button = egui::Button::new("Save report");
-            if ui.add_enabled(!inside.is_empty(), button).clicked() {
+            if ui
+                .add_enabled(!inside.is_empty() || !phones.is_empty(), button)
+                .clicked()
+            {
                 let searches: Vec<_> = inside
                     .iter()
                     .rev()
@@ -198,6 +237,7 @@ impl LibraryPanel {
                     &format!("Vidocq case - {}", case.name),
                     &case.notes,
                     &searches,
+                    phones,
                 ) {
                     *status = message;
                 }
@@ -330,6 +370,31 @@ impl LibraryPanel {
         });
         replaced
     }
+}
+
+/// Deleting a number is done on its own page.
+fn show_phone(
+    ui: &mut egui::Ui,
+    database: &Connection,
+    phone: &Phone,
+    cases: &[Case],
+    status: &mut String,
+) -> Option<Action> {
+    ui.push_id(("phone", phone.id), |ui| {
+        ui.horizontal_wrapped(|ui| {
+            let open = ui.link(&phone.number).clicked();
+            ui.weak(&phone.created);
+            if !cases.is_empty()
+                && let Some(case) = case_menu(ui, cases, phone.case)
+                && let Err(error) = history::set_phone_case(database, phone.id, case)
+            {
+                *status = error.to_string();
+            }
+            open.then_some(Action::OpenPhone(phone.id))
+        })
+        .inner
+    })
+    .inner
 }
 
 fn restore(database: &mut Connection, source: &Path) -> Result<String, String> {
