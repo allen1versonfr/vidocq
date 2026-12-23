@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use reqwest::Url;
 use serde_json::Value;
 
-use crate::{investigation::account_key, sites};
+use crate::{investigation::account_key, picture, sites};
 
 /// An account a matched profile links to that has not been looked up yet.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,7 +94,7 @@ pub fn clues(rows: &[Value]) -> Vec<Vec<String>> {
         let profile = &rows[index]["profile"];
         format!(
             "{} / {}",
-            text(profile, "platform"),
+            sites::title(text(profile, "platform")),
             text(profile, "username")
         )
     };
@@ -148,6 +148,21 @@ pub fn clues(rows: &[Value]) -> Vec<Vec<String>> {
         for &index in &indexes {
             for &other in indexes.iter().filter(|&&other| other != index) {
                 found[index].insert(format!("{kind} as {}", title(other)));
+            }
+        }
+    }
+    for (index, row) in rows.iter().enumerate() {
+        for (other, other_row) in rows.iter().enumerate().skip(index + 1) {
+            let (first, second) = (&row["profile"], &other_row["profile"]);
+            // Accounts on one site can share that site's stand-in picture.
+            if folded(first).0 != folded(second).0
+                && picture::same_look(
+                    text(&first["picture"], "hash"),
+                    text(&second["picture"], "hash"),
+                )
+            {
+                found[index].insert(format!("Same picture as {}", title(other)));
+                found[other].insert(format!("Same picture as {}", title(index)));
             }
         }
     }
@@ -209,19 +224,37 @@ mod tests {
         assert_eq!(
             clues[0],
             [
-                "Linked from gitlab / two",
-                "Same link as gitlab / two",
-                "Same name as gitlab / two"
+                "Linked from GitLab / two",
+                "Same link as GitLab / two",
+                "Same name as GitLab / two"
             ]
         );
         assert_eq!(
             clues[1],
             [
-                "Links to github / one",
-                "Same link as github / one",
-                "Same name as github / one"
+                "Links to GitHub / one",
+                "Same link as GitHub / one",
+                "Same name as GitHub / one"
             ]
         );
         assert!(clues[2].is_empty());
+    }
+
+    #[test]
+    fn copied_pictures_are_a_hint_only_across_sites() {
+        let with = |platform: &str, username: &str, seed| {
+            let mut row = row(platform, username, Value::Null);
+            row["profile"]["picture"] = json!({"hash":picture::sample(seed).0});
+            row
+        };
+        let clues = clues(&[
+            with("github", "one", 1),
+            with("gitlab", "two", 1),
+            with("gitlab", "three", 1),
+            with("lichess", "one", 5),
+        ]);
+        assert_eq!(clues[0].len(), 2);
+        assert_eq!(clues[1], ["Same picture as GitHub / one"]);
+        assert!(clues[3].is_empty());
     }
 }

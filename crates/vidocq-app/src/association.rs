@@ -155,19 +155,20 @@ pub struct AssociationPanel {
 
 impl AssociationPanel {
     pub fn show(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Association review");
-        ui.label("Review supplied evidence for two authorized account URLs. Assessments reflect the imported records and require independent source review.");
-        ui.label("Association evidence JSON file");
+        ui.heading("Compare two accounts");
+        ui.label("Open an evidence file, then enter two account links to see what the file says about them. It only shows what is in the file.");
+        ui.label("Your evidence file (JSON)");
         ui.horizontal(|ui| {
             if ui
                 .add(egui::TextEdit::singleline(&mut self.path).desired_width(380.0))
                 .changed()
+                | super::dialogs::choose(ui, &mut self.path, "JSON", "json")
             {
                 self.records.clear();
                 self.searched = false;
                 self.status.clear();
             }
-            if ui.button("Load evidence").clicked() {
+            if ui.button("Open it").clicked() {
                 self.records.clear();
                 self.searched = false;
                 match load(Path::new(self.path.trim())) {
@@ -192,7 +193,7 @@ impl AssociationPanel {
         if ui
             .add_enabled(
                 !self.records.is_empty() && pair(&self.first, &self.second).is_ok(),
-                egui::Button::new("Review pair"),
+                egui::Button::new("Compare"),
             )
             .clicked()
         {
@@ -216,11 +217,11 @@ impl AssociationPanel {
                         ui.label(format!("{} · {}", record.date, record.assessment));
                         ui.label(&record.source);
                         ui.horizontal(|ui| {
-                            if ui.button("Copy source URL").clicked() {
+                            if ui.button("Copy source link").clicked() {
                                 ui.ctx().copy_text(record.source.clone());
                             }
                             if let Some(digest) = &record.artifact_digest
-                                && ui.button("Select artifact digest").clicked()
+                                && ui.button("Use this fingerprint below").clicked()
                             {
                                 self.expected_digest.clone_from(digest);
                                 self.integrity_status.clear();
@@ -231,21 +232,23 @@ impl AssociationPanel {
                 });
         }
         ui.separator();
-        ui.heading("Local evidence integrity");
-        ui.label("Compare a local artifact with a previously recorded SHA-256 digest.");
-        ui.label("Expected digest");
+        ui.heading("Has a file been changed?");
+        ui.label("Every file has a fingerprint (SHA-256). If the file changes, the fingerprint changes too.");
+        ui.label("The fingerprint you wrote down earlier");
         if ui.text_edit_singleline(&mut self.expected_digest).changed() {
             self.integrity_status.clear();
         }
-        ui.label("Local evidence file");
-        if ui.text_edit_singleline(&mut self.artifact_path).changed() {
+        ui.label("The file to check");
+        if ui.text_edit_singleline(&mut self.artifact_path).changed()
+            | super::dialogs::choose(ui, &mut self.artifact_path, "Any file", "*")
+        {
             self.integrity_status.clear();
         }
         if ui
             .add_enabled(
                 digest_text(self.expected_digest.trim()).is_ok()
                     && !self.artifact_path.trim().is_empty(),
-                egui::Button::new("Verify file integrity"),
+                egui::Button::new("Check the file"),
             )
             .clicked()
         {

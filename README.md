@@ -2,39 +2,51 @@
 
 Vidocq is a native Windows desktop tool for checking public profiles by username.
 
-Open Vidocq.exe, enter your usernames, choose platforms by name, and select Search. Treat matches as unverified identities. History is stored at %LOCALAPPDATA%\Vidocq\history.sqlite.
+## Quick start
+
+1. Open Vidocq.exe.
+2. Type a username and press Enter. A pasted profile link works too.
+3. Read the results. "Found" means an account with that name exists. It does not prove who owns it.
+
+Everything is saved by itself under **History**, only on this computer (`%LOCALAPPDATA%\Vidocq\history.sqlite`). Pages most people never need are under **Advanced**.
 
 ## Reading results
 
-Each match shows the public details the profile itself returned, such as a name, bio, location, join date and links, plus which engine found it and when (UTC). Details come from the Native Rust engine and vary by site. They are written by the account holder and are leads, not proof.
+Each match shows what the profile says about itself, such as a picture, name, bio, location, join date and links, plus when it was found (UTC). The account holder writes these, so they are leads, not proof.
 
-**Couldn't check** lists every site that gave no usable answer and why, for example a login wall or a rate limit. This is different from "not found": an account may still exist there. **Retry these** repeats only the checks that could give a different answer and adds the new answers to the same saved search.
+- **Couldn't check** lists every site that gave no usable answer and why. This is different from "not there": an account may still exist. **Try these again** repeats only the checks that could give a different answer.
+- **Hints** point out what two matches have in common: the same picture, website, name or bio, or a link from one to the other. Anyone can copy these. Pictures are compared as images, resized copies included. Vidocq does not recognise faces.
+- **Look up** appears when a profile links to an account on a supported site. Nothing is followed automatically.
+- **Labels and notes** save by themselves. **Hide** keeps a match out of the list, reports and exports without erasing it.
+- **Search again and compare** runs the same search again, keeps your notes and lists new, gone and changed accounts. An account is only called gone when the site says so, never because a check failed.
+- **Save proof** saves exactly what the site answered when the account was found. Vidocq keeps its SHA-256 fingerprint and refuses to save a copy that no longer matches it. The report lists the fingerprint too, so keep a report somewhere else if you may need to show later that nothing was changed.
+- **Save report** makes one web page with the matches, notes, times and failed checks. It loads nothing from the internet. **Save as…** writes spreadsheets or raw data; formula-like cells are escaped.
 
-Matches appear while the search is still running. If you cancel, finished checks are kept and the rest are listed as not checked.
+Matches appear while the search is still running. If you stop it, finished checks are kept and the rest are listed as not checked.
 
-When a profile links to an account on a supported site, a **Check** button offers to look it up. Nothing is followed automatically. **Hints** point out what two matches have in common, such as the same website, name or bio, or a link from one to the other. Anyone can copy these, so they are not proof.
+## Cases
 
-Label a match Checked, Likely or Ruled out and add a note. Labels, notes and removals are saved to History automatically. Removed matches are hidden, not erased; use Show removed to put one back.
+A case is a folder for searches that belong together, with its own notes. Make one on the History page, then choose it on the Search page or next to any saved search. A case can be saved as one report. Deleting a case keeps its searches.
 
-With Native Rust selected, **Also run Sherlock** runs both engines and combines reports of the same account into one match. If one engine finds an account and the other says it does not exist, the match says so. If one engine cannot run, its checks are listed under Couldn't check.
+## Test all sites
 
-## Local storage and exports
+Asks every site about an account that should exist and a made-up one, then shows which sites work, which are broken and which gave no answer. Broken sites can be left out of your searches with one button. Nothing is removed from the app.
 
-In Results, choose a new file path and export JSON or CSV. Exports leave out removed matches. Both formats include the profile details, your label and note, and when each engine found the match. Export all checks (CSV) writes every check with its outcome, including the ones that gave no answer. Spreadsheet formula-like fields are escaped. Export files are created without overwriting an existing file.
+## Backup
 
-In History, expand Backup and restore. Create a consistent SQLite snapshot at a new local path. To restore a backup, enter its path and a separate unused recovery path, then confirm the restore. Vidocq validates the backup, saves the current records to the recovery file and replaces saved searches transactionally. Existing history is migrated in place and stays readable by earlier releases after a rollback, but those releases ignore saved checks. Benchmark reports remain independent local files.
+On the History page, open Backup to save a copy of everything or bring one back. Before a backup replaces your history, the current history is saved next to it. Vidocq validates the backup first and replaces everything in one step. Earlier releases can still open the history file after going back to an older version, but they ignore cases, saved proof and failed checks, and restoring a backup with them drops cases.
 
 Instagram is checked directly against its public profile page. A match requires metadata for the exact username. Login walls and pages without enough evidence are reported as unavailable or indeterminate.
 
-## Diagnostics
+## App health
 
-Open Diagnostics to check Sherlock startup, native engine availability, the local history connection, and the latest search's network outcomes. The page samples CPU and resident memory for Vidocq and its child processes once per second. Peak memory sums process resident working sets and may count shared pages more than once. New benchmarks record peak resource use; the latest local report is summarized on Diagnostics.
+Open App health under Advanced to check Sherlock startup, native engine availability, the local history connection, and the latest search's network outcomes. The page samples CPU and resident memory for Vidocq and its child processes once per second. Peak memory sums process resident working sets and may count shared pages more than once. New benchmarks record peak resource use; the latest local report is summarized there.
 
-Export redacted diagnostics to a new local JSON file. It contains aggregate network outcomes, engine readiness, resource measurements and history connection status. Search queries, profile URLs, raw engine responses, report paths and answer-key contents are excluded.
+Save report writes a local JSON file for a developer. It contains aggregate network outcomes, engine readiness, resource measurements and history connection status. Search queries, profile URLs, raw engine responses, report paths and answer-key contents are excluded.
 
 ## Updating Vidocq
 
-Open Settings and select Check for updates. If GitHub has a newer stable release, select Install update to download and verify the Windows executable, replace the existing file, and restart Vidocq. The update needs write access next to the current EXE. Open release notes before installing if desired. Roll back can restore a locally verified older backup or download the previous stable GitHub release. Each operation requires confirmation and waits for the previous process to exit. A Vidocq-rollback folder beside the EXE holds the previous version, its checksum, and the installation result.
+Open Settings and select Check for updates. If GitHub has a newer stable release, select Install update to download and verify the Windows executable, replace the existing file, and restart Vidocq. The update needs write access next to the current EXE. Open release notes before installing if desired. Go back to an older version can restore a locally verified older backup or download the previous stable GitHub release. Each operation requires confirmation and waits for the previous process to exit. A Vidocq-rollback folder beside the EXE holds the previous version, its checksum, and the installation result.
 
 ## Build and test
 
@@ -49,21 +61,21 @@ The package script builds a standalone executable with the pinned Sherlock worke
 
 Site checks use up to five seconds to connect and twelve seconds of read inactivity. Smaller search timeout settings take precedence. Sherlock records blocked and rate-limited sites without retries. Sherlock checks redirected successes against the original profile request; unrelated destinations and search pages are reported as indeterminate, and login redirects are blocked. Benchmark reports include per-site elapsed times and the transport policy.
 
-An optional local site calibration file records the results of three independent synthetic control handles checked against the same Sherlock catalog. Sites claiming all three controls are treated as indeterminate when they subsequently claim a profile match. This is a conservative reliability judgment from the controls, so a real match can also be withheld. Choose the calibration JSON file on Search to enable it. Calibration files stay local, and benchmark reports record the calibration digest.
+An optional local site calibration file records the results of three independent synthetic control handles checked against the same Sherlock catalog. Sites claiming all three controls are treated as indeterminate when they subsequently claim a profile match. This is a conservative reliability judgment from the controls, so a real match can also be withheld. Choose the calibration JSON file on Search, under More options with Sherlock selected, to enable it. Calibration files stay local, and benchmark reports record the calibration digest.
 
     Start-Process ./dist/Vidocq.exe -Wait -PassThru -ArgumentList 'benchmark-calibrated "C:/private/ground_truth.json" "C:/private/ground_truth.sha256" "C:/private/calibrated.json" "C:/private/site-calibration.json"'
 
-## Benchmark dashboard
+## Accuracy scores
 
-Open Benchmarks and enter a local folder containing saved benchmark JSON reports, then select Load reports. You can also open the dashboard directly.
+Open Accuracy scores under Advanced and enter a local folder containing saved benchmark JSON reports, then select Load reports. You can also open the dashboard directly.
 
     .\Vidocq.exe --reports "C:/private/benchmarks"
 
 Select a run to see overall and exact-handle recall, benchmark precision, and case timeouts. The summary shows percentage-point changes from the preceding comparable run. The selectable trend uses runs with the same dataset checksum, active tiers, and request timeout. Runs are ordered by file modification time. Skipped cases are excluded from the timeout rate. Older reports can omit unfinished-check counts.
 
-## Offline test runner
+## Offline tests
 
-Choose Test runner in the sidebar. The page has four modes: Document check, Synthetic comparison, Regression tests and Response review. Document check and Response review automatically validate the file selected using Choose file. Synthetic comparison has a one-click sample and a Save example JSON files action; select both fictional files and choose Compare selected JSON files. The production scoring function evaluates supplied synthetic observations entirely offline. Regression tests runs all seven local fixture suites. Each mode retains its own result and offers Save new JSON report or Copy JSON summary. The example files are also in `crates/vidocq-app/fixtures`; use `fixture-` platform and username identifiers and `fictional-` or `fixture-` case IDs.
+Choose Offline tests under Advanced. The page has four modes: Document check, Synthetic comparison, Regression tests and Response review. Document check and Response review automatically validate the file selected using Choose file. Synthetic comparison has a one-click sample and a Save example JSON files action; select both fictional files and choose Compare selected JSON files. The production scoring function evaluates supplied synthetic observations entirely offline. Regression tests runs all seven local fixture suites. Each mode retains its own result and offers Save new JSON report or Copy JSON summary. The example files are also in `crates/vidocq-app/fixtures`; use `fixture-` platform and username identifiers and `fictional-` or `fixture-` case IDs.
 
 ### Synthetic result feedback
 
@@ -71,9 +83,9 @@ Run a synthetic comparison and use Review synthetic observations to label each o
 
 ## Native engine
 
-Native Rust is the default engine. It checks 42 services without starting a Python worker. They are listed in `crates/vidocq-app/src/sites.json`; a service with a structured API can usually be added there without writing code. Native requests have a twelve-second total timeout cap and a five-second connection cap. Exact account identifiers are checked against public response evidence; a match is evidence of a profile at that identifier, not ownership by a particular person.
+The native Rust engine is the default and is called Vidocq in the app. It checks 42 services without starting a Python worker. They are listed in `crates/vidocq-app/src/sites.json`; a service with a structured API can usually be added there without writing code. Every entry names a public account in `known` for Test all sites. Native requests have a twelve-second total timeout cap and a five-second connection cap. Exact account identifiers are checked against public response evidence; a match is evidence of a profile at that identifier, not ownership by a particular person.
 
-- Public APIs: GitHub, GitLab, Hacker News, Codeberg, Gitea, DEV Community, Wikipedia, Bluesky (fully qualified handle such as `example.test`), six Mastodon servers, Keybase, Lichess, Chess.com, RubyGems, crates.io, Hugging Face, Codeforces, Gravatar, Scratch, Minecraft, Duolingo, Launchpad, Lobsters, Monkeytype, Codewars, Lemmy (lemmy.world), Mixcloud, Dailymotion and Wattpad.
+- Public APIs: GitHub, GitLab, Hacker News, Codeberg, Gitea, DEV Community, Wikipedia, Bluesky (a plain name is completed to `name.bsky.social`; full handles such as `example.test` work too), six Mastodon servers, Keybase, Lichess, Chess.com, RubyGems, crates.io, Hugging Face, Codeforces, Gravatar, Scratch, Minecraft, Duolingo, Launchpad, Lobsters, Monkeytype, Codewars, Lemmy (lemmy.world), Mixcloud, Dailymotion and Wattpad.
 - Public profile pages: Instagram, TikTok, YouTube, Twitch, Spotify (exact profile ID), and VSCO (experimental; authentication walls or weak metadata give unavailable or indeterminate results).
 - Official APIs requiring locally configured credentials: X (`VIDOCQ_X_BEARER_TOKEN`), Last.fm (`VIDOCQ_LASTFM_API_KEY`), and Steam (`VIDOCQ_STEAM_API_KEY`). Set these environment variables before launching Vidocq. Missing credentials yield `authentication_required` without making a request. Credentials are never included in the check results.
 
@@ -88,17 +100,17 @@ Use the same dataset and pinned checksum for both benchmark runs. Pick separate 
     Start-Process ./dist/Vidocq.exe -Wait -PassThru -ArgumentList 'benchmark "C:/private/ground_truth.json" "C:/private/ground_truth.sha256" "C:/private/sherlock.json"'
     Start-Process ./dist/Vidocq.exe -Wait -PassThru -ArgumentList 'benchmark-native "C:/private/ground_truth.json" "C:/private/ground_truth.sha256" "C:/private/native.json"'
 
-Compare both reports in Benchmarks. Recall uses the same fixed answer key for each engine. Duration depends on how many platform checks an engine attempts. The native API checks use the [GitHub user endpoint](https://docs.github.com/en/rest/users/users#get-a-user), [GitLab Users API](https://docs.gitlab.com/api/users/), and [Hacker News user API](https://github.com/HackerNews/API#users). Hacker News exposes users with public activity.
+Compare both reports in Accuracy scores. Recall uses the same fixed answer key for each engine. Duration depends on how many platform checks an engine attempts. The native API checks use the [GitHub user endpoint](https://docs.github.com/en/rest/users/users#get-a-user), [GitLab Users API](https://docs.gitlab.com/api/users/), and [Hacker News user API](https://github.com/HackerNews/API#users). Hacker News exposes users with public activity.
 
 ### Supported information documents
 
-In Test runner, choose Document check and select a local file with a `records` array. The validator checks record structure, explicit starting identifiers, account-row syntax and duplicates. It generates aggregate counts and a SHA-256 of the original file with no network calls. The JSON report can be saved locally. Run the separate fictional account replay or regression fixtures to evaluate matching and validation logic.
+In Offline tests, choose Document check and select a local file with a `records` array. The validator checks record structure, explicit starting identifiers, account-row syntax and duplicates. It generates aggregate counts and a SHA-256 of the original file with no network calls. The JSON report can be saved locally. Run the separate fictional account replay or regression fixtures to evaluate matching and validation logic.
 
 ### Native response validation and saved evidence
 
 Native Rust requires stable account IDs from structured APIs where available and consistent profile metadata across duplicate fields. HTTP challenges, unexpected media types and rate limits are distinguished from positive results. The implementation uses ideas documented in [Maigret’s detector development guide](https://github.com/soxoj/maigret/blob/main/CONTRIBUTING.md) and [SpiderFoot’s event/module template](https://github.com/smicallef/spiderfoot/blob/master/modules/sfp_template.py). No third-party engine code or expanded site catalogs are bundled.
 
-In Test runner, choose Response review to inspect a single supplied response artifact without network access. Use the included fictional sample or supply JSON in this shape:
+In Offline tests, choose Response review to inspect a single supplied response artifact without network access. Use the included fictional sample or supply JSON in this shape:
 
     {"platform":"GitHub","username":"fixture-account","source_url":"https://api.github.com/users/fixture-account","http_status":200,"content_type":"application/json","body":"{\"login\":\"fixture-account\",\"id\":123}"}
 
@@ -110,7 +122,7 @@ The offline regression page includes 24 additional provider scenarios covering c
 
 ## Supplemental API engine
 
-Choose Supplemental API (experimental) to check supplied exact usernames using structured public account endpoints for Codeberg, Gitea, DEV Community and English Wikipedia. A match requires a returned account identifier and the expected username. Authentication-required, ambiguous and rate-limited responses are retained as unavailable or indeterminate checks. Account matches remain unverified identity leads.
+Choose Vidocq extra lookup under More options to check supplied exact usernames using structured public account endpoints for Codeberg, Gitea, DEV Community and English Wikipedia. A match requires a returned account identifier and the expected username. Authentication-required, ambiguous and rate-limited responses are retained as unavailable or indeterminate checks. Account matches remain unverified identity leads.
 
 The service documentation includes the [Gitea user endpoint](https://docs.gitea.com/api/1.27/operations/user-get/), [Forgejo API](https://forgejo.org/docs/latest/user/api/usage/), [DEV user endpoint](https://developers.forem.com/api/v0) and [MediaWiki user list API](https://www.mediawiki.org/wiki/API:Users).
 
@@ -120,7 +132,7 @@ Use the same private answer key and a new local report path.
 
 ## Username variants
 
-Enable Check suggested username variants on the Search page to search up to four conservative candidates per input. Expanded candidates is a separate experimental option, capped at fourteen. Its rules normalize digit and case boundaries, trim repeated characters and edge punctuation, derive abbreviated handles from existing alphabetic tokens, and combine numeric suffix removal with separator normalization. It never uses expected benchmark labels. Results indicate whether the username was supplied or generated and record the source seed in JSON. Sherlock variant searches require a platform selection to limit network requests.
+Tick Also try similar spellings under More options on the Search page to search up to four conservative candidates per input. Try more spellings is a separate experimental option, capped at fourteen. Its rules normalize digit and case boundaries, trim repeated characters and edge punctuation, derive abbreviated handles from existing alphabetic tokens, and combine numeric suffix removal with separator normalization. It never uses expected benchmark labels. Results indicate whether the username was supplied or generated and record the source seed in JSON. Sherlock variant searches require a platform selection to limit network requests.
 
 For Native Rust and Supplemental API, an additional optional single-edit mode permits up to twenty-four candidates using character omissions and adjacent swaps. It can substantially increase unrelated matches, so it is experimental and disabled by default. Benchmark it separately with `benchmark-native-typo-variants` or `benchmark-supplemental-typo-variants`.
 
@@ -132,7 +144,7 @@ Use benchmark-variants for a conservative full-catalog Sherlock evaluation, or b
 
 ## Engine evaluation
 
-Select platforms using the engine's platform checkboxes. The text field filters visible checkboxes; Select all and Clear act on the supported catalog. The Search button requires at least one selected platform.
+Choose sites with the checkboxes under More options. The text field filters visible checkboxes; Tick all and Untick all act on the whole list.
 
 For comparison, run the exact same private benchmark with Sherlock and Native Rust, using independent report names. Then compare the two reports with the local CLI:
 

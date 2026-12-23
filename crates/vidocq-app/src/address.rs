@@ -133,9 +133,9 @@ pub struct AddressPanel {
 
 impl AddressPanel {
     pub fn show(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Street-address validation");
-        ui.label("Validate supplied address fields and compare a second address locally.");
-        ui.weak("Case and whitespace are normalized. A matching address requires independent confirmation of its existence and use.");
+        ui.heading("Address check");
+        ui.label("Fill in an address. Add a second one if you want to compare them.");
+        ui.weak("This checks how the address is written. It can't tell if the place exists or who lives there.");
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.columns(2, |columns| {
                 address_form(&mut columns[0], "First address", &mut self.first);
@@ -148,14 +148,15 @@ impl AddressPanel {
             ui.separator();
             if self.first.has_input() && self.second.has_input() {
                 match compare(&self.first, &self.second) {
-                    Ok(Comparison::Same) => ui.strong("Same normalized address fields."),
-                    Ok(Comparison::Different) => ui.strong("Address fields differ."),
-                    Ok(Comparison::Ambiguous) => ui
-                        .strong("Incomplete comparison: a unit, region or postal code is missing."),
+                    Ok(Comparison::Same) => ui.strong("These are the same address."),
+                    Ok(Comparison::Different) => ui.strong("These are different addresses."),
+                    Ok(Comparison::Ambiguous) => {
+                        ui.strong("Not sure: a unit, state or postal code is missing.")
+                    }
                     Err(error) => ui.weak(error),
                 };
             }
-            if ui.button("Clear addresses").clicked() {
+            if ui.button("Clear").clicked() {
                 self.first = Address::default();
                 self.second = Address::default();
             }
@@ -180,15 +181,15 @@ fn address_form(ui: &mut egui::Ui, title: &str, address: &mut Address) {
         match address.normalized() {
             Ok(normalized) => {
                 if normalized.region.is_empty() || normalized.postal.is_empty() {
-                    ui.weak("Add region and postal code for a complete comparison.");
+                    ui.weak("Add the state and postal code to compare properly.");
                 } else {
                     ui.weak(if normalized.country == "united states" {
-                        "Required fields and US ZIP format are valid."
+                        "The address is complete and the ZIP code looks right."
                     } else {
-                        "Required fields are present."
+                        "The address is complete."
                     });
                 }
-                if ui.button("Copy normalized address").clicked() {
+                if ui.button("Copy address").clicked() {
                     let parts = [
                         normalized.street,
                         normalized.unit,

@@ -1,7 +1,7 @@
 //! The Results page: matches with their public details, reviewer notes and unanswered checks.
 
 use std::{
-    path::Path,
+    collections::HashMap,
     time::{Duration, Instant},
 };
 
@@ -10,25 +10,41 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use super::{
-    SearchOutput, export, history, investigation,
+    SearchOutput,
+    changes::{self, Change, Kind},
+    dialogs, export, history, investigation,
     leads::{self, Lead},
+    library, picture, sites,
 };
 
 const LABELS: [(&str, &str); 4] = [
-    ("", "Not reviewed"),
-    ("checked", "Checked"),
-    ("likely", "Likely"),
-    ("ruled_out", "Ruled out"),
+    ("", "Not decided yet"),
+    ("checked", "Looked at"),
+    ("likely", "Probably them"),
+    ("ruled_out", "Not them"),
+];
+pub const FACTS: [(&str, &str); 4] = [
+    ("display_name", "Name"),
+    ("location", "Says they are in"),
+    ("joined", "Joined"),
+    ("account_id", "Account ID"),
 ];
 const SAVE_DELAY: Duration = Duration::from_millis(800);
 
 pub fn engine_label(name: &str) -> &'static str {
     match name {
-        "native" => "Native Rust",
-        "supplemental_api" => "Supplemental API",
+        "native" => "Vidocq",
+        "supplemental_api" => "Vidocq (extra lookup)",
         "sherlock" => "Sherlock",
         _ => "Unknown",
     }
+}
+
+pub fn label_name(key: &str) -> &'static str {
+    LABELS
+        .iter()
+        .find(|(label, _)| *label == key)
+        .map_or("", |(_, name)| name)
 }
 
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
@@ -46,11 +62,7 @@ fn array(json: &str) -> Result<Vec<Value>, String> {
 fn matches_filter(row: &Value, filter: &str) -> bool {
     let profile = &row["profile"];
     let details = &profile["details"];
-    let label = text(&row["review"], "label");
-    let label = LABELS
-        .iter()
-        .find(|(key, _)| *key == label)
-        .map_or("", |(_, name)| name);
+    let label = label_name(text(&row["review"], "label"));
     [
         text(profile, "platform"),
         text(profile, "username"),
@@ -68,7 +80,11 @@ fn matches_filter(row: &Value, filter: &str) -> bool {
 /// Something the reviewer asked for that needs the network.
 pub enum Action {
     Retry,
+    /// Run the same search again and show what changed.
+    Repeat,
     Follow(Lead),
+    /// Open the Search page.
+    NewSearch,
 }
 
 /// The running search's results so far.
@@ -87,9 +103,12 @@ pub struct ResultsPanel {
     rows: Vec<Value>,
     checks: Vec<Value>,
     filter: String,
-    descending: bool,
     show_removed: bool,
-    export_path: String,
+    /// The searched names.
+    query: String,
+    place: history::Place,
+    changes: Vec<Change>,
+    pictures: HashMap<String, Option<egui::TextureHandle>>,
     edited: Option<Instant>,
     running: Running,
     /// Per row, refreshed when rows or checks change.
@@ -120,7 +139,7 @@ impl ResultsPanel {
             .filter(|check| check["outcome"] == "not_found")
             .count();
         let noun = if matches == 1 { "match" } else { "matches" };
-        format!("{matches} {noun} · {unanswered} couldn't be checked · {absent} not found")
+        format!("{matches} {noun} · {unanswered} couldn't be checked · {absent} not there")
     }
 
     /// Clears the page for a search whose results will arrive one by one.
@@ -129,6 +148,9 @@ impl ResultsPanel {
         self.rows.clear();
         self.checks.clear();
         self.record = None;
+        self.query.clear();
+        self.place = history::Place::default();
+        self.changes.clear();
         self.running = Running::OnScreen;
         self.stale = true;
         previous
@@ -165,6 +187,7 @@ impl ResultsPanel {
         database: Option<&Connection>,
         query: &str,
         jobs: &[investigation::Job],
+        case: Option<i64>,
     ) -> Result<bool, String> {
         let (rows, mut checks) = self.take_running();
         if checks.is_empty() {
@@ -182,37 +205,43 @@ impl ResultsPanel {
             timed_out: false,
             checks,
         };
-        self.show_new(database, query, output).map(|()| true)
+        self.show_new(database, query, output, None, case)
+            .map(|()| true)
     }
 
-    /// Shows a new search and saves it to history.
+    /// Shows a new search and saves it to history. `repeats` is the earlier run it is
+    /// compared with.
     pub fn show_new(
         &mut self,
         database: Option<&Connection>,
         query: &str,
         mut output: SearchOutput,
+        repeats: Option<i64>,
+        case: Option<i64>,
     ) -> Result<(), String> {
-        // Labels and notes written while the search was running.
-        for live in self.take_running().0 {
-            if let Some(row) = output
-                .rows
-                .iter_mut()
-                .find(|row| investigation::same_account(row, &live))
-            {
-                for field in ["review", "removed"] {
-                    if let Some(value) = live.get(field) {
-                        row[field] = value.clone();
-                    }
-                }
-            }
+        let earlier = match (database, repeats) {
+            (Some(database), Some(id)) => saved(database, id)?,
+            _ => None,
+        };
+        if let Some((rows, checks)) = &earlier {
+            investigation::copy_origins(&mut output, checks);
+            keep_reviews(&mut output.rows, rows);
         }
+        // Labels and notes written while the search was running.
+        keep_reviews(&mut output.rows, &self.take_running().0);
         // A problem saving the previous page must not hide the new results.
         let previous = self.flush(database);
         self.rows = output.rows;
         self.checks = output.checks;
         self.record = None;
+        self.query = query.to_owned();
+        self.place = history::Place::default();
         self.stale = true;
+        self.changes = earlier.map_or_else(Vec::new, |(rows, checks)| {
+            changes::compare(&rows, &checks, &self.rows, &self.checks)
+        });
         if let Some(database) = database {
+            history::store_proofs(database, &mut self.rows)?;
             let id = history::save(
                 database,
                 query,
@@ -221,6 +250,14 @@ impl ResultsPanel {
             )
             .map_err(|error| error.to_string())?;
             self.record = Some(id);
+            let linked = history::set_case(database, id, case).and_then(|()| match repeats {
+                Some(repeats) => history::set_previous(database, id, repeats),
+                None => Ok(()),
+            });
+            linked.map_err(|error| error.to_string())?;
+            self.place = history::place(database, id)
+                .map_err(|error| error.to_string())?
+                .unwrap_or_default();
         }
         previous
     }
@@ -235,10 +272,22 @@ impl ResultsPanel {
             .map_err(|error| error.to_string())?
             .ok_or("This saved search no longer exists.")?;
         let (rows, checks) = (array(&record.results)?, array(&record.checks)?);
+        let place = history::place(database, id)
+            .map_err(|error| error.to_string())?
+            .unwrap_or_default();
+        let earlier = match place.previous {
+            Some(id) => saved(database, id)?,
+            None => None,
+        };
         if matches!(self.running, Running::OnScreen) {
             let (rows, checks) = self.take_running();
             self.running = Running::Aside(rows, checks);
         }
+        self.changes = earlier.map_or_else(Vec::new, |(old_rows, old_checks)| {
+            changes::compare(&old_rows, &old_checks, &rows, &checks)
+        });
+        self.query = record.usernames;
+        self.place = place;
         self.rows = rows;
         self.checks = checks;
         self.record = Some(id);
@@ -281,6 +330,7 @@ impl ResultsPanel {
         let (Some(database), Some(id)) = (database, self.record) else {
             return Err("Changes to these results are not saved in history.".into());
         };
+        history::store_proofs(database, &mut self.rows)?;
         match history::update(
             database,
             id,
@@ -309,83 +359,231 @@ impl ResultsPanel {
         }
     }
 
-    fn export(&self, kind: &str) -> String {
-        let path = Path::new(self.export_path.trim());
+    pub fn case(&self) -> Option<i64> {
+        self.place.case
+    }
+
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
+    fn export(&self, kind: &str) -> Option<String> {
+        let (label, extension) = match kind {
+            "json" => ("Raw data", "json"),
+            _ => ("Spreadsheet", "csv"),
+        };
+        let path = match dialogs::save(label, extension, &format!("Vidocq - {}", self.query))? {
+            Ok(path) => path,
+            Err(error) => return Some(error),
+        };
         let rows: Vec<_> = self
             .rows
             .iter()
             .filter(|row| !removed(row))
             .cloned()
             .collect();
-        match kind {
-            "json" => export::write(path, &rows, false),
-            "csv" => export::write(path, &rows, true),
-            _ => export::write_checks(path, &self.checks),
-        }
-        .map(|()| "Results exported.".into())
-        .unwrap_or_else(|error| error.to_string())
+        let written = match kind {
+            "json" => export::write(&path, &rows, false),
+            "csv" => export::write(&path, &rows, true),
+            _ => export::write_checks(&path, &self.checks),
+        };
+        Some(match written {
+            Ok(()) => "Saved.".into(),
+            Err(error) => format!("The file could not be saved ({error})."),
+        })
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, busy: bool, status: &mut String) -> Option<Action> {
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        database: Option<&Connection>,
+        busy: bool,
+        status: &mut String,
+    ) -> Option<Action> {
         if std::mem::take(&mut self.stale) {
             self.leads = leads::suggest(&self.rows, &self.checks);
             self.clues = leads::clues(&self.rows);
         }
-        ui.heading("Profile matches");
-        ui.weak("A match means the username exists there. It does not prove who owns it.");
-        ui.label(self.summary());
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.filter)
-                    .hint_text("Filter by site, name, bio, note or label"),
-            );
-            let order = if self.descending {
-                "Platform Z–A"
+        let mut action = None;
+        if self.rows.is_empty() && self.checks.is_empty() {
+            ui.heading("Results");
+            if busy {
+                ui.label("Searching. Accounts show up here as soon as they are found.");
             } else {
-                "Platform A–Z"
-            };
-            if ui.button(order).clicked() {
-                self.descending = !self.descending;
-            }
-            let hidden = self.rows.iter().filter(|row| removed(row)).count();
-            if hidden > 0 {
-                ui.checkbox(&mut self.show_removed, format!("Show removed ({hidden})"));
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.export_path).hint_text("New export file path"),
-            );
-            for (label, kind) in [
-                ("Export JSON", "json"),
-                ("Export CSV", "csv"),
-                ("Export all checks (CSV)", "checks"),
-            ] {
-                if ui
-                    .add_enabled(
-                        !self.export_path.trim().is_empty()
-                            && (kind != "checks" || !self.checks.is_empty()),
-                        egui::Button::new(label),
-                    )
-                    .clicked()
-                {
-                    *status = self.export(kind);
+                ui.label(
+                    "Nothing here yet. Search for a username first, or open one from History.",
+                );
+                if ui.button("Go to Search").clicked() {
+                    action = Some(Action::NewSearch);
                 }
             }
+            return action;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.heading(if self.query.is_empty() {
+                "Results so far".to_owned()
+            } else {
+                format!("Results for {}", self.query)
+            });
+            ui.weak(&self.place.created);
         });
+        self.show_totals(ui);
+        ui.label(
+            "\"Found\" means an account with that name exists. It does not prove who owns it.",
+        );
+        ui.horizontal_wrapped(|ui| action = self.show_buttons(ui, database, busy, status));
+        let hidden = self.rows.iter().filter(|row| removed(row)).count();
+        if self.rows.len() > 4 || hidden > 0 || !self.filter.is_empty() {
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.filter)
+                        .hint_text("Look for a word in these results")
+                        .desired_width(300.0),
+                );
+                if hidden > 0 {
+                    ui.checkbox(&mut self.show_removed, format!("Show hidden ({hidden})"));
+                }
+            });
+        }
         ui.separator();
-        let mut action = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                self.show_changes(ui);
+                match self.show_matches(ui, database, busy, status) {
+                    Some(lead) => action = Some(Action::Follow(lead)),
+                    None => ui.add_space(6.0),
+                }
                 if self.show_unanswered(ui, busy) {
                     action = Some(Action::Retry);
                 }
-                if let Some(lead) = self.show_matches(ui, busy) {
-                    action = Some(Action::Follow(lead));
-                }
             });
         action
+    }
+
+    /// Every check failed to connect, so the problem is probably this computer's internet.
+    pub fn offline(&self) -> bool {
+        let failed = |check: &&Value| check["outcome"] == "network_error";
+        let count = self.checks.iter().filter(failed).count();
+        count > 0
+            && self
+                .checks
+                .iter()
+                .all(|check| failed(&check) || !investigation::retryable(check))
+            && self.rows.is_empty()
+            && self
+                .checks
+                .iter()
+                .all(|check| check["outcome"] != "not_found")
+    }
+
+    fn show_totals(&self, ui: &mut egui::Ui) {
+        if self.offline() {
+            ui.colored_label(ui.visuals().error_fg_color, super::OFFLINE);
+        }
+        let found = self.rows.iter().filter(|row| !removed(row)).count();
+        let count = |wanted: fn(&Value) -> bool| self.checks.iter().filter(|c| wanted(c)).count();
+        let failed = count(investigation::unanswered);
+        let absent = count(|check| check["outcome"] == "not_found");
+        ui.horizontal_wrapped(|ui| {
+            let (good, caution) = (super::good_color(ui), super::caution_color(ui));
+            ui.label(
+                egui::RichText::new(format!("{found} found"))
+                    .color(good)
+                    .strong(),
+            );
+            ui.label("·");
+            let text = egui::RichText::new(format!("{failed} couldn't be checked"));
+            ui.label(if failed > 0 {
+                text.color(caution)
+            } else {
+                text
+            });
+            ui.label("·");
+            ui.label(format!("{absent} not there"));
+        });
+    }
+
+    fn show_buttons(
+        &mut self,
+        ui: &mut egui::Ui,
+        database: Option<&Connection>,
+        busy: bool,
+        status: &mut String,
+    ) -> Option<Action> {
+        let mut action = None;
+        let (Some(database), Some(id)) = (database, self.record) else {
+            return None;
+        };
+        if ui.button("Save report").clicked() {
+            if let Err(error) = self.flush(Some(database)) {
+                *status = error;
+            }
+            let title = format!("Vidocq report - {}", self.query);
+            let search = [(id, self.query.clone())];
+            if let Some(message) = library::save_report(database, &title, "", &search) {
+                *status = message;
+            }
+        }
+        let button = ui
+            .add_enabled(
+                !busy && !self.checks.is_empty(),
+                egui::Button::new("Search again and compare"),
+            )
+            .on_hover_text("Runs the same search again and shows what is different now.");
+        if button.clicked() {
+            action = Some(Action::Repeat);
+        }
+        ui.menu_button("Save as…", |ui| {
+            for (label, kind) in [
+                ("Spreadsheet of accounts found", "csv"),
+                ("Spreadsheet of every site asked", "checks"),
+                ("Raw data (JSON)", "json"),
+            ] {
+                if ui.button(label).clicked() {
+                    ui.close_menu();
+                    if let Some(message) = self.export(kind) {
+                        *status = message;
+                    }
+                }
+            }
+        });
+        if let Ok(cases) = history::cases(database)
+            && !cases.is_empty()
+            && let Some(case) = library::case_menu(ui, &cases, self.place.case)
+        {
+            match history::set_case(database, id, case) {
+                Ok(()) => self.place.case = case,
+                Err(error) => *status = error.to_string(),
+            }
+        }
+        action
+    }
+
+    fn show_changes(&self, ui: &mut egui::Ui) {
+        if self.place.previous.is_none() {
+            return;
+        }
+        ui.group(|ui| {
+            ui.set_width(ui.available_width());
+            ui.strong("What changed since last time");
+            if self.changes.is_empty() {
+                ui.label("Nothing. Everything looks the same.");
+            }
+            for change in &self.changes {
+                let (word, color) = match change.kind {
+                    Kind::New => ("New", super::good_color(ui)),
+                    Kind::Gone => ("Gone", ui.visuals().error_fg_color),
+                    Kind::Changed => ("Changed", super::caution_color(ui)),
+                    Kind::Unknown => ("Not sure", ui.visuals().weak_text_color()),
+                };
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(color, word);
+                    ui.label(&change.text);
+                });
+            }
+        });
+        ui.add_space(6.0);
     }
 
     fn show_unanswered(&self, ui: &mut egui::Ui, busy: bool) -> bool {
@@ -420,12 +618,12 @@ impl ResultsPanel {
             .id_salt("unanswered_checks")
             .default_open(true)
             .show(ui, |ui| {
-                ui.weak("These are not \"no account\" answers. An account may still exist here.");
+                ui.label("These sites gave no answer. An account may still exist there.");
                 if repeatable > 0 {
                     retry = ui
                         .add_enabled(
                             !busy,
-                            egui::Button::new(format!("Retry these ({repeatable})")),
+                            egui::Button::new(format!("Try these again ({repeatable})")),
                         )
                         .clicked();
                 }
@@ -441,16 +639,18 @@ impl ResultsPanel {
                                     ui.label(text(check, "platform"));
                                     ui.label(text(check, "username"));
                                     let mut reason = investigation::describe(check).to_owned();
-                                    if let Some(code) = check["http_status"].as_u64() {
-                                        reason.push_str(&format!(" (HTTP {code})"));
-                                    }
                                     if let Some(wait) = check["retry_after_seconds"].as_u64() {
                                         reason.push_str(&format!(
                                             ", try again in {} min",
                                             wait.div_ceil(60).max(1)
                                         ));
                                     }
-                                    ui.label(reason);
+                                    let label = ui.label(reason);
+                                    if let Some(code) = check["http_status"].as_u64() {
+                                        label.on_hover_text(format!(
+                                            "Technical detail: HTTP {code}"
+                                        ));
+                                    }
                                     ui.weak(engine_label(text(check, "engine")));
                                     ui.end_row();
                                 }
@@ -461,7 +661,13 @@ impl ResultsPanel {
         retry
     }
 
-    fn show_matches(&mut self, ui: &mut egui::Ui, busy: bool) -> Option<Lead> {
+    fn show_matches(
+        &mut self,
+        ui: &mut egui::Ui,
+        database: Option<&Connection>,
+        busy: bool,
+        status: &mut String,
+    ) -> Option<Lead> {
         let filter = self.filter.trim().to_lowercase();
         let mut order: Vec<_> = (0..self.rows.len())
             .filter(|&index| {
@@ -470,11 +676,12 @@ impl ResultsPanel {
             })
             .collect();
         order.sort_by_key(|&index| text(&self.rows[index]["profile"], "platform").to_owned());
-        if self.descending {
-            order.reverse();
-        }
         if order.is_empty() {
-            ui.label("No matches to show.");
+            ui.label(if filter.is_empty() {
+                "No accounts found."
+            } else {
+                "Nothing here contains that word."
+            });
         }
         let mut edited = false;
         let mut follow = None;
@@ -484,7 +691,32 @@ impl ResultsPanel {
                     ui.set_width(ui.available_width());
                     let clues = self.clues.get(index).map_or(&[][..], Vec::as_slice);
                     let leads = self.leads.get(index).map_or(&[][..], Vec::as_slice);
-                    edited |= show_match(ui, &mut self.rows[index], clues);
+                    let small = text(&self.rows[index]["profile"]["picture"], "small");
+                    let picture = if small.is_empty() {
+                        None
+                    } else {
+                        if !self.pictures.contains_key(small) {
+                            let loaded = picture::pixels(small).map(|(size, pixels)| {
+                                let image = egui::ColorImage::from_rgba_unmultiplied(size, &pixels);
+                                ui.ctx().load_texture("profile", image, Default::default())
+                            });
+                            self.pictures.insert(small.to_owned(), loaded);
+                        }
+                        self.pictures[small].clone()
+                    };
+                    ui.horizontal_top(|ui| {
+                        if let Some(picture) = &picture {
+                            ui.image((picture.id(), egui::vec2(56.0, 56.0)));
+                        }
+                        ui.vertical(|ui| {
+                            edited |= show_match(ui, &mut self.rows[index], clues);
+                            if let Some(database) = database
+                                && let Some(message) = show_proof(ui, database, &self.rows[index])
+                            {
+                                *status = message;
+                            }
+                        });
+                    });
                     if let Some(lead) = show_leads(ui, leads, busy) {
                         follow = Some(lead);
                     }
@@ -502,10 +734,10 @@ fn show_leads(ui: &mut egui::Ui, leads: &[Lead], busy: bool) -> Option<Lead> {
     let mut follow = None;
     if !leads.is_empty() {
         ui.horizontal_wrapped(|ui| {
-            ui.label("This profile also links to:");
+            ui.label("This profile links to another account:");
             for lead in leads {
                 let button =
-                    egui::Button::new(format!("Check {} / {}", lead.platform, lead.username));
+                    egui::Button::new(format!("Look up {} on {}", lead.username, lead.platform));
                 if ui.add_enabled(!busy, button).clicked() {
                     follow = Some(lead.clone());
                 }
@@ -521,10 +753,10 @@ fn show_match(ui: &mut egui::Ui, row: &mut Value, clues: &[String]) -> bool {
     let details = &profile["details"];
     let url = text(profile, "url").to_owned();
     ui.horizontal_wrapped(|ui| {
-        ui.strong(text(profile, "platform"));
+        ui.strong(sites::title(text(profile, "platform")));
         ui.label(text(profile, "username"));
         let origin = match row["discovery_method"].as_str() {
-            Some("handle_variant") => "variant of",
+            Some("handle_variant") => "similar spelling of",
             Some("linked_profile") => "linked from",
             _ => "",
         };
@@ -537,18 +769,13 @@ fn show_match(ui: &mut egui::Ui, row: &mut Value, clues: &[String]) -> bool {
                 .collect();
             ui.weak(format!("{origin} {}", seeds.join(", ")));
         }
-        ui.hyperlink_to("Open", &url);
-        if ui.small_button("Copy URL").clicked() {
+        ui.hyperlink_to("Open page", &url);
+        if ui.small_button("Copy link").clicked() {
             ui.ctx().copy_text(url.clone());
         }
     });
     let mut facts = Vec::new();
-    for (key, label) in [
-        ("display_name", "Name"),
-        ("location", "Says they are in"),
-        ("joined", "Joined"),
-        ("account_id", "Account ID"),
-    ] {
+    for (key, label) in FACTS {
         let value = text(details, key);
         if !value.is_empty() {
             facts.push(format!("{label}: {value}"));
@@ -581,10 +808,7 @@ fn show_match(ui: &mut egui::Ui, row: &mut Value, clues: &[String]) -> bool {
             .collect();
         ui.colored_label(
             ui.visuals().warn_fg_color,
-            format!(
-                "Engines disagree: {} found no account here.",
-                engines.join(", ")
-            ),
+            format!("Careful: {} found no account here.", engines.join(", ")),
         );
     }
     let found: Vec<_> = match row["evidence"].as_array() {
@@ -616,12 +840,7 @@ fn show_match(ui: &mut egui::Ui, row: &mut Value, clues: &[String]) -> bool {
     let hidden = removed(row);
     ui.horizontal(|ui| {
         egui::ComboBox::from_id_salt("review_label")
-            .selected_text(
-                LABELS
-                    .iter()
-                    .find(|(key, _)| *key == current)
-                    .map_or("Not reviewed", |(_, name)| name),
-            )
+            .selected_text(label_name(&current))
             .show_ui(ui, |ui| {
                 for (key, name) in LABELS {
                     ui.selectable_value(&mut label, key.to_owned(), name);
@@ -630,7 +849,7 @@ fn show_match(ui: &mut egui::Ui, row: &mut Value, clues: &[String]) -> bool {
         let note_changed = ui
             .add(
                 egui::TextEdit::singleline(&mut note)
-                    .hint_text("Your note")
+                    .hint_text("Write a note")
                     .desired_width(300.0),
             )
             .changed();
@@ -639,7 +858,7 @@ fn show_match(ui: &mut egui::Ui, row: &mut Value, clues: &[String]) -> bool {
             edited = true;
         }
         if ui
-            .small_button(if hidden { "Put back" } else { "Remove" })
+            .small_button(if hidden { "Put back" } else { "Hide" })
             .clicked()
         {
             row["removed"] = json!(!hidden);
@@ -647,6 +866,70 @@ fn show_match(ui: &mut egui::Ui, row: &mut Value, clues: &[String]) -> bool {
         }
     });
     edited
+}
+
+/// A button per saved answer. Returns a message for the status bar.
+fn show_proof(ui: &mut egui::Ui, database: &Connection, row: &Value) -> Option<String> {
+    let item = row["evidence"].as_array()?.iter().find(|item| {
+        let proof = &item["proof"];
+        proof["sha256"].is_string() && proof.get("body").is_none()
+    })?;
+    let sha256 = text(&item["proof"], "sha256");
+    let clicked = ui
+        .small_button("Save proof")
+        .on_hover_text(
+            "Saves exactly what the site answered when this account was found. \
+             Useful if the account is deleted later.",
+        )
+        .clicked();
+    if !clicked {
+        return None;
+    }
+    let body = match history::proof(database, sha256) {
+        Ok(body) => body,
+        Err(error) => return Some(error),
+    };
+    let profile = &row["profile"];
+    let name = format!(
+        "Proof - {} - {} - {}",
+        sites::title(text(profile, "platform")),
+        text(profile, "username"),
+        text(item, "checked_at").get(..10).unwrap_or_default()
+    );
+    // Saved as text, so opening it never runs a stranger's web page.
+    let path = match dialogs::save("Text file", "txt", &name)? {
+        Ok(path) => path,
+        Err(error) => return Some(error),
+    };
+    Some(match export::write_bytes(&path, &body) {
+        Ok(()) => format!("Proof saved, unchanged since it was found. Fingerprint: {sha256}"),
+        Err(error) => format!("The proof could not be saved ({error})."),
+    })
+}
+
+pub type Saved = (Vec<Value>, Vec<Value>);
+
+/// The matches and checks of a saved search, if it still exists.
+pub fn saved(database: &Connection, id: i64) -> Result<Option<Saved>, String> {
+    match history::get(database, id).map_err(|error| error.to_string())? {
+        Some(record) => Ok(Some((array(&record.results)?, array(&record.checks)?))),
+        None => Ok(None),
+    }
+}
+
+fn keep_reviews(rows: &mut [Value], reviewed: &[Value]) {
+    for old in reviewed {
+        if let Some(row) = rows
+            .iter_mut()
+            .find(|row| investigation::same_account(row, old))
+        {
+            for field in ["review", "removed"] {
+                if let Some(value) = old.get(field) {
+                    row[field] = value.clone();
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -679,7 +962,7 @@ mod tests {
         let database = history::open(&temp.path().join("history.sqlite")).unwrap();
         let mut panel = ResultsPanel::default();
         panel
-            .show_new(Some(&database), "old", output("not_found"))
+            .show_new(Some(&database), "old", output("not_found"), None, None)
             .unwrap();
         let old = panel.record().unwrap();
 
@@ -694,7 +977,7 @@ mod tests {
         panel.progress(output("match"));
         assert!(panel.rows.is_empty());
         panel
-            .show_new(Some(&database), "new", output("match"))
+            .show_new(Some(&database), "new", output("match"), None, None)
             .unwrap();
         assert_eq!(panel.rows[0]["review"]["note"], "early");
 
@@ -713,15 +996,67 @@ mod tests {
         };
         assert!(
             panel
-                .keep_partial(Some(&database), "stopped", std::slice::from_ref(&job))
+                .keep_partial(Some(&database), "stopped", std::slice::from_ref(&job), None)
                 .unwrap()
         );
         assert_eq!(panel.rows.len(), 1);
         assert_eq!(panel.checks.len(), 2);
         assert_eq!(panel.checks[1]["outcome"], "unfinished");
         panel.begin(Some(&database)).unwrap();
-        assert!(!panel.keep_partial(Some(&database), "none", &[job]).unwrap());
+        assert!(
+            !panel
+                .keep_partial(Some(&database), "none", &[job], None)
+                .unwrap()
+        );
         assert_eq!(history::list(&database).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn repeated_searches_show_changes_and_keep_notes_and_case() {
+        let temp = tempfile::tempdir().unwrap();
+        let database = history::open(&temp.path().join("history.sqlite")).unwrap();
+        let case = history::add_case(&database, "Fictional case").unwrap();
+        let mut panel = ResultsPanel::default();
+        panel
+            .show_new(
+                Some(&database),
+                "fixture",
+                output("match"),
+                None,
+                Some(case),
+            )
+            .unwrap();
+        panel.rows[0]["review"] = json!({"label":"likely","note":"kept"});
+        panel.edited = Some(Instant::now());
+        panel.flush(Some(&database)).unwrap();
+        let first = panel.record().unwrap();
+        panel
+            .show_new(
+                Some(&database),
+                "fixture",
+                output("match"),
+                Some(first),
+                panel.case(),
+            )
+            .unwrap();
+        assert_eq!(panel.rows[0]["review"]["note"], "kept");
+        assert!(panel.changes.is_empty());
+        let second = panel.record().unwrap();
+        panel
+            .show_new(
+                Some(&database),
+                "fixture",
+                output("not_found"),
+                Some(second),
+                Some(case),
+            )
+            .unwrap();
+        assert_eq!(panel.changes[0].kind, Kind::Gone);
+        let third = panel.record().unwrap();
+        let mut reopened = ResultsPanel::default();
+        reopened.open(&database, third).unwrap();
+        assert_eq!(reopened.changes[0].kind, Kind::Gone);
+        assert_eq!((reopened.case(), reopened.query()), (Some(case), "fixture"));
     }
 
     #[test]
@@ -730,14 +1065,14 @@ mod tests {
         let database = history::open(&temp.path().join("history.sqlite")).unwrap();
         let mut panel = ResultsPanel::default();
         panel
-            .show_new(Some(&database), "fixture", output("blocked"))
+            .show_new(Some(&database), "fixture", output("blocked"), None, None)
             .unwrap();
         let first = panel.record();
         assert!(panel.summary().starts_with("0 matches · 1 couldn't"));
 
         // A second search is on screen when the first one's retry finishes.
         panel
-            .show_new(Some(&database), "other", output("not_found"))
+            .show_new(Some(&database), "other", output("not_found"), None, None)
             .unwrap();
         panel
             .finish_retry(Some(&database), first, output("match"))
@@ -753,7 +1088,7 @@ mod tests {
         reopened.open(&database, first.unwrap()).unwrap();
         assert_eq!(reopened.rows[0]["review"]["note"], "same bio");
         assert!(reopened.summary().starts_with("0 matches"));
-        assert!(matches_filter(&reopened.rows[0], "likely"));
+        assert!(matches_filter(&reopened.rows[0], "probably"));
 
         history::delete(&database, first.unwrap()).unwrap();
         reopened.edited = Some(Instant::now());

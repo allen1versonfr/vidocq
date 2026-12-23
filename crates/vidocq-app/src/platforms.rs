@@ -136,6 +136,13 @@ impl PlatformPicker {
         self.selection(engine).selected()
     }
 
+    /// Leaves sites out of searches until they are ticked again.
+    pub fn untick(&mut self, names: &[&str]) {
+        for name in names {
+            self.native.checked.remove(*name);
+        }
+    }
+
     fn request(&mut self, ctx: &egui::Context) {
         self.error.clear();
         self.cancel.store(false, Ordering::Relaxed);
@@ -153,7 +160,7 @@ impl PlatformPicker {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, engine: Engine) {
-        ui.label("Platforms");
+        ui.label("Websites to ask:");
         if let Some(receiver) = &self.pending {
             let reply = match receiver.try_recv() {
                 Ok(result) => Some(result),
@@ -183,11 +190,11 @@ impl PlatformPicker {
             if self.pending.is_some() {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Loading Sherlock platforms…");
+                    ui.label("Getting Sherlock's list of sites…");
                 });
             } else {
-                ui.label("Sherlock's platform catalog is unavailable.");
-                if ui.button("Retry catalog").clicked() {
+                ui.label("Sherlock's list of sites could not be loaded.");
+                if ui.button("Try again").clicked() {
                     self.request(ui.ctx());
                 }
             }
@@ -196,7 +203,7 @@ impl PlatformPicker {
 
         ui.add(
             egui::TextEdit::singleline(&mut self.query)
-                .hint_text("Filter platform checkboxes")
+                .hint_text("Find a site")
                 .desired_width(260.0),
         );
         let filter = self.query.trim().to_lowercase();
@@ -208,16 +215,16 @@ impl PlatformPicker {
             .cloned()
             .collect();
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Select all").clicked() {
+            if ui.button("Tick all").clicked() {
                 selection
                     .checked
                     .extend(selection.platforms.iter().cloned());
             }
-            if ui.button("Clear").clicked() {
+            if ui.button("Untick all").clicked() {
                 selection.checked.clear();
             }
             ui.label(format!(
-                "{} of {} selected",
+                "{} of {} ticked",
                 selection.checked.len(),
                 selection.platforms.len()
             ));
@@ -246,7 +253,7 @@ impl PlatformPicker {
                         }
                     });
                 if visible.is_empty() {
-                    ui.label("No matching supported platforms.");
+                    ui.label("No site with that name.");
                 }
             });
     }

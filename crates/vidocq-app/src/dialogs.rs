@@ -1,0 +1,91 @@
+//! Windows' own "save" and "open" boxes, so nobody has to type a file path.
+
+use std::path::{Path, PathBuf};
+
+/// Asks where to save. Windows confirms replacing a file, so an existing one is cleared first.
+pub fn save(kind: &str, extension: &str, name: &str) -> Option<Result<PathBuf, String>> {
+    #[cfg(windows)]
+    {
+        let mut path = rfd::FileDialog::new()
+            .add_filter(kind, &[extension])
+            .set_file_name(file_name(name, extension))
+            .save_file()?;
+        if path.extension().is_none() {
+            path.set_extension(extension);
+        }
+        if path.exists()
+            && let Err(error) = std::fs::remove_file(&path)
+        {
+            return Some(Err(format!(
+                "The old file could not be replaced. Is it open somewhere? ({error})"
+            )));
+        }
+        Some(Ok(path))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (kind, extension, name);
+        None
+    }
+}
+
+pub fn open(kind: &str, extension: &str) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let dialog = rfd::FileDialog::new();
+        if extension == "*" {
+            dialog.pick_file()
+        } else {
+            dialog.add_filter(kind, &[extension]).pick_file()
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (kind, extension);
+        None
+    }
+}
+
+/// A button that puts the chosen file into a path field. Returns true when it changed.
+pub fn choose(ui: &mut eframe::egui::Ui, path: &mut String, kind: &str, extension: &str) -> bool {
+    if ui.button("Choose file…").clicked()
+        && let Some(chosen) = open(kind, extension)
+    {
+        *path = chosen.to_string_lossy().into_owned();
+        return true;
+    }
+    false
+}
+
+/// Opens a saved file the way a double-click would.
+pub fn show(path: &Path) {
+    let _ = std::process::Command::new("explorer").arg(path).spawn();
+}
+
+/// A name every Windows version accepts.
+fn file_name(name: &str, extension: &str) -> String {
+    let clean: String = name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.') {
+                c
+            } else {
+                ' '
+            }
+        })
+        .take(80)
+        .collect();
+    let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("{}.{extension}", clean.trim_end_matches('.'))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn suggested_names_are_valid_on_windows() {
+        assert_eq!(
+            super::file_name("Vidocq - a/b, c:d?", "html"),
+            "Vidocq - a b c d.html"
+        );
+    }
+}

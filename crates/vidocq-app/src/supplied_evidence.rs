@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use eframe::egui;
 use reqwest::Url;
 use serde_json::{Value, json};
@@ -47,8 +45,8 @@ pub struct ProfileLinkPanel {
 
 impl ProfileLinkPanel {
     pub fn show(&mut self, ui: &mut egui::Ui) {
-        ui.heading("BeReal and Venmo profile links");
-        ui.label("Paste a profile link supplied by its account holder to check its format and service domain locally.");
+        ui.heading("BeReal and Venmo links");
+        ui.label("Paste the link here.");
         ui.add(
             egui::TextEdit::singleline(&mut self.input)
                 .desired_width(f32::INFINITY)
@@ -58,8 +56,8 @@ impl ProfileLinkPanel {
             match profile_link(&self.input) {
                 Ok((platform, url)) => {
                     ui.strong(format!("{platform} · recognized link format"));
-                    ui.weak("Account existence and ownership require confirmation from the account holder.");
-                    if ui.button("Copy validated link").clicked() {
+                    ui.weak("The link looks right. Only the person themselves can confirm it is theirs.");
+                    if ui.button("Copy link").clicked() {
                         ui.ctx().copy_text(url);
                     }
                 }
@@ -185,7 +183,6 @@ fn claim_summary(records: &[Value], kind: Kind, organization: &str, role: &str) 
 pub struct AffiliationPanel {
     form: Affiliation,
     records: Vec<Value>,
-    export_path: String,
     status: String,
     claim_kind: Kind,
     claim_organization: String,
@@ -194,8 +191,8 @@ pub struct AffiliationPanel {
 
 impl AffiliationPanel {
     pub fn show(&mut self, ui: &mut egui::Ui) {
-        ui.heading("College and sorority evidence");
-        ui.label("Record your own affiliation information and documentation shared with you by its subject. Review the evidence before assigning an assessment.");
+        ui.heading("Schools and groups");
+        ui.label("Write down what someone showed you, such as a student card or a letter, and how sure you are about it.");
         ui.horizontal(|ui| {
             for kind in [Kind::College, Kind::Sorority] {
                 ui.selectable_value(&mut self.form.kind, kind, kind.label());
@@ -239,7 +236,7 @@ impl AffiliationPanel {
                 }
             });
         ui.horizontal(|ui| {
-            if ui.button("Add evidence record").clicked() {
+            if ui.button("Add").clicked() {
                 match self.form.record() {
                     Ok(record) if self.records.contains(&record) => {
                         self.status = "This record already exists.".into()
@@ -258,24 +255,41 @@ impl AffiliationPanel {
             }
         });
         ui.separator();
-        ui.collapsing("Check a supplied affiliation claim", |ui| {
-            ui.label("Compare an organization and role against evidence records provided by the account holder.");
+        ui.collapsing("Check what someone claims", |ui| {
+            ui.label("See if a claim matches the records you added.");
             ui.horizontal(|ui| {
-                for kind in [Kind::College, Kind::Sorority] { ui.selectable_value(&mut self.claim_kind, kind, kind.label()); }
+                for kind in [Kind::College, Kind::Sorority] {
+                    ui.selectable_value(&mut self.claim_kind, kind, kind.label());
+                }
             });
-            ui.label("Claimed organization");
+            ui.label("School or group they claim");
             ui.text_edit_singleline(&mut self.claim_organization);
-            ui.label("Claimed relationship or role");
+            ui.label("What they say they are there");
             ui.text_edit_singleline(&mut self.claim_role);
             if !self.claim_organization.trim().is_empty() && !self.claim_role.trim().is_empty() {
-                let report=claim_summary(&self.records,self.claim_kind,&self.claim_organization,&self.claim_role);
-                for (label,key) in [("Documentation reviewed","documentation_reviewed"),("Contradicted","contradicted"),("Self-reported","self_reported"),("Uncertain","uncertain")] {
-                    ui.label(format!("{label}: {}",report[key]));
+                let report = claim_summary(
+                    &self.records,
+                    self.claim_kind,
+                    &self.claim_organization,
+                    &self.claim_role,
+                );
+                for (label, key) in [
+                    ("Documentation reviewed", "documentation_reviewed"),
+                    ("Contradicted", "contradicted"),
+                    ("Self-reported", "self_reported"),
+                    ("Uncertain", "uncertain"),
+                ] {
+                    ui.label(format!("{label}: {}", report[key]));
                 }
-                if report["documentation_reviewed"].as_u64().unwrap_or(0)>0 && report["contradicted"].as_u64().unwrap_or(0)>0 {
-                    ui.colored_label(ui.visuals().warn_fg_color,"Conflicting evidence assessments need independent review.");
+                if report["documentation_reviewed"].as_u64().unwrap_or(0) > 0
+                    && report["contradicted"].as_u64().unwrap_or(0) > 0
+                {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        "Conflicting evidence assessments need independent review.",
+                    );
                 }
-                ui.weak("Assessments reflect the supplied records and reviewer judgments.");
+                ui.weak("This is based only on what you wrote down.");
             }
         });
         ui.separator();
@@ -306,19 +320,19 @@ impl AffiliationPanel {
             self.status = "Record removed.".into();
         }
         if !self.records.is_empty() {
-            ui.label("Save a local JSON copy (new file)");
-            ui.text_edit_singleline(&mut self.export_path);
-            if ui.button("Save records").clicked() {
-                self.status = match crate::export::write(
-                    Path::new(self.export_path.trim()),
-                    &self.records,
-                    false,
-                ) {
-                    Ok(()) => "Records saved locally.".into(),
-                    Err(error) => error.to_string(),
+            if ui.button("Save records").clicked()
+                && let Some(path) =
+                    super::dialogs::save("Raw data", "json", "Vidocq school and group records")
+            {
+                self.status = match path.and_then(|path| {
+                    crate::export::write(&path, &self.records, false)
+                        .map_err(|error| error.to_string())
+                }) {
+                    Ok(()) => "Records saved.".into(),
+                    Err(error) => error,
                 };
             }
-            ui.weak("Records remain in memory until saved or the app exits.");
+            ui.label("These records are lost when you close Vidocq, unless you save them.");
         }
         ui.label(&self.status);
     }

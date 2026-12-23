@@ -101,6 +101,10 @@ pub fn write(path: &Path, rows: &[Value], as_csv: bool) -> std::io::Result<()> {
     write_file(path, |file| file.write_all(csv(rows).as_bytes()))
 }
 
+pub fn write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_file(path, |file| file.write_all(bytes))
+}
+
 pub fn write_json(path: &Path, value: &Value) -> std::io::Result<()> {
     write_file(path, |file| {
         serde_json::to_writer_pretty(file, value).map_err(std::io::Error::other)

@@ -131,6 +131,7 @@ pub struct DetailPaths {
     pub joined: String,
     pub joined_format: JoinedFormat,
     pub links: Vec<String>,
+    pub picture: String,
     /// Address prefix to the path of a bare username on that site.
     pub handles: BTreeMap<String, String>,
 }
@@ -150,9 +151,11 @@ pub struct Site {
     #[serde(default)]
     aliases: Vec<String>,
     username: Option<String>,
-    /// Appended to made-up usernames where a bare name is not valid.
+    /// Completes a bare name where the site needs a longer handle.
     #[serde(default)]
-    control_suffix: String,
+    default_suffix: String,
+    /// A public account expected to exist, used to test the site.
+    pub known: String,
     #[serde(default)]
     pub case_sensitive: bool,
     /// Status codes that mean the account does not exist.
@@ -250,8 +253,13 @@ impl Site {
         self.body_limit_kb * 1024
     }
 
-    pub fn control(&self, name: &str) -> String {
-        format!("{name}{}", self.control_suffix)
+    /// The handle the site expects: "name" becomes "name.bsky.social" on Bluesky.
+    pub fn full_name(&self, name: &str) -> String {
+        if name.is_empty() || name.contains('.') {
+            name.to_owned()
+        } else {
+            format!("{name}{}", self.default_suffix)
+        }
     }
 
     pub fn valid(&self, username: &str) -> bool {
@@ -428,6 +436,23 @@ pub fn recognize(url: &Url) -> Option<(&'static Site, String)> {
     })
 }
 
+/// The site's own spelling of a stored platform name.
+pub fn title(platform: &str) -> &str {
+    find(platform).map_or(platform, |site| &site.name)
+}
+
+/// Undoes `full_name`, so both spellings of an account compare as equal.
+pub fn short_name<'a>(platform: &str, name: &'a str) -> &'a str {
+    let Some(suffix) = find(platform).map(|site| site.default_suffix.as_str()) else {
+        return name;
+    };
+    name.len()
+        .checked_sub(suffix.len())
+        .filter(|&start| start > 0 && !suffix.is_empty() && name.is_char_boundary(start))
+        .filter(|&start| name[start..].eq_ignore_ascii_case(suffix) && !name[..start].contains('.'))
+        .map_or(name, |start| &name[..start])
+}
+
 pub fn names<S: Borrow<Site>>(sites: impl IntoIterator<Item = S>) -> Vec<String> {
     sites
         .into_iter()
@@ -453,7 +478,9 @@ mod tests {
                 assert_eq!(template.matches("{}").count(), 1, "{}", site.name);
                 assert!(template.starts_with("https://"));
             }
-            let name = site.control("abcdefgh1234xy");
+            let name = site.full_name("abcdefgh1234xy");
+            assert_eq!(short_name(&site.name, &name), "abcdefgh1234xy");
+            assert!(site.valid(&site.known), "{}", site.name);
             assert!(site.valid(&name), "{}", site.name);
             assert_eq!(
                 recognize(&Url::parse(&site.profile(&name)).unwrap()).map(|(s, n)| (&s.name, n)),

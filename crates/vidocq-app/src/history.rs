@@ -1,7 +1,13 @@
+use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use rusqlite::{
     Connection, DatabaseName, OpenFlags, OptionalExtension, Result, TransactionBehavior, params,
 };
-use std::path::Path;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    io::{Read, Write},
+    path::Path,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
@@ -15,16 +21,49 @@ pub struct Record {
 /// List entry without the potentially large result columns.
 pub struct Summary {
     pub id: i64,
+    /// In the computer's own time zone.
     pub created: String,
     pub usernames: String,
+    pub case: Option<i64>,
+}
+
+/// A folder of searches that belong together.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Case {
+    pub id: i64,
+    pub name: String,
+    pub notes: String,
+}
+
+/// How a saved search relates to others.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Place {
+    pub created: String,
+    pub case: Option<i64>,
+    /// The earlier search this one repeated.
+    pub previous: Option<i64>,
 }
 
 const SCHEMA_VERSION: i64 = 1;
+/// Columns added since the first release.
+const ADDED: [(&str, &str); 3] = [
+    ("checks", "TEXT NOT NULL DEFAULT '[]'"),
+    ("case_id", "INTEGER"),
+    ("previous", "INTEGER"),
+];
 
-fn has_checks(database: &Connection) -> Result<bool> {
+fn has_column(database: &Connection, name: &str) -> Result<bool> {
     database.query_row(
-        "SELECT COUNT(*) > 0 FROM pragma_table_info('searches') WHERE name = 'checks'",
-        [],
+        "SELECT COUNT(*) > 0 FROM pragma_table_info('searches') WHERE name = ?1",
+        [name],
+        |row| row.get(0),
+    )
+}
+
+fn has_table(database: &Connection, name: &str) -> Result<bool> {
+    database.query_row(
+        "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        [name],
         |row| row.get(0),
     )
 }
@@ -48,12 +87,19 @@ pub fn open(path: &Path) -> Result<Connection> {
         SCHEMA_VERSION => {}
         _ => return Err(rusqlite::Error::InvalidQuery),
     }
-    // The version stays at 1 because earlier releases ignore this column. Raising it would
-    // lock people out of their history after rolling the app back.
-    if !has_checks(&transaction)? {
-        transaction
-            .execute_batch("ALTER TABLE searches ADD COLUMN checks TEXT NOT NULL DEFAULT '[]'")?;
+    // The version stays at 1 because earlier releases ignore these additions. Raising it
+    // would lock people out of their history after rolling the app back.
+    for (name, kind) in ADDED {
+        if !has_column(&transaction, name)? {
+            transaction.execute_batch(&format!("ALTER TABLE searches ADD COLUMN {name} {kind}"))?;
+        }
     }
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS cases (
+            id INTEGER PRIMARY KEY, name TEXT NOT NULL, notes TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS proofs (sha256 TEXT PRIMARY KEY, packed BLOB NOT NULL);",
+    )?;
     transaction.commit()?;
     Ok(database)
 }
@@ -87,7 +133,7 @@ fn record(row: &rusqlite::Row) -> Result<Record> {
 
 pub fn list(database: &Connection) -> Result<Vec<Record>> {
     // Backups written by earlier releases have no checks column.
-    let checks = if has_checks(database)? {
+    let checks = if has_column(database, "checks")? {
         "checks"
     } else {
         "'[]'"
@@ -102,15 +148,136 @@ pub fn list(database: &Connection) -> Result<Vec<Record>> {
 
 pub fn summaries(database: &Connection) -> Result<Vec<Summary>> {
     database
-        .prepare("SELECT id, created, usernames FROM searches ORDER BY id DESC")?
+        .prepare(
+            "SELECT id, datetime(created, 'localtime'), usernames, case_id
+             FROM searches ORDER BY id DESC",
+        )?
         .query_map([], |row| {
             Ok(Summary {
                 id: row.get(0)?,
-                created: row.get(1)?,
+                created: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
                 usernames: row.get(2)?,
+                case: row.get(3)?,
             })
         })?
         .collect()
+}
+
+pub fn place(database: &Connection, id: i64) -> Result<Option<Place>> {
+    database
+        .query_row(
+            "SELECT datetime(created, 'localtime'), case_id, previous FROM searches WHERE id = ?1",
+            [id],
+            |row| {
+                Ok(Place {
+                    created: row.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                    case: row.get(1)?,
+                    previous: row.get(2)?,
+                })
+            },
+        )
+        .optional()
+}
+
+pub fn set_previous(database: &Connection, id: i64, previous: i64) -> Result<()> {
+    database.execute(
+        "UPDATE searches SET previous = ?2 WHERE id = ?1",
+        [id, previous],
+    )?;
+    Ok(())
+}
+
+pub fn set_case(database: &Connection, id: i64, case: Option<i64>) -> Result<()> {
+    database.execute(
+        "UPDATE searches SET case_id = ?2 WHERE id = ?1",
+        params![id, case],
+    )?;
+    Ok(())
+}
+
+pub fn cases(database: &Connection) -> Result<Vec<Case>> {
+    database
+        .prepare("SELECT id, name, notes FROM cases ORDER BY name COLLATE NOCASE, id")?
+        .query_map([], |row| {
+            Ok(Case {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                notes: row.get(2)?,
+            })
+        })?
+        .collect()
+}
+
+pub fn add_case(database: &Connection, name: &str) -> Result<i64> {
+    database.execute("INSERT INTO cases(name) VALUES (?1)", [name])?;
+    Ok(database.last_insert_rowid())
+}
+
+pub fn update_case(database: &Connection, case: &Case) -> Result<()> {
+    database.execute(
+        "UPDATE cases SET name = ?2, notes = ?3 WHERE id = ?1",
+        params![case.id, case.name, case.notes],
+    )?;
+    Ok(())
+}
+
+/// Removes the folder only; its searches stay in history.
+pub fn delete_case(database: &Connection, id: i64) -> Result<()> {
+    database.execute(
+        "UPDATE searches SET case_id = NULL WHERE case_id = ?1",
+        [id],
+    )?;
+    database.execute("DELETE FROM cases WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+/// Moves what the sites answered out of the results into its own compressed storage.
+pub fn store_proofs(database: &Connection, rows: &mut [Value]) -> std::result::Result<(), String> {
+    let proofs = rows
+        .iter_mut()
+        .filter_map(|row| row["evidence"].as_array_mut())
+        .flatten()
+        .filter_map(|item| item.get_mut("proof")?.as_object_mut());
+    for proof in proofs {
+        let (Some(body), Some(sha256)) = (proof.get("body"), proof.get("sha256")) else {
+            continue;
+        };
+        let mut packer = GzEncoder::new(Vec::new(), Compression::default());
+        packer
+            .write_all(body.as_str().unwrap_or_default().as_bytes())
+            .map_err(|error| error.to_string())?;
+        let packed = packer.finish().map_err(|error| error.to_string())?;
+        database
+            .execute(
+                "INSERT OR IGNORE INTO proofs(sha256, packed) VALUES (?1, ?2)",
+                params![sha256.as_str(), packed],
+            )
+            .map_err(|error| error.to_string())?;
+        proof.remove("body");
+    }
+    Ok(())
+}
+
+/// The saved answer, but only while it still matches its fingerprint.
+pub fn proof(database: &Connection, sha256: &str) -> std::result::Result<Vec<u8>, String> {
+    let packed: Vec<u8> = database
+        .query_row(
+            "SELECT packed FROM proofs WHERE sha256 = ?1",
+            [sha256],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?
+        .ok_or("The saved copy is missing.")?;
+    let mut body = Vec::new();
+    GzDecoder::new(packed.as_slice())
+        .take(64 * 1024 * 1024)
+        .read_to_end(&mut body)
+        .map_err(|_| "The saved copy is damaged.")?;
+    if format!("{:x}", Sha256::digest(&body)) != sha256 {
+        return Err("Careful: the saved copy was changed after it was saved.".into());
+    }
+    Ok(body)
 }
 
 pub fn get(database: &Connection, id: i64) -> Result<Option<Record>> {
@@ -125,6 +292,15 @@ pub fn get(database: &Connection, id: i64) -> Result<Option<Record>> {
 
 pub fn delete(database: &Connection, id: i64) -> Result<()> {
     database.execute("DELETE FROM searches WHERE id = ?1", [id])?;
+    database.execute(
+        "UPDATE searches SET previous = NULL WHERE previous = ?1",
+        [id],
+    )?;
+    database.execute(
+        "DELETE FROM proofs WHERE NOT EXISTS
+            (SELECT 1 FROM searches WHERE instr(searches.results, proofs.sha256) > 0)",
+        [],
+    )?;
     Ok(())
 }
 
@@ -167,10 +343,48 @@ fn verify(database: &Connection) -> std::result::Result<Vec<Record>, String> {
     Ok(rows)
 }
 
-fn read_backup(source: &Path) -> std::result::Result<Vec<Record>, String> {
+fn read_backup(source: &Path) -> std::result::Result<(Connection, Vec<Record>), String> {
     let database = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|error| error.to_string())?;
-    verify(&database)
+    let records = verify(&database)?;
+    Ok((database, records))
+}
+
+/// Copies cases, saved answers and links between searches. Older backups have none.
+fn copy_extras(from: &Connection, to: &Connection) -> Result<()> {
+    if has_table(from, "cases")? {
+        for case in cases(from)? {
+            to.execute(
+                "INSERT INTO cases(id, name, notes) VALUES (?1, ?2, ?3)",
+                params![case.id, case.name, case.notes],
+            )?;
+        }
+    }
+    if has_table(from, "proofs")? {
+        let mut statement = from.prepare("SELECT sha256, packed FROM proofs")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            to.execute(
+                "INSERT INTO proofs(sha256, packed) VALUES (?1, ?2)",
+                params![row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?],
+            )?;
+        }
+    }
+    if has_column(from, "case_id")? && has_column(from, "previous")? {
+        let mut statement = from.prepare("SELECT id, case_id, previous FROM searches")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            to.execute(
+                "UPDATE searches SET case_id = ?2, previous = ?3 WHERE id = ?1",
+                params![
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Option<i64>>(1)?,
+                    row.get::<_, Option<i64>>(2)?
+                ],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 pub fn backup(database: &Connection, destination: &Path) -> std::result::Result<(), String> {
@@ -206,7 +420,7 @@ pub fn restore(
     source: &Path,
     recovery: &Path,
 ) -> std::result::Result<usize, String> {
-    let replacement = read_backup(source)?;
+    let (origin, replacement) = read_backup(source)?;
     let staged = staged_file(recovery)?;
     let transaction = database
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -216,6 +430,7 @@ pub fn restore(
         let mut snapshot = open(&staged).map_err(|error| error.to_string())?;
         let write = snapshot.transaction().map_err(|error| error.to_string())?;
         insert_records(&write, &current).map_err(|error| error.to_string())?;
+        copy_extras(&transaction, &write).map_err(|error| error.to_string())?;
         write.commit().map_err(|error| error.to_string())?;
         verify(&snapshot)?;
     }
@@ -223,9 +438,10 @@ pub fn restore(
         .persist_noclobber(recovery)
         .map_err(|error| error.to_string())?;
     transaction
-        .execute("DELETE FROM searches", [])
+        .execute_batch("DELETE FROM searches; DELETE FROM cases; DELETE FROM proofs;")
         .map_err(|error| error.to_string())?;
     insert_records(&transaction, &replacement).map_err(|error| error.to_string())?;
+    copy_extras(&origin, &transaction).map_err(|error| error.to_string())?;
     transaction.commit().map_err(|error| error.to_string())?;
     Ok(replacement.len())
 }
@@ -250,7 +466,7 @@ mod tests {
         legacy
             .backup(DatabaseName::Main, &old_backup, None)
             .unwrap();
-        assert_eq!(read_backup(&old_backup).unwrap()[0].checks, "[]");
+        assert_eq!(read_backup(&old_backup).unwrap().1[0].checks, "[]");
         drop(legacy);
         let mut database = open(&path).unwrap();
         let original = list(&database).unwrap();
@@ -266,7 +482,7 @@ mod tests {
         let recovery = temp.path().join("recovery.sqlite");
         assert_eq!(restore(&mut database, &backup_path, &recovery).unwrap(), 1);
         assert_eq!(list(&database).unwrap(), original);
-        assert_eq!(read_backup(&recovery).unwrap(), current);
+        assert_eq!(read_backup(&recovery).unwrap().1, current);
         assert!(restore(&mut database, &backup_path, &recovery).is_err());
         assert_eq!(list(&database).unwrap(), original);
     }
@@ -284,6 +500,47 @@ mod tests {
         delete(&database, id).unwrap();
         assert!(!update(&database, id, "[]", "[]").unwrap());
         assert!(get(&database, id).unwrap().is_none());
+    }
+
+    #[test]
+    fn cases_and_saved_answers_survive_backup_and_deletion() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut database = open(&temp.path().join("history.sqlite")).unwrap();
+        let sha256 = format!("{:x}", Sha256::digest(b"answer"));
+        let mut rows = [serde_json::json!({"evidence":[{"proof":
+            {"sha256":sha256,"media_type":"text/html","body":"answer"}}]})];
+        store_proofs(&database, &mut rows).unwrap();
+        assert!(rows[0]["evidence"][0]["proof"].get("body").is_none());
+        let results = serde_json::json!(rows).to_string();
+        let first = save(&database, "fixture", &results, "[]").unwrap();
+        let second = save(&database, "fixture", &results, "[]").unwrap();
+        let case = add_case(&database, "Fictional case").unwrap();
+        set_case(&database, second, Some(case)).unwrap();
+        set_previous(&database, second, first).unwrap();
+
+        let copy = temp.path().join("backup.sqlite");
+        backup(&database, &copy).unwrap();
+        delete(&database, first).unwrap();
+        assert_eq!(place(&database, second).unwrap().unwrap().previous, None);
+        assert_eq!(proof(&database, &sha256).unwrap(), b"answer");
+        delete(&database, second).unwrap();
+        assert!(proof(&database, &sha256).is_err());
+
+        restore(&mut database, &copy, &temp.path().join("recovery.sqlite")).unwrap();
+        let restored = place(&database, second).unwrap().unwrap();
+        assert_eq!(
+            (restored.case, restored.previous),
+            (Some(case), Some(first))
+        );
+        assert_eq!(cases(&database).unwrap()[0].name, "Fictional case");
+        let mut packer = GzEncoder::new(Vec::new(), Compression::default());
+        packer.write_all(b"changed").unwrap();
+        database
+            .execute("UPDATE proofs SET packed = ?1", [packer.finish().unwrap()])
+            .unwrap();
+        assert!(proof(&database, &sha256).unwrap_err().contains("changed"));
+        delete_case(&database, case).unwrap();
+        assert_eq!(place(&database, second).unwrap().unwrap().case, None);
     }
 
     #[test]

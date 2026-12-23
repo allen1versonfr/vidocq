@@ -10,7 +10,7 @@ use reqwest::Url;
 use serde_json::{Value, json};
 use vidocq_core::{SearchRequest, same_profile};
 
-use super::{Engine, Live, SearchOutput, reliability::Calibration, search, variants};
+use super::{Engine, Live, SearchOutput, reliability::Calibration, search, sites, variants};
 
 #[derive(Clone)]
 pub struct Job {
@@ -43,9 +43,10 @@ fn platform_key(name: &str) -> String {
 }
 
 pub fn account_key(value: &Value) -> (String, String) {
+    let platform = text(value, "platform");
     (
-        platform_key(text(value, "platform")),
-        text(value, "username").to_owned(),
+        platform_key(platform),
+        sites::short_name(platform, text(value, "username")).to_owned(),
     )
 }
 
@@ -197,6 +198,12 @@ fn annotate(job: &Job, output: &mut SearchOutput) {
             "checked_at":check["checked_at"], "source_url":check["source_url"],
             "http_status":check["http_status"], "control":check["control"]
         }]);
+        if let Some(proof) = row["profile"]
+            .as_object_mut()
+            .and_then(|p| p.remove("proof"))
+        {
+            row["evidence"][0]["proof"] = proof;
+        }
     }
 }
 
@@ -293,10 +300,12 @@ pub fn merge_rows(rows: &mut Vec<Value>, incoming: Vec<Value>) {
         };
         append(&mut existing["sources"], &row["sources"]);
         append(&mut existing["evidence"], &row["evidence"]);
-        if existing["profile"].get("details").is_none()
-            && let Some(details) = row["profile"].get("details")
-        {
-            existing["profile"]["details"] = details.clone();
+        for field in ["details", "picture"] {
+            if existing["profile"].get(field).is_none()
+                && let Some(value) = row["profile"].get(field)
+            {
+                existing["profile"][field] = value.clone();
+            }
         }
     }
 }
@@ -324,9 +333,49 @@ fn mark_disputes(rows: &mut [Value], checks: &[Value]) {
     }
 }
 
-/// One job per engine and platform set, covering exactly the checks that are worth repeating.
+/// Jobs for the checks that are worth repeating.
 pub fn retry_jobs(
     checks: &[Value],
+    timeout_seconds: u32,
+    calibration: Option<&Calibration>,
+) -> Vec<Job> {
+    jobs_for(checks, retryable, timeout_seconds, calibration)
+}
+
+/// Jobs that ask everything a finished search asked, to see what changed since.
+pub fn repeat_jobs(
+    checks: &[Value],
+    timeout_seconds: u32,
+    calibration: Option<&Calibration>,
+) -> Vec<Job> {
+    jobs_for(checks, |_| true, timeout_seconds, calibration)
+}
+
+/// Repeated names keep the record of how they were first produced.
+pub fn copy_origins(output: &mut SearchOutput, previous: &[Value]) {
+    let origins: BTreeMap<_, _> = previous
+        .iter()
+        .map(|check| (account_key(check), check))
+        .collect();
+    let copy = |key: (String, String), target: &mut Value| {
+        for field in ["discovery_method", "derived_from"] {
+            if let Some(value) = origins.get(&key).and_then(|check| check.get(field)) {
+                target[field] = value.clone();
+            }
+        }
+    };
+    for check in &mut output.checks {
+        copy(account_key(check), check);
+    }
+    for row in &mut output.rows {
+        copy(account_key(&row["profile"]), row);
+    }
+}
+
+/// One job per engine and platform set, covering exactly the wanted checks.
+fn jobs_for(
+    checks: &[Value],
+    wanted: fn(&Value) -> bool,
     timeout_seconds: u32,
     calibration: Option<&Calibration>,
 ) -> Vec<Job> {
@@ -335,7 +384,7 @@ pub fn retry_jobs(
         let name = engine.source().name;
         let mut by_username = BTreeMap::<&str, BTreeSet<&str>>::new();
         for check in checks {
-            if text(check, "engine") == name && retryable(check) {
+            if text(check, "engine") == name && wanted(check) {
                 by_username
                     .entry(text(check, "username"))
                     .or_default()

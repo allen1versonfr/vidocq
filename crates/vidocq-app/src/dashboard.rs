@@ -255,7 +255,7 @@ impl Dashboard {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Benchmarks");
+        ui.heading("Accuracy scores");
         ui.label("Local report folder");
         ui.horizontal(|ui| {
             ui.add(

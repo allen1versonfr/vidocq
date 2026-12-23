@@ -7,10 +7,11 @@ use std::{
 
 use reqwest::{Url, blocking::Client, header::HeaderMap, redirect::Policy};
 use serde_json::{Value, json};
-use vidocq_core::{ProfileDetails, SearchRequest};
+use sha2::{Digest, Sha256};
+use vidocq_core::{Picture, ProfileDetails, SearchRequest};
 
 use crate::{
-    clock, profile_details,
+    clock, picture, profile_details,
     sites::{self, Kind, Send, Site},
 };
 
@@ -344,6 +345,8 @@ struct Probe {
     outcome: &'static str,
     code: Option<u16>,
     details: Option<ProfileDetails>,
+    picture: Option<Url>,
+    proof: Option<Value>,
     /// Seconds the site asked us to wait.
     wait: Option<u64>,
 }
@@ -354,6 +357,8 @@ impl Probe {
             outcome,
             code: None,
             details: None,
+            picture: None,
+            proof: None,
             wait: None,
         }
     }
@@ -385,6 +390,8 @@ fn probe(client: &Client, site: &'static Site, username: &str) -> Probe {
     let code = response.status().as_u16();
     let headers = response.headers().clone();
     let mut details = None;
+    let mut picture = None;
+    let mut proof = None;
     let challenged = headers
         .get("cf-mitigated")
         .is_some_and(|value| value == "challenge");
@@ -399,6 +406,11 @@ fn probe(client: &Client, site: &'static Site, username: &str) -> Probe {
                 outcome = decode_response(site, username, content_type, &bytes);
                 if outcome == "match" {
                     details = matched_details(site, &bytes);
+                    if let Ok(body) = std::str::from_utf8(&bytes) {
+                        picture = profile_details::picture(site, body);
+                        proof = Some(json!({"sha256":format!("{:x}", Sha256::digest(&bytes)),
+                            "media_type":content_type.unwrap_or_default(),"body":body}));
+                    }
                 }
             }
             Ok(_) => {
@@ -422,6 +434,8 @@ fn probe(client: &Client, site: &'static Site, username: &str) -> Probe {
         outcome,
         code: Some(code),
         details,
+        picture,
+        proof,
         wait,
     }
 }
@@ -443,6 +457,7 @@ struct Visitor<'a> {
     site: &'static Site,
     cancel: &'a AtomicBool,
     send: &'a dyn Fn(&str) -> Probe,
+    fetch_picture: &'a dyn Fn(Url) -> Option<Picture>,
     /// Set after the site keeps asking for a pause: no more requests before then.
     closed_until: Option<Instant>,
     /// Outcome of asking the site about a made-up username.
@@ -479,6 +494,7 @@ impl Visitor<'_> {
 
     fn check(&mut self, username: &str) -> (Value, Option<Value>) {
         let site = self.site;
+        let username = &site.full_name(username);
         let started = Instant::now();
         let checked_at = clock::now();
         let mut probe = self.ask(username);
@@ -489,7 +505,7 @@ impl Visitor<'_> {
             let control = match self.control {
                 Some(control) => control,
                 None => {
-                    let control = match self.ask(&site.control(&made_up_name())).outcome {
+                    let control = match self.ask(&site.full_name(&made_up_name())).outcome {
                         "match" => "failed",
                         "not_found" => "passed",
                         _ => "unclear",
@@ -514,8 +530,9 @@ impl Visitor<'_> {
             check["retry_after_seconds"] = json!(wait);
         }
         let profile = (probe.outcome == "match").then(|| {
-            json!({"platform":site.name,"username":username,
-                "url":site.profile(username),"details":probe.details})
+            let picture = probe.picture.take().and_then(self.fetch_picture);
+            json!({"platform":site.name,"username":username,"url":site.profile(username),
+                "details":probe.details,"picture":picture,"proof":probe.proof})
         });
         (check, profile)
     }
@@ -537,7 +554,6 @@ fn made_up_name() -> String {
 
 /// Inspect one supplied response artifact. This never requests a remote resource.
 pub(crate) fn review_capture(capture: &Value) -> Result<Value, String> {
-    use sha2::{Digest, Sha256};
     let field = |name: &str| {
         capture[name]
             .as_str()
@@ -865,10 +881,12 @@ fn search_catalog(
                 let client = &client;
                 scope.spawn(move || {
                     let send = |username: &str| probe(client, site, username);
+                    let fetch = |url| picture::fetch(client, url);
                     let mut visitor = Visitor {
                         site,
                         cancel,
                         send: &send,
+                        fetch_picture: &fetch,
                         closed_until: None,
                         control: None,
                     };
@@ -934,6 +952,7 @@ mod tests {
             site: site("GitHub"),
             cancel: &cancel,
             send: &send,
+            fetch_picture: &|_| None,
             closed_until: None,
             control: None,
         };
@@ -963,6 +982,47 @@ mod tests {
         assert_eq!(checks[0]["outcome"], "match");
         assert_eq!(checks[0]["control"], "unclear");
         assert_ne!(made_up_name(), made_up_name());
+    }
+
+    #[test]
+    fn bare_names_are_completed_where_the_site_needs_it() {
+        let asked = RefCell::new(Vec::new());
+        let send = |name: &str| {
+            asked.borrow_mut().push(name.to_owned());
+            answer(
+                if asked.borrow().len() == 1 {
+                    "match"
+                } else {
+                    "not_found"
+                },
+                None,
+            )
+        };
+        let cancel = AtomicBool::new(false);
+        let mut visitor = Visitor {
+            site: site("Bluesky"),
+            cancel: &cancel,
+            send: &send,
+            fetch_picture: &|_| None,
+            closed_until: None,
+            control: None,
+        };
+        let (check, profile) = visitor.check("fixture");
+        assert_eq!(check["username"], "fixture.bsky.social");
+        assert_eq!(
+            profile.unwrap()["url"],
+            "https://bsky.app/profile/fixture.bsky.social"
+        );
+        visitor.check("example.org");
+        let asked = asked.into_inner();
+        assert!(asked[1].ends_with(".bsky.social"));
+        assert_eq!(asked[2], "example.org");
+        // Both spellings count as the same planned check.
+        let short = json!({"platform":"Bluesky","username":"fixture"});
+        assert_eq!(
+            crate::investigation::account_key(&check),
+            crate::investigation::account_key(&short)
+        );
     }
 
     #[test]
