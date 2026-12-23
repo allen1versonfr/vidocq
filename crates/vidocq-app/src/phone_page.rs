@@ -29,6 +29,10 @@ impl lookup::Report for Report {
         &self.listing
     }
 
+    fn listing_mut(&mut self) -> &mut Listing {
+        &mut self.listing
+    }
+
     fn checked_at(&self) -> &str {
         &self.checked_at
     }
@@ -146,6 +150,7 @@ impl PhonePage {
                 ..Report::default()
             },
         );
+        self.card.search_web(ctx, &facts.international);
         let repaint = ctx.clone();
         self.running = Some(phone_lookup::start(facts, move || {
             repaint.request_repaint();
@@ -154,6 +159,7 @@ impl PhonePage {
 
     /// Runs on every frame, so a lookup is also saved while another page is open.
     pub fn poll(&mut self, database: Option<&Connection>) {
+        self.card.poll(database);
         let Some(receiver) = &self.running else {
             return;
         };
@@ -166,6 +172,10 @@ impl PhonePage {
         }
         self.running = None;
         self.card.finish(database);
+    }
+
+    fn busy(&self) -> bool {
+        self.running.is_some() || self.card.searching()
     }
 
     /// Shows a saved number again.
@@ -211,8 +221,8 @@ impl PhonePage {
                 });
                 let button = egui::Button::new(egui::RichText::new("Look it up").size(17.0))
                     .min_size(egui::vec2(130.0, 36.0));
-                go |= ui.add_enabled(self.running.is_none(), button).clicked();
-                if go && self.running.is_none() {
+                go |= ui.add_enabled(!self.busy(), button).clicked();
+                if go && !self.busy() {
                     self.look_up(ui.ctx(), database);
                 }
                 if !self.card.problem.is_empty() {
@@ -221,10 +231,10 @@ impl PhonePage {
                 if self.card.report.is_some() {
                     self.show_report(ui, database, status, &mut open);
                 } else {
-                    ui.label("Looking it up sends the number to Wikidata, OpenStreetMap and, for American numbers, the US government's list of unwanted calls. Nobody gets a call or a message.");
+                    ui.label("Looking it up sends the number to the DuckDuckGo web search, Wikidata, OpenStreetMap and, for American numbers, the US government's list of unwanted calls. Nobody gets a call or a message.");
                 }
                 ui.add_space(12.0);
-                let busy = self.running.is_some();
+                let busy = self.busy();
                 if let (Some(id), Some(database)) =
                     (self.card.show_saved(ui, database, busy, status), database)
                 {
@@ -246,11 +256,11 @@ impl PhonePage {
             return;
         };
         let facts = &report.facts;
-        let busy = self.running.is_some();
+        let busy = self.busy();
         ui.separator();
         ui.horizontal(|ui| {
             ui.heading(&facts.international);
-            if busy {
+            if self.running.is_some() {
                 ui.spinner();
                 ui.label("Asking public sources…");
             }
@@ -265,12 +275,14 @@ impl PhonePage {
                 if report.listing.asked.is_empty() {
                     ui.label("No source could be asked. Check your internet connection and try again.");
                 } else {
-                    ui.label("No public list names an owner. That is normal for a private person's number.");
+                    ui.label("The free lists Vidocq asks don't name an owner. They mostly know bigger businesses.");
                 }
-                ui.label("Try the web search below. People and shops often put their number on a website.");
+                if !report.listing.web.is_empty() {
+                    ui.label("Look at the web pages below. People and shops often put their number on a website.");
+                }
             }
             ui.horizontal(|ui| {
-                if ui.button("Search the web for it").clicked() {
+                if ui.button("Search Google for it").clicked() {
                     lookup::web_search(ui, &search_words(facts));
                 }
                 if ui.button("Copy number").clicked() {
@@ -278,6 +290,7 @@ impl PhonePage {
                 }
             });
         });
+        self.card.show_web(ui, database);
         if !busy {
             self.card.show_changes(ui);
         }

@@ -40,6 +40,7 @@ mod sources;
 mod supplied_evidence;
 mod updater;
 mod variants;
+mod web;
 mod worker;
 
 use std::{
@@ -970,7 +971,7 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.receive();
         self.phone.poll(self.db.as_ref());
-        self.address.poll(self.db.as_ref());
+        self.address.poll(ctx, self.db.as_ref());
         self.people.poll(self.db.as_ref());
         if let Err(error) = self.results.autosave(ctx, self.db.as_ref()) {
             self.status = error;
