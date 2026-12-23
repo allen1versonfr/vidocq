@@ -134,10 +134,16 @@ fn scan_summary(scan: &Scan) -> Value {
 }
 
 impl Scan {
-    fn completed(engine: Engine, elapsed: Duration, result: &SearchOutput) -> Self {
-        let outcomes = summarize(result.checks.iter());
+    fn completed(engine: &str, elapsed: Duration, result: &SearchOutput) -> Self {
+        // Unfinished checks are placeholders, reported by their own count.
+        let outcomes = summarize(
+            result
+                .checks
+                .iter()
+                .filter(|check| check["outcome"] != "unfinished"),
+        );
         Self {
-            engine: engine.name().to_owned(),
+            engine: engine.to_owned(),
             status: if result.timed_out {
                 "Partial timeout"
             } else {
@@ -166,7 +172,8 @@ fn summarize<'a>(checks: impl IntoIterator<Item = &'a Value>) -> BTreeMap<String
             | "unsupported_username"
             | "unsupported_method"
             | "indeterminate"
-            | "worker_error") => name,
+            | "worker_error"
+            | "engine_failed") => name,
             _ => "other",
         };
         *outcomes.entry(outcome.to_owned()).or_insert(0) += 1;
@@ -302,16 +309,11 @@ impl Diagnostics {
         })
     }
 
-    pub fn record(
-        &mut self,
-        engine: Engine,
-        elapsed: Duration,
-        result: &Result<SearchOutput, String>,
-    ) {
+    pub fn record(&mut self, engine: &str, elapsed: Duration, result: Result<&SearchOutput, &str>) {
         self.scan = Some(match result {
             Ok(result) => Scan::completed(engine, elapsed, result),
             Err(error) => Scan {
-                engine: engine.name().to_owned(),
+                engine: engine.to_owned(),
                 status: if error == "Search cancelled." {
                     "Cancelled"
                 } else {
@@ -510,7 +512,7 @@ mod tests {
                 json!({"outcome":"blocked","username":"private"}),
             ],
         };
-        let scan = Scan::completed(Engine::Sherlock, Duration::from_secs(2), &result);
+        let scan = Scan::completed("Sherlock", Duration::from_secs(2), &result);
         assert_eq!(scan.outcomes["network_error"], 1);
         assert_eq!(scan.outcomes["request_timeout"], 1);
         assert_eq!(scan.outcomes["blocked"], 1);

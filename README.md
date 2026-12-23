@@ -2,13 +2,23 @@
 
 Vidocq is a native Windows desktop tool for checking public profiles by username.
 
-Open Vidocq.exe, enter your usernames, choose platforms by name, and run Sherlock. The Results view supports filtering, platform sorting, copying URLs, and JSON or CSV export. Treat matches as unverified identities. History is stored at %LOCALAPPDATA%\Vidocq\history.sqlite.
+Open Vidocq.exe, enter your usernames, choose platforms by name, and select Search. Treat matches as unverified identities. History is stored at %LOCALAPPDATA%\Vidocq\history.sqlite.
+
+## Reading results
+
+Each match shows the public details the profile itself returned, such as a name, bio, location, join date and links, plus which engine found it and when (UTC). Details come from the Native Rust engine and vary by site. They are written by the account holder and are leads, not proof.
+
+**Couldn't check** lists every site that gave no usable answer and why, for example a login wall or a rate limit. This is different from "not found": an account may still exist there. **Retry these** repeats only the checks that could give a different answer and adds the new answers to the same saved search.
+
+Label a match Checked, Likely or Ruled out and add a note. Labels, notes and removals are saved to History automatically. Removed matches are hidden, not erased; use Show removed to put one back.
+
+With Native Rust selected, **Also run Sherlock** runs both engines and combines reports of the same account into one match. If one engine finds an account and the other says it does not exist, the match says so. If one engine cannot run, its checks are listed under Couldn't check.
 
 ## Local storage and exports
 
-In Results, choose a new file path and export JSON or CSV. CSV includes the profile URL, identity status, engine provenance and discovery method. Spreadsheet formula-like fields are escaped. Export files are created without overwriting an existing file.
+In Results, choose a new file path and export JSON or CSV. Exports leave out removed matches. Both formats include the profile details, your label and note, and when each engine found the match. Export all checks (CSV) writes every check with its outcome, including the ones that gave no answer. Spreadsheet formula-like fields are escaped. Export files are created without overwriting an existing file.
 
-In History, expand Backup and restore. Create a consistent SQLite snapshot at a new local path. To restore a backup, enter its path and a separate unused recovery path, then confirm the restore. Vidocq validates the backup, saves the current records to the recovery file and replaces saved searches transactionally. Existing history is migrated in place to schema version 1. Benchmark reports remain independent local files.
+In History, expand Backup and restore. Create a consistent SQLite snapshot at a new local path. To restore a backup, enter its path and a separate unused recovery path, then confirm the restore. Vidocq validates the backup, saves the current records to the recovery file and replaces saved searches transactionally. Existing history is migrated in place and stays readable by earlier releases after a rollback, but those releases ignore saved checks. Benchmark reports remain independent local files.
 
 Instagram is checked directly against its public profile page. A match requires metadata for the exact username. Login walls and pages without enough evidence are reported as unavailable or indeterminate.
 
@@ -55,9 +65,9 @@ Choose Test runner in the sidebar. The page has four modes: Document check, Synt
 
 Run a synthetic comparison and use Review synthetic observations to label each observed fixture identifier Correct, Incorrect, Uncertain or Unreviewed. Reviews are saved immediately to the local `Vidocq/fixture-feedback.sqlite` database under `LOCALAPPDATA`, keyed by the answer-key fingerprint and fictional observation. Reopen the same comparison after restarting the app to see previous reviews. New runs using the same answer key show how many previously flagged incorrect observations are still present or are absent. Use Export local review feedback to save the judgments as a new JSON file for offline regression review. Benchmark scores still use the fixed answer key; review annotations are independent. The separate feedback database is retained during executable updates.
 
-## Experimental native engine
+## Native engine
 
-Choose Native Rust (experimental) on the Search page to check 16 services without starting a Python worker. Sherlock remains the default. Native requests have a twelve-second total timeout cap and a five-second connection cap. Exact account identifiers are checked against public response evidence; a match is evidence of a profile at that identifier, not ownership by a particular person.
+Native Rust is the default engine. It checks 16 services without starting a Python worker. Native requests have a twelve-second total timeout cap and a five-second connection cap. Exact account identifiers are checked against public response evidence; a match is evidence of a profile at that identifier, not ownership by a particular person.
 
 - Public APIs: GitHub, GitLab, Hacker News, Codeberg, Gitea, DEV Community, Wikipedia, and Bluesky (fully qualified handle such as `example.test`).
 - Public profile pages: Instagram, TikTok, Twitch, Spotify (exact profile ID), and VSCO (experimental; authentication walls or weak metadata give unavailable or indeterminate results).

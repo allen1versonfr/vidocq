@@ -1,0 +1,491 @@
+//! Runs one or more engines, combines what they report and retries checks that gave no answer.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::atomic::AtomicBool,
+    thread,
+};
+
+use reqwest::Url;
+use serde_json::{Value, json};
+use vidocq_core::{SearchRequest, same_profile};
+
+use super::{Engine, SearchOutput, reliability::Calibration, search, variants};
+
+#[derive(Clone)]
+pub struct Job {
+    pub engine: Engine,
+    pub request: SearchRequest,
+    pub variants: variants::Mode,
+    pub calibration: Option<Calibration>,
+}
+
+pub struct Outcome {
+    pub output: SearchOutput,
+    /// Engines that could not run, with the reason.
+    pub failures: Vec<String>,
+}
+
+fn text<'a>(value: &'a Value, key: &str) -> &'a str {
+    value[key].as_str().unwrap_or_default()
+}
+
+/// Engines spell platforms differently ("Hacker News", "HackerNews").
+fn platform_key(name: &str) -> String {
+    let key: String = name
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    if key == "twitter" { "x".into() } else { key }
+}
+
+fn account_key(value: &Value) -> (String, String) {
+    (
+        platform_key(text(value, "platform")),
+        text(value, "username").to_owned(),
+    )
+}
+
+pub fn describe(outcome: &str) -> &'static str {
+    match outcome {
+        "blocked" => "The site blocked the check or asked for a login",
+        "rate_limited" => "The site said to slow down",
+        "network_error" => "Could not connect",
+        "request_timeout" => "The site took too long to answer",
+        "unavailable" => "The site is having problems",
+        "authentication_required" => "Needs an API key",
+        "unsupported_username" => "This site does not allow usernames like this",
+        "unsupported_method" => "The site refused this kind of check",
+        "worker_error" => "The check crashed",
+        "unfinished" => "The search ran out of time first",
+        "engine_failed" => "The engine could not run",
+        _ => "The site's answer was unclear",
+    }
+}
+
+pub fn unanswered(check: &Value) -> bool {
+    !matches!(text(check, "outcome"), "match" | "not_found")
+}
+
+/// Whether asking again could give a different answer.
+pub fn retryable(check: &Value) -> bool {
+    unanswered(check)
+        && !matches!(
+            text(check, "outcome"),
+            "authentication_required" | "unsupported_username" | "unsupported_method"
+        )
+}
+
+/// Placeholder checks for everything the job planned but never reported.
+fn missing_checks(job: &Job, checks: &[Value], outcome: &str) -> Vec<Value> {
+    let done: BTreeSet<_> = checks.iter().map(account_key).collect();
+    let plan = variants::plan(&job.request.usernames, job.variants);
+    let mut missing = Vec::new();
+    for username in &plan.usernames {
+        for platform in &job.request.platforms {
+            let mut check = json!({"platform":platform,"username":username,"outcome":outcome,"http_status":null});
+            if done.contains(&account_key(&check)) {
+                continue;
+            }
+            let seeds = plan.variants.get(&username.to_ascii_lowercase());
+            check["discovery_method"] = json!(if seeds.is_some() {
+                "handle_variant"
+            } else {
+                "exact_handle"
+            });
+            if let Some(seeds) = seeds {
+                check["derived_from"] = json!(seeds);
+            }
+            missing.push(check);
+        }
+    }
+    missing
+}
+
+fn run_job(
+    job: &Job,
+    cancel: &AtomicBool,
+    fixture: bool,
+) -> Result<(SearchOutput, Option<String>), String> {
+    let result = search(
+        job.engine,
+        &job.request,
+        cancel,
+        fixture,
+        job.variants,
+        job.calibration.as_ref(),
+    );
+    let (mut output, failure) = match result {
+        Ok(mut output) => {
+            let missing = missing_checks(job, &output.checks, "unfinished");
+            output.checks.extend(missing);
+            (output, None)
+        }
+        Err(error) if error == "Search cancelled." => return Err(error),
+        Err(error) => {
+            let checks = missing_checks(job, &[], "engine_failed");
+            let output = SearchOutput {
+                rows: Vec::new(),
+                unavailable: checks.len() as u64,
+                unfinished: 0,
+                timed_out: false,
+                checks,
+            };
+            (output, Some(format!("{}: {error}", job.engine.name())))
+        }
+    };
+    for check in &mut output.checks {
+        check["engine"] = json!(job.engine.source().name);
+    }
+    let matched: BTreeMap<_, _> = output
+        .checks
+        .iter()
+        .filter(|check| check["outcome"] == "match")
+        .map(|check| (account_key(check), check))
+        .collect();
+    for row in &mut output.rows {
+        let Some(check) = matched.get(&account_key(&row["profile"])) else {
+            continue;
+        };
+        row["evidence"] = json!([{
+            "engine":check["engine"], "engine_version":job.engine.version(),
+            "checked_at":check["checked_at"], "source_url":check["source_url"],
+            "http_status":check["http_status"]
+        }]);
+    }
+    Ok((output, failure))
+}
+
+/// Engines run side by side; jobs for the same engine run one after another.
+pub fn run(jobs: &[Job], cancel: &AtomicBool, fixture: bool) -> Result<Outcome, String> {
+    let engines = [Engine::Native, Engine::Supplemental, Engine::Sherlock];
+    let results = thread::scope(|scope| {
+        let handles: Vec<_> = engines
+            .into_iter()
+            .map(|engine| {
+                scope.spawn(move || {
+                    jobs.iter()
+                        .filter(|job| job.engine == engine)
+                        .map(|job| run_job(job, cancel, fixture))
+                        .collect::<Result<Vec<_>, _>>()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .map_err(|_| "Search task ended unexpectedly.".to_owned())?
+            })
+            .collect::<Result<Vec<_>, _>>()
+    })?;
+    let mut combined = SearchOutput {
+        rows: Vec::new(),
+        unavailable: 0,
+        unfinished: 0,
+        timed_out: false,
+        checks: Vec::new(),
+    };
+    let mut failures = Vec::new();
+    for (output, failure) in results.into_iter().flatten() {
+        merge_rows(&mut combined.rows, output.rows);
+        combined.unavailable += output.unavailable;
+        combined.unfinished += output.unfinished;
+        combined.timed_out |= output.timed_out;
+        combined.checks.extend(output.checks);
+        failures.extend(failure);
+    }
+    if !jobs.is_empty() && failures.len() == jobs.len() {
+        failures.dedup();
+        return Err(failures.join(" · "));
+    }
+    failures.dedup();
+    mark_disputes(&mut combined.rows, &combined.checks);
+    Ok(Outcome {
+        output: combined,
+        failures,
+    })
+}
+
+fn same_account(first: &Value, second: &Value) -> bool {
+    let (first, second) = (&first["profile"], &second["profile"]);
+    account_key(first) == account_key(second)
+        || matches!(
+            (Url::parse(text(first, "url")), Url::parse(text(second, "url"))),
+            (Ok(first), Ok(second)) if same_profile(&first, &second)
+        )
+}
+
+fn append(target: &mut Value, incoming: &Value) {
+    let Some(incoming) = incoming.as_array() else {
+        return;
+    };
+    if !target.is_array() {
+        *target = json!([]);
+    }
+    let target = target.as_array_mut().unwrap();
+    for item in incoming {
+        if !target.contains(item) {
+            target.push(item.clone());
+        }
+    }
+}
+
+/// Adds rows, folding reports of the same account into one row that lists every engine.
+pub fn merge_rows(rows: &mut Vec<Value>, incoming: Vec<Value>) {
+    for row in incoming {
+        let Some(existing) = rows
+            .iter_mut()
+            .find(|existing| same_account(existing, &row))
+        else {
+            rows.push(row);
+            continue;
+        };
+        append(&mut existing["sources"], &row["sources"]);
+        append(&mut existing["evidence"], &row["evidence"]);
+        if existing["profile"].get("details").is_none()
+            && let Some(details) = row["profile"].get("details")
+        {
+            existing["profile"]["details"] = details.clone();
+        }
+    }
+}
+
+/// Records which engines looked at a matched account and reported that it does not exist.
+fn mark_disputes(rows: &mut [Value], checks: &[Value]) {
+    let mut absent = BTreeMap::<_, BTreeSet<&str>>::new();
+    for check in checks {
+        if check["outcome"] == "not_found" {
+            absent
+                .entry(account_key(check))
+                .or_default()
+                .insert(text(check, "engine"));
+        }
+    }
+    for row in rows {
+        match absent.get(&account_key(&row["profile"])) {
+            Some(engines) => row["disputed_by"] = json!(engines),
+            None => {
+                if let Some(row) = row.as_object_mut() {
+                    row.remove("disputed_by");
+                }
+            }
+        }
+    }
+}
+
+/// One job per engine and platform set, covering exactly the checks that are worth repeating.
+pub fn retry_jobs(
+    checks: &[Value],
+    timeout_seconds: u32,
+    calibration: Option<&Calibration>,
+) -> Vec<Job> {
+    let mut jobs = Vec::new();
+    for engine in [Engine::Native, Engine::Supplemental, Engine::Sherlock] {
+        let name = engine.source().name;
+        let mut by_username = BTreeMap::<&str, BTreeSet<&str>>::new();
+        for check in checks {
+            if text(check, "engine") == name && retryable(check) {
+                by_username
+                    .entry(text(check, "username"))
+                    .or_default()
+                    .insert(text(check, "platform"));
+            }
+        }
+        let mut by_platforms = BTreeMap::<BTreeSet<&str>, Vec<String>>::new();
+        for (username, platforms) in by_username {
+            by_platforms
+                .entry(platforms)
+                .or_default()
+                .push(username.to_owned());
+        }
+        for (platforms, usernames) in by_platforms {
+            jobs.push(Job {
+                engine,
+                request: SearchRequest {
+                    usernames,
+                    platforms: platforms.into_iter().map(str::to_owned).collect(),
+                    timeout_seconds,
+                },
+                variants: variants::Mode::Off,
+                calibration: calibration.filter(|_| engine == Engine::Sherlock).cloned(),
+            });
+        }
+    }
+    jobs
+}
+
+/// Replaces repeated checks with their new answers and adds any newly found accounts.
+pub fn apply_retry(rows: &mut Vec<Value>, checks: &mut Vec<Value>, output: SearchOutput) {
+    let key = |check: &Value| (text(check, "engine").to_owned(), account_key(check));
+    let mut positions: BTreeMap<_, _> = checks
+        .iter()
+        .enumerate()
+        .map(|(index, check)| (key(check), index))
+        .collect();
+    let mut origin = BTreeMap::new();
+    for mut check in output.checks {
+        if let Some(&index) = positions.get(&key(&check)) {
+            // The retry asked for this exact name, so restore how the name was first produced.
+            for field in ["discovery_method", "derived_from"] {
+                if let Some(value) = checks[index].get(field) {
+                    check[field] = value.clone();
+                }
+            }
+            origin.insert(account_key(&check), check.clone());
+            checks[index] = check;
+        } else {
+            positions.insert(key(&check), checks.len());
+            checks.push(check);
+        }
+    }
+    let mut found = output.rows;
+    for row in &mut found {
+        if let Some(check) = origin.get(&account_key(&row["profile"])) {
+            for field in ["discovery_method", "derived_from"] {
+                if let Some(value) = check.get(field) {
+                    row[field] = value.clone();
+                }
+            }
+        }
+    }
+    merge_rows(rows, found);
+    mark_disputes(rows, checks);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(platform: &str, url: &str, engine: &str) -> Value {
+        json!({"profile":{"platform":platform,"username":"fixture","url":url},
+            "identity_status":"unverified","discovery_method":"exact_handle",
+            "sources":[{"name":engine,"version":"1"}],"evidence":[{"engine":engine}]})
+    }
+
+    fn check(engine: &str, platform: &str, username: &str, outcome: &str) -> Value {
+        json!({"engine":engine,"platform":platform,"username":username,"outcome":outcome})
+    }
+
+    fn output(rows: Vec<Value>, checks: Vec<Value>) -> SearchOutput {
+        SearchOutput {
+            rows,
+            unavailable: 0,
+            unfinished: 0,
+            timed_out: false,
+            checks,
+        }
+    }
+
+    #[test]
+    fn engines_reporting_one_account_share_a_row() {
+        let mut first = row("x", "https://x.com/fixture", "native");
+        first["review"] = json!({"label":"likely"});
+        let mut rows = vec![first];
+        let mut other = row("x", "https://twitter.com/fixture", "sherlock");
+        other["profile"]["details"] = json!({"bio":"hello"});
+        merge_rows(
+            &mut rows,
+            vec![
+                other,
+                row(
+                    "wikipedia",
+                    "https://example.org/Special:User/fixture",
+                    "sherlock",
+                ),
+            ],
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["sources"].as_array().unwrap().len(), 2);
+        assert_eq!(rows[0]["evidence"].as_array().unwrap().len(), 2);
+        assert_eq!(rows[0]["profile"]["details"]["bio"], "hello");
+        assert_eq!(rows[0]["review"]["label"], "likely");
+        // The same platform and name is one account even when the engines link to different pages.
+        merge_rows(
+            &mut rows,
+            vec![row(
+                "Wikipedia",
+                "https://example.org/User:fixture",
+                "native",
+            )],
+        );
+        assert_eq!(rows.len(), 2);
+    }
+
+    #[test]
+    fn retry_covers_only_repeatable_failures_and_groups_them() {
+        let checks = [
+            check("native", "GitHub", "a", "rate_limited"),
+            check("native", "GitHub", "b", "blocked"),
+            check("native", "GitLab", "b", "not_found"),
+            check("native", "Steam", "a", "authentication_required"),
+            check("sherlock", "Reddit", "a", "unfinished"),
+        ];
+        let jobs = retry_jobs(&checks, 5, None);
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(jobs[0].request.usernames, ["a", "b"]);
+        assert_eq!(jobs[0].request.platforms, ["GitHub"]);
+        assert!(jobs[1].engine == Engine::Sherlock);
+        assert_eq!(jobs[1].request.platforms, ["Reddit"]);
+    }
+
+    #[test]
+    fn retry_replaces_answers_and_keeps_variant_origin() {
+        let mut rows = Vec::new();
+        let mut blocked = check("native", "X", "fixture", "blocked");
+        blocked["discovery_method"] = json!("handle_variant");
+        blocked["derived_from"] = json!(["fix.ture"]);
+        let mut checks = vec![blocked, check("native", "GitHub", "fixture", "not_found")];
+        let mut answered = check("native", "X", "fixture", "match");
+        answered["discovery_method"] = json!("exact_handle");
+        apply_retry(
+            &mut rows,
+            &mut checks,
+            output(
+                vec![row("x", "https://x.com/fixture", "native")],
+                vec![answered],
+            ),
+        );
+        assert_eq!(checks.len(), 2);
+        assert_eq!(checks[0]["outcome"], "match");
+        assert_eq!(checks[0]["derived_from"], json!(["fix.ture"]));
+        assert_eq!(rows[0]["discovery_method"], "handle_variant");
+        assert_eq!(rows[0]["derived_from"], json!(["fix.ture"]));
+    }
+
+    #[test]
+    fn disagreement_between_engines_is_recorded() {
+        let mut rows = vec![row(
+            "hackernews",
+            "https://news.example/fixture",
+            "sherlock",
+        )];
+        let checks = [check("native", "Hacker News", "fixture", "not_found")];
+        mark_disputes(&mut rows, &checks);
+        assert_eq!(rows[0]["disputed_by"], json!(["native"]));
+        mark_disputes(&mut rows, &[]);
+        assert!(rows[0].get("disputed_by").is_none());
+    }
+
+    #[test]
+    fn a_failed_engine_leaves_visible_retryable_checks() {
+        let job = Job {
+            engine: Engine::Native,
+            request: SearchRequest {
+                usernames: vec!["fixture".into()],
+                platforms: vec!["Not a platform".into()],
+                timeout_seconds: 2,
+            },
+            variants: variants::Mode::Off,
+            calibration: None,
+        };
+        let cancel = AtomicBool::new(false);
+        let (output, failure) = run_job(&job, &cancel, false).unwrap();
+        assert!(failure.unwrap().starts_with("Native Rust: "));
+        assert_eq!(output.checks[0]["outcome"], "engine_failed");
+        assert!(retryable(&output.checks[0]));
+        assert!(run(&[job], &cancel, false).is_err());
+    }
+}

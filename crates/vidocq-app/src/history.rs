@@ -1,8 +1,33 @@
-use rusqlite::{Connection, DatabaseName, OpenFlags, Result, TransactionBehavior, params};
+use rusqlite::{
+    Connection, DatabaseName, OpenFlags, OptionalExtension, Result, TransactionBehavior, params,
+};
 use std::path::Path;
 
-type Record = (i64, String, String, String);
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Record {
+    pub id: i64,
+    pub created: String,
+    pub usernames: String,
+    pub results: String,
+    pub checks: String,
+}
+
+/// List entry without the potentially large result columns.
+pub struct Summary {
+    pub id: i64,
+    pub created: String,
+    pub usernames: String,
+}
+
 const SCHEMA_VERSION: i64 = 1;
+
+fn has_checks(database: &Connection) -> Result<bool> {
+    database.query_row(
+        "SELECT COUNT(*) > 0 FROM pragma_table_info('searches') WHERE name = 'checks'",
+        [],
+        |row| row.get(0),
+    )
+}
 
 pub fn open(path: &Path) -> Result<Connection> {
     let mut database = Connection::open(path)?;
@@ -23,26 +48,79 @@ pub fn open(path: &Path) -> Result<Connection> {
         SCHEMA_VERSION => {}
         _ => return Err(rusqlite::Error::InvalidQuery),
     }
+    // The version stays at 1 because earlier releases ignore this column. Raising it would
+    // lock people out of their history after rolling the app back.
+    if !has_checks(&transaction)? {
+        transaction
+            .execute_batch("ALTER TABLE searches ADD COLUMN checks TEXT NOT NULL DEFAULT '[]'")?;
+    }
     transaction.commit()?;
     Ok(database)
 }
 
-pub fn save(database: &Connection, usernames: &str, results: &str) -> Result<()> {
+pub fn save(database: &Connection, usernames: &str, results: &str, checks: &str) -> Result<i64> {
     database.execute(
-        "INSERT INTO searches(usernames, results) VALUES (?1, ?2)",
-        params![usernames, results],
+        "INSERT INTO searches(usernames, results, checks) VALUES (?1, ?2, ?3)",
+        params![usernames, results, checks],
     )?;
-    Ok(())
+    Ok(database.last_insert_rowid())
+}
+
+/// Returns false when the saved search no longer exists.
+pub fn update(database: &Connection, id: i64, results: &str, checks: &str) -> Result<bool> {
+    let changed = database.execute(
+        "UPDATE searches SET results = ?2, checks = ?3 WHERE id = ?1",
+        params![id, results, checks],
+    )?;
+    Ok(changed == 1)
+}
+
+fn record(row: &rusqlite::Row) -> Result<Record> {
+    Ok(Record {
+        id: row.get(0)?,
+        created: row.get(1)?,
+        usernames: row.get(2)?,
+        results: row.get(3)?,
+        checks: row.get(4)?,
+    })
 }
 
 pub fn list(database: &Connection) -> Result<Vec<Record>> {
-    let mut statement = database
-        .prepare("SELECT id, created, usernames, results FROM searches ORDER BY id DESC")?;
-    statement
+    // Backups written by earlier releases have no checks column.
+    let checks = if has_checks(database)? {
+        "checks"
+    } else {
+        "'[]'"
+    };
+    database
+        .prepare(&format!(
+            "SELECT id, created, usernames, results, {checks} FROM searches ORDER BY id DESC"
+        ))?
+        .query_map([], record)?
+        .collect()
+}
+
+pub fn summaries(database: &Connection) -> Result<Vec<Summary>> {
+    database
+        .prepare("SELECT id, created, usernames FROM searches ORDER BY id DESC")?
         .query_map([], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            Ok(Summary {
+                id: row.get(0)?,
+                created: row.get(1)?,
+                usernames: row.get(2)?,
+            })
         })?
         .collect()
+}
+
+pub fn get(database: &Connection, id: i64) -> Result<Option<Record>> {
+    database
+        .query_row(
+            "SELECT id, created, usernames, results, checks FROM searches WHERE id = ?1",
+            [id],
+            record,
+        )
+        .optional()
 }
 
 pub fn delete(database: &Connection, id: i64) -> Result<()> {
@@ -78,10 +156,12 @@ fn verify(database: &Connection) -> std::result::Result<Vec<Record>, String> {
     }
     let rows = list(database).map_err(|error| error.to_string())?;
     for row in &rows {
-        let result: serde_json::Value =
-            serde_json::from_str(&row.3).map_err(|_| "Invalid history results JSON.")?;
-        if !result.is_array() {
-            return Err("History results must contain an array.".into());
+        for column in [&row.results, &row.checks] {
+            let value: serde_json::Value =
+                serde_json::from_str(column).map_err(|_| "Invalid history results JSON.")?;
+            if !value.is_array() {
+                return Err("History results must contain an array.".into());
+            }
         }
     }
     Ok(rows)
@@ -106,10 +186,17 @@ pub fn backup(database: &Connection, destination: &Path) -> std::result::Result<
 }
 
 fn insert_records(database: &Connection, records: &[Record]) -> Result<()> {
-    let mut statement = database
-        .prepare("INSERT INTO searches(id, created, usernames, results) VALUES (?1, ?2, ?3, ?4)")?;
-    for (id, created, usernames, results) in records {
-        statement.execute(params![id, created, usernames, results])?;
+    let mut statement = database.prepare(
+        "INSERT INTO searches(id, created, usernames, results, checks) VALUES (?1, ?2, ?3, ?4, ?5)",
+    )?;
+    for record in records {
+        statement.execute(params![
+            record.id,
+            record.created,
+            record.usernames,
+            record.results,
+            record.checks
+        ])?;
     }
     Ok(())
 }
@@ -153,7 +240,17 @@ mod tests {
         let path = temp.path().join("history.sqlite");
         let legacy = Connection::open(&path).unwrap();
         legacy.execute_batch("CREATE TABLE searches(id INTEGER PRIMARY KEY, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, usernames TEXT NOT NULL, results TEXT NOT NULL);").unwrap();
-        save(&legacy, "fixture", "[]").unwrap();
+        legacy
+            .execute(
+                "INSERT INTO searches(usernames, results) VALUES ('fixture', '[]')",
+                [],
+            )
+            .unwrap();
+        let old_backup = temp.path().join("old-backup.sqlite");
+        legacy
+            .backup(DatabaseName::Main, &old_backup, None)
+            .unwrap();
+        assert_eq!(read_backup(&old_backup).unwrap()[0].checks, "[]");
         drop(legacy);
         let mut database = open(&path).unwrap();
         let original = list(&database).unwrap();
@@ -164,7 +261,7 @@ mod tests {
         let backup_path = temp.path().join("backup.sqlite");
         backup(&database, &backup_path).unwrap();
         assert!(backup(&database, &backup_path).is_err());
-        save(&database, "newer", "[]").unwrap();
+        save(&database, "newer", "[]", "[]").unwrap();
         let current = list(&database).unwrap();
         let recovery = temp.path().join("recovery.sqlite");
         assert_eq!(restore(&mut database, &backup_path, &recovery).unwrap(), 1);
@@ -175,10 +272,25 @@ mod tests {
     }
 
     #[test]
+    fn saved_searches_can_be_updated_and_reopened() {
+        let temp = tempfile::tempdir().unwrap();
+        let database = open(&temp.path().join("history.sqlite")).unwrap();
+        let id = save(&database, "fixture", "[]", "[]").unwrap();
+        assert!(update(&database, id, r#"[{"a":1}]"#, r#"[{"b":2}]"#).unwrap());
+        let record = get(&database, id).unwrap().unwrap();
+        assert_eq!(record.results, r#"[{"a":1}]"#);
+        assert_eq!(record.checks, r#"[{"b":2}]"#);
+        assert_eq!(summaries(&database).unwrap().len(), 1);
+        delete(&database, id).unwrap();
+        assert!(!update(&database, id, "[]", "[]").unwrap());
+        assert!(get(&database, id).unwrap().is_none());
+    }
+
+    #[test]
     fn invalid_backup_preserves_current_history() {
         let temp = tempfile::tempdir().unwrap();
         let mut database = open(&temp.path().join("history.sqlite")).unwrap();
-        save(&database, "fixture", "[]").unwrap();
+        save(&database, "fixture", "[]", "[]").unwrap();
         let before = list(&database).unwrap();
         let invalid = temp.path().join("bad.sqlite");
         std::fs::write(&invalid, b"invalid database").unwrap();

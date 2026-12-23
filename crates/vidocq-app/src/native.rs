@@ -7,7 +7,9 @@ use std::{
 
 use reqwest::{Url, blocking::Client, redirect::Policy};
 use serde_json::{Value, json};
-use vidocq_core::SearchRequest;
+use vidocq_core::{ProfileDetails, SearchRequest};
+
+use crate::{clock, profile_details};
 
 const CONNECT_SECONDS: u64 = 5;
 const REQUEST_SECONDS: u64 = 12;
@@ -678,11 +680,27 @@ fn status_outcome(
     }
 }
 
-fn probe(client: &Client, platform: Platform, username: &str) -> (&'static str, Option<u16>) {
+fn matched_details(platform: Platform, bytes: &[u8]) -> Option<ProfileDetails> {
+    if html_platform(platform) {
+        profile_details::from_html(platform.name(), std::str::from_utf8(bytes).ok()?)
+    } else {
+        profile_details::from_json(platform.name(), &serde_json::from_slice(bytes).ok()?)
+    }
+}
+
+type Probe = (&'static str, Option<u16>, Option<ProfileDetails>);
+
+fn probe(client: &Client, platform: Platform, username: &str) -> Probe {
     if !platform_valid(platform, username) {
-        return ("unsupported_username", None);
+        return ("unsupported_username", None, None);
     }
     let request = client.get(platform.endpoint(username));
+    // Optional profile fields, kept out of `endpoint` so saved captures stay valid.
+    let request = match platform {
+        Platform::X => request.query(&[("user.fields", "created_at,description,location,url")]),
+        Platform::Wikipedia => request.query(&[("usprop", "registration")]),
+        _ => request,
+    };
     let credential = match platform {
         Platform::X => Some("VIDOCQ_X_BEARER_TOKEN"),
         Platform::LastFm => Some("VIDOCQ_LASTFM_API_KEY"),
@@ -691,10 +709,10 @@ fn probe(client: &Client, platform: Platform, username: &str) -> (&'static str, 
     };
     let request = if let Some(name) = credential {
         let Ok(value) = std::env::var(name) else {
-            return ("authentication_required", None);
+            return ("authentication_required", None, None);
         };
         if value.trim().is_empty() {
-            return ("authentication_required", None);
+            return ("authentication_required", None, None);
         }
         match platform {
             Platform::X => request.bearer_auth(value),
@@ -708,11 +726,12 @@ fn probe(client: &Client, platform: Platform, username: &str) -> (&'static str, 
     let response = request.send();
     let response = match response {
         Ok(response) => response,
-        Err(error) if error.is_timeout() => return ("request_timeout", None),
-        Err(_) => return ("network_error", None),
+        Err(error) if error.is_timeout() => return ("request_timeout", None, None),
+        Err(_) => return ("network_error", None, None),
     };
     let code = response.status().as_u16();
     let headers = response.headers();
+    let mut details = None;
     let outcome = if code == 200
         && !headers
             .get("cf-mitigated")
@@ -727,14 +746,20 @@ fn probe(client: &Client, platform: Platform, username: &str) -> (&'static str, 
             .take(body_limit(platform) + 1)
             .read_to_end(&mut bytes)
         {
-            Ok(_) => decode_response(platform, username, content_type.as_deref(), &bytes),
+            Ok(_) => {
+                let outcome = decode_response(platform, username, content_type.as_deref(), &bytes);
+                if outcome == "match" {
+                    details = matched_details(platform, &bytes);
+                }
+                outcome
+            }
             Err(error) if error.kind() == std::io::ErrorKind::TimedOut => "request_timeout",
             Err(_) => "network_error",
         }
     } else {
         status_outcome(platform, username, code, headers)
     };
-    (outcome, Some(code))
+    (outcome, Some(code), details)
 }
 
 /// Inspect one supplied response artifact. This never requests a remote resource.
@@ -1076,19 +1101,21 @@ fn search_catalog(
                     let client = &client;
                     scope.spawn(move || {
                         let started = Instant::now();
-                        let (outcome, code) = probe(client, platform, username);
-                        (platform, outcome, code, started.elapsed())
+                        let checked_at = clock::now();
+                        let result = probe(client, platform, username);
+                        (platform, result, checked_at, started.elapsed())
                     })
                 })
                 .collect();
             for handle in handles {
-                let (platform, outcome, code, elapsed) =
+                let (platform, (outcome, code, details), checked_at, elapsed) =
                     handle.join().map_err(|_| "Native check failed.")?;
                 checks.push(json!({"platform":platform.name(),"username":username,
-                    "outcome":outcome,"http_status":code,"elapsed_seconds":elapsed.as_secs_f64()}));
+                    "outcome":outcome,"http_status":code,"elapsed_seconds":elapsed.as_secs_f64(),
+                    "checked_at":checked_at,"source_url":platform.endpoint(username).as_str()}));
                 if outcome == "match" {
                     profiles.push(json!({"platform":platform.name(),"username":username,
-                        "url":platform.profile(username)}));
+                        "url":platform.profile(username),"details":details}));
                 } else if outcome != "not_found" {
                     unavailable += 1;
                 }

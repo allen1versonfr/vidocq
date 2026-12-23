@@ -1,4 +1,5 @@
 import contextlib
+from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import re
@@ -165,6 +166,7 @@ def profile_redirect_outcome(response, username):
 
 def check_site(username, name, site, timeout):
     started = monotonic()
+    checked_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     if name == "Instagram":
         outcome, http_status, url = instagram_check(username, timeout)
     else:
@@ -186,6 +188,7 @@ def check_site(username, name, site, timeout):
     check = {
         "platform": name, "username": username, "outcome": outcome,
         "http_status": http_status, "elapsed_seconds": round(monotonic() - started, 3),
+        "checked_at": checked_at, "source_url": url or None,
     }
     if name == "Instagram":
         check["probe"] = "instagram_public_page"

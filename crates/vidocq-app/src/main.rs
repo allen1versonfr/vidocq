@@ -4,6 +4,7 @@ mod account_evidence;
 mod address;
 mod association;
 mod benchmark;
+mod clock;
 mod dashboard;
 mod diagnostics;
 mod directory;
@@ -13,11 +14,14 @@ mod export;
 mod fixture_feedback;
 mod fixture_runner;
 mod history;
+mod investigation;
 mod native;
 mod offline_sources;
 mod phone;
 mod platforms;
+mod profile_details;
 mod reliability;
+mod results;
 mod supplied_evidence;
 mod updater;
 mod variants;
@@ -159,11 +163,12 @@ fn search(
             .as_str()
             .unwrap_or("")
             .to_ascii_lowercase();
-        check["discovery_method"] = json!(if plan.variants.contains_key(&username) {
-            "handle_variant"
+        if let Some(seeds) = plan.variants.get(&username) {
+            check["discovery_method"] = json!("handle_variant");
+            check["derived_from"] = json!(seeds);
         } else {
-            "exact_handle"
-        });
+            check["discovery_method"] = json!("exact_handle");
+        }
     }
     Ok(SearchOutput {
         rows,
@@ -212,16 +217,16 @@ fn smoke(report: &Path) -> Result<(), String> {
     let path = temp.path().join("smoke.sqlite");
     let db = history::open(&path).map_err(|error| error.to_string())?;
     let encoded = json!(rows).to_string();
-    history::save(&db, "vidocqfixture", &encoded).map_err(|error| error.to_string())?;
+    history::save(&db, "vidocqfixture", &encoded, "[]").map_err(|error| error.to_string())?;
     drop(db);
     let mut db = history::open(&path).map_err(|error| error.to_string())?;
     let records = history::list(&db).map_err(|error| error.to_string())?;
-    if records.len() != 1 || records[0].3 != encoded {
+    if records.len() != 1 || records[0].results != encoded {
         return Err("SQLite persistence check failed.".into());
     }
     let backup = temp.path().join("backup.sqlite");
     history::backup(&db, &backup)?;
-    history::delete(&db, records[0].0).map_err(|error| error.to_string())?;
+    history::delete(&db, records[0].id).map_err(|error| error.to_string())?;
     if !history::list(&db)
         .map_err(|error| error.to_string())?
         .is_empty()
@@ -241,6 +246,22 @@ fn smoke(report: &Path) -> Result<(), String> {
         .contains("vidocqfixture")
     {
         return Err("CSV export check failed.".into());
+    }
+    let job = investigation::Job {
+        engine: Engine::Sherlock,
+        request: request.clone(),
+        variants: variants::Mode::Off,
+        calibration: None,
+    };
+    let combined = investigation::run(&[job], &stop, true)?.output;
+    if combined.rows.len() != 1
+        || combined.checks.len() != 1
+        || combined.checks[0]["engine"] != "sherlock"
+        || combined.rows[0]["evidence"][0]["checked_at"]
+            .as_str()
+            .is_none_or(|time| time.len() != 20)
+    {
+        return Err("Combined search did not record when its match was found.".into());
     }
     let variant_request = SearchRequest {
         usernames: vec!["sample.name42".into()],
@@ -309,7 +330,7 @@ fn smoke(report: &Path) -> Result<(), String> {
     if usage["sampled"] != true || usage["peak_resident_bytes"].as_u64().unwrap_or(0) == 0 {
         return Err("Resource sampling did not find the running Vidocq process.".into());
     }
-    std::fs::write(report, json!({"resources":usage,"status":"passed","worker":health["version"],"checks":["bundled catalog","platform checkbox catalogs","offline Sherlock search","normalization","variant provenance","expanded variants","SQLite save/reopen/delete","SQLite backup/restore","CSV export","partial timeout retention","cancellation","resource sampling"]}).to_string())
+    std::fs::write(report, json!({"resources":usage,"status":"passed","worker":health["version"],"checks":["bundled catalog","platform checkbox catalogs","offline Sherlock search","dated match evidence","normalization","variant provenance","expanded variants","SQLite save/reopen/delete","SQLite backup/restore","CSV export","partial timeout retention","cancellation","resource sampling"]}).to_string())
         .map_err(|error| error.to_string())
 }
 
@@ -331,12 +352,14 @@ enum Page {
     Association,
 }
 
-type SearchResult = Result<SearchOutput, String>;
+type SearchResult = Result<investigation::Outcome, String>;
 
 struct Task {
     started: Instant,
-    engine: Engine,
+    engine: String,
     query: String,
+    /// Set for a retry: the saved search that receives the new answers.
+    retry: Option<Option<i64>>,
     cancel: Arc<AtomicBool>,
     message: mpsc::Receiver<SearchResult>,
     thread: thread::JoinHandle<()>,
@@ -346,19 +369,17 @@ struct App {
     page: Page,
     names: String,
     engine: Engine,
+    also_sherlock: bool,
     include_variants: bool,
     expanded_variants: bool,
     typo_variants: bool,
     calibration_path: String,
     platforms: platforms::PlatformPicker,
     timeout: u32,
-    filter: String,
-    descending: bool,
     task: Option<Task>,
-    rows: Vec<Value>,
+    results: results::ResultsPanel,
     db: Option<Connection>,
     status: String,
-    export_path: String,
     backup_path: String,
     restore_path: String,
     restore_confirmed: bool,
@@ -399,20 +420,18 @@ impl App {
         Self {
             page,
             names: String::new(),
-            engine: Engine::Sherlock,
+            engine: Engine::Native,
+            also_sherlock: false,
             include_variants: false,
             expanded_variants: false,
             typo_variants: false,
             calibration_path: String::new(),
             platforms: platforms::PlatformPicker::new(),
             timeout: 10,
-            filter: String::new(),
-            descending: false,
             task: None,
-            rows: Vec::new(),
+            results: results::ResultsPanel::default(),
             db: db.ok(),
             status,
-            export_path: String::new(),
             backup_path: String::new(),
             restore_path: String::new(),
             restore_confirmed: false,
@@ -449,58 +468,104 @@ impl App {
             self.status = "Enter 1–20 valid usernames of up to 100 bytes each.".into();
             return;
         }
-        let platforms = self.platforms.selected(self.engine);
-        if platforms.is_empty() {
-            self.status = "Select at least one supported platform.".into();
+        let engines = self.engines();
+        if engines
+            .iter()
+            .any(|&engine| self.platforms.selected(engine).is_empty())
+        {
+            self.status = "Select at least one supported platform for each engine.".into();
             return;
         }
-        let query = usernames.join(", ");
-        let request = SearchRequest {
-            usernames,
-            platforms,
-            timeout_seconds: self.timeout,
+        let calibration = match self.calibration(&engines) {
+            Ok(calibration) => calibration,
+            Err(error) => {
+                self.status = error;
+                return;
+            }
         };
+        let jobs = engines
+            .into_iter()
+            .map(|engine| investigation::Job {
+                engine,
+                request: SearchRequest {
+                    usernames: usernames.clone(),
+                    platforms: self.platforms.selected(engine),
+                    timeout_seconds: self.timeout,
+                },
+                variants: if !self.include_variants {
+                    variants::Mode::Off
+                } else if self.expanded_variants && self.typo_variants && engine != Engine::Sherlock
+                {
+                    variants::Mode::Typo
+                } else if self.expanded_variants {
+                    variants::Mode::Expanded
+                } else {
+                    variants::Mode::Conservative
+                },
+                calibration: calibration.clone().filter(|_| engine == Engine::Sherlock),
+            })
+            .collect();
+        self.launch(ctx, jobs, usernames.join(", "), None);
+    }
+
+    fn engines(&self) -> Vec<Engine> {
+        if self.engine == Engine::Native && self.also_sherlock {
+            vec![Engine::Native, Engine::Sherlock]
+        } else {
+            vec![self.engine]
+        }
+    }
+
+    fn calibration(&self, engines: &[Engine]) -> Result<Option<reliability::Calibration>, String> {
+        let path = self.calibration_path.trim();
+        if path.is_empty() || !engines.contains(&Engine::Sherlock) {
+            return Ok(None);
+        }
+        reliability::Calibration::load(Path::new(path)).map(Some)
+    }
+
+    fn retry(&mut self, ctx: &egui::Context) {
+        let engines: Vec<_> = investigation::retry_jobs(self.results.checks(), self.timeout, None)
+            .iter()
+            .map(|job| job.engine)
+            .collect();
+        match self.calibration(&engines) {
+            Ok(calibration) => {
+                let jobs = investigation::retry_jobs(
+                    self.results.checks(),
+                    self.timeout,
+                    calibration.as_ref(),
+                );
+                let record = self.results.record();
+                self.launch(ctx, jobs, String::new(), Some(record));
+            }
+            Err(error) => self.status = error,
+        }
+    }
+
+    fn launch(
+        &mut self,
+        ctx: &egui::Context,
+        jobs: Vec<investigation::Job>,
+        query: String,
+        retry: Option<Option<i64>>,
+    ) {
+        let mut names: Vec<_> = jobs.iter().map(|job| job.engine.name()).collect();
+        names.dedup();
+        let engine = names.join(" + ");
         let cancel = Arc::new(AtomicBool::new(false));
         let thread_cancel = Arc::clone(&cancel);
         let (sender, message) = mpsc::channel();
         let repaint = ctx.clone();
-        let engine = self.engine;
-        let calibration = if engine == Engine::Sherlock && !self.calibration_path.trim().is_empty()
-        {
-            match reliability::Calibration::load(Path::new(self.calibration_path.trim())) {
-                Ok(calibration) => Some(calibration),
-                Err(error) => {
-                    self.status = error;
-                    return;
-                }
-            }
-        } else {
-            None
-        };
-        let variant_mode = if !self.include_variants {
-            variants::Mode::Off
-        } else if self.expanded_variants && self.typo_variants && engine != Engine::Sherlock {
-            variants::Mode::Typo
-        } else if self.expanded_variants {
-            variants::Mode::Expanded
-        } else {
-            variants::Mode::Conservative
-        };
         let thread = thread::spawn(move || {
-            let _ = sender.send(search(
-                engine,
-                &request,
-                &thread_cancel,
-                false,
-                variant_mode,
-                calibration.as_ref(),
-            ));
+            let _ = sender.send(investigation::run(&jobs, &thread_cancel, false));
             repaint.request_repaint();
         });
         self.task = Some(Task {
             started: Instant::now(),
             engine,
             query,
+            retry,
             cancel,
             message,
             thread,
@@ -519,38 +584,40 @@ impl App {
         };
         let task = self.task.take().unwrap();
         let _ = task.thread.join();
-        self.diagnostics
-            .record(task.engine, task.started.elapsed(), &result);
-        match result {
-            Ok(SearchOutput {
-                rows,
-                unavailable,
-                unfinished,
-                timed_out,
-                ..
-            }) => {
-                self.status = format!(
-                    "{} matches · {} unavailable checks",
-                    rows.len(),
-                    unavailable
-                );
-                if timed_out {
-                    self.status
-                        .push_str(&format!(" · Timed out with {unfinished} unfinished checks"));
-                }
-                if let Some(database) = &self.db
-                    && let Err(error) =
-                        history::save(database, &task.query, &json!(rows).to_string())
-                {
-                    self.status
-                        .push_str(&format!(" · History save failed ({error})"));
-                }
-                self.rows = rows;
-                if self.page == Page::Search {
-                    self.page = Page::Results;
-                }
+        self.diagnostics.record(
+            &task.engine,
+            task.started.elapsed(),
+            result
+                .as_ref()
+                .map(|outcome| &outcome.output)
+                .map_err(String::as_str),
+        );
+        let outcome = match result {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                self.status = error;
+                return;
             }
-            Err(error) => self.status = error,
+        };
+        let (timed_out, unfinished) = (outcome.output.timed_out, outcome.output.unfinished);
+        let shown = match task.retry {
+            Some(record) => self
+                .results
+                .finish_retry(self.db.as_ref(), record, outcome.output),
+            None => self
+                .results
+                .show_new(self.db.as_ref(), &task.query, outcome.output),
+        };
+        self.status = self.results.summary();
+        if timed_out {
+            self.status
+                .push_str(&format!(" · Timed out with {unfinished} unfinished checks"));
+        }
+        for problem in outcome.failures.into_iter().chain(shown.err()) {
+            self.status.push_str(&format!(" · {problem}"));
+        }
+        if self.page == Page::Search {
+            self.page = Page::Results;
         }
     }
 }
@@ -561,16 +628,16 @@ impl Drop for App {
             task.cancel.store(true, Ordering::Relaxed);
             let _ = task.thread.join();
         }
+        let _ = self.results.flush(self.db.as_ref());
     }
-}
-
-fn field<'a>(row: &'a Value, key: &str) -> &'a str {
-    row["profile"][key].as_str().unwrap_or_default()
 }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.receive();
+        if let Err(error) = self.results.autosave(ctx, self.db.as_ref()) {
+            self.status = error;
+        }
         self.updates.poll(ctx);
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.add_space(9.0);
@@ -622,7 +689,7 @@ impl eframe::App for App {
             }
         });
         egui::CentralPanel::default().show(ctx, |ui| match self.page {
-            Page::Search => {
+            Page::Search => { egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.heading("Username search");
                 ui.label("Usernames");
                 ui.add(
@@ -634,14 +701,13 @@ impl eframe::App for App {
                 egui::ComboBox::from_id_salt("discovery_engine")
                     .selected_text(self.engine.name())
                     .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.engine, Engine::Native, "Native Rust");
                         ui.selectable_value(&mut self.engine, Engine::Sherlock, "Sherlock");
-                        ui.selectable_value(
-                            &mut self.engine,
-                            Engine::Native,
-                            "Native Rust (experimental)",
-                        );
                         ui.selectable_value(&mut self.engine, Engine::Supplemental, "Supplemental API (experimental)");
                     });
+                if self.engine == Engine::Native {
+                    ui.checkbox(&mut self.also_sherlock, "Also run Sherlock and combine the results");
+                }
                 ui.checkbox(
                     &mut self.include_variants,
                     "Check suggested username variants",
@@ -661,106 +727,30 @@ impl eframe::App for App {
                         "Up to four high-priority structural candidates."
                     });
                 }
-                if self.engine == Engine::Sherlock {
+                let engines = self.engines();
+                if engines.contains(&Engine::Sherlock) {
                     ui.label("Optional local site calibration file");
                     ui.add(egui::TextEdit::singleline(&mut self.calibration_path).hint_text("Calibration JSON path"));
                 }
-                self.platforms.show(ui, self.engine);
+                for &engine in &engines {
+                    if engines.len() > 1 {
+                        ui.strong(engine.name());
+                    }
+                    ui.push_id(engine.name(), |ui| self.platforms.show(ui, engine));
+                }
                 if ui
                     .add_enabled(
-                        self.task.is_none() && !self.platforms.selected(self.engine).is_empty(),
+                        self.task.is_none() && engines.iter().all(|&engine| !self.platforms.selected(engine).is_empty()),
                         egui::Button::new("Search"),
                     )
                     .clicked()
                 {
                     self.start(ctx);
                 }
-            }
+            }); }
             Page::Results => {
-                ui.heading("Profile matches");
-                ui.weak("Identity is unverified for every match.");
-                ui.horizontal(|ui| {
-                    ui.text_edit_singleline(&mut self.filter);
-                    if ui
-                        .button(if self.descending {
-                            "Platform Z–A"
-                        } else {
-                            "Platform A–Z"
-                        })
-                        .clicked()
-                    {
-                        self.descending = !self.descending;
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.export_path)
-                            .hint_text("New export file path"),
-                    );
-                    for (label, as_csv) in [("Export JSON", false), ("Export CSV", true)] {
-                        if ui.add_enabled(!self.export_path.trim().is_empty(), egui::Button::new(label)).clicked() {
-                            self.status = export::write(Path::new(self.export_path.trim()), &self.rows, as_csv)
-                                .map(|_| "Results exported.".into())
-                                .unwrap_or_else(|error| error.to_string());
-                        }
-                    }
-                });
-                let filter = self.filter.to_lowercase();
-                let mut order: Vec<_> = (0..self.rows.len())
-                    .filter(|&index| {
-                        ["platform", "username", "url"].iter().any(|key| {
-                            field(&self.rows[index], key)
-                                .to_lowercase()
-                                .contains(&filter)
-                        })
-                    })
-                    .collect();
-                order.sort_by_key(|&index| field(&self.rows[index], "platform"));
-                if self.descending {
-                    order.reverse();
-                }
-                let mut remove = None;
-                egui::ScrollArea::both().show(ui, |ui| {
-                    egui::Grid::new("results")
-                        .striped(true)
-                        .spacing([18.0, 7.0])
-                        .show(ui, |ui| {
-                            for label in ["Platform", "Username", "Engine", "Method", "Profile", ""]
-                            {
-                                ui.strong(label);
-                            }
-                            ui.end_row();
-                            for index in order {
-                                let row = &self.rows[index];
-                                let url = field(row, "url");
-                                ui.label(field(row, "platform"));
-                                ui.label(field(row, "username"));
-                                ui.label(match row["sources"][0]["name"].as_str() {
-                                    Some("native") => "Native Rust",
-                                    Some("supplemental_api") => "Supplemental API",
-                                    Some("sherlock") => "Sherlock",
-                                    _ => "Unknown",
-                                });
-                                ui.label(if row["discovery_method"] == "handle_variant" {
-                                    "Variant"
-                                } else {
-                                    "Exact"
-                                });
-                                ui.horizontal(|ui| {
-                                    ui.hyperlink_to("Open", url);
-                                    if ui.button("Copy URL").clicked() {
-                                        ctx.copy_text(url.into());
-                                    }
-                                });
-                                if ui.small_button("Remove").clicked() {
-                                    remove = Some(index);
-                                }
-                                ui.end_row();
-                            }
-                        });
-                });
-                if let Some(index) = remove {
-                    self.rows.remove(index);
+                if self.results.show(ui, self.task.is_some(), &mut self.status) {
+                    self.retry(ctx);
                 }
             }
             Page::History => {
@@ -785,32 +775,34 @@ impl eframe::App for App {
                         ui.checkbox(&mut self.restore_confirmed, "I want to restore this backup and save a recovery copy.");
                         if ui.add_enabled(self.task.is_none() && self.restore_confirmed && !self.backup_path.trim().is_empty() && !self.restore_path.trim().is_empty(), egui::Button::new("Restore history")).clicked() {
                             self.restore_confirmed = false;
+                            // Save pending notes first so they reach the recovery copy.
+                            let _ = self.results.flush(Some(db));
                             self.status = history::restore(db, Path::new(self.restore_path.trim()), Path::new(self.backup_path.trim()))
+                                .inspect(|_| self.results.detach())
                                 .map(|count| format!("Restored {count} saved searches. Recovery copy created."))
                                 .unwrap_or_else(|error| error);
                         }
                     });
-                    match history::list(db) {
+                    match history::summaries(db) {
                         Ok(records) => {
                             if records.is_empty() {
                                 ui.label("No saved searches.");
                             }
                             egui::ScrollArea::vertical().show(ui, |ui| {
-                                for (id, created, names, results) in records {
+                                for history::Summary { id, created, usernames } in records {
                                     ui.horizontal(|ui| {
-                                        if ui.link(format!("{created}  ·  {names}")).clicked() {
-                                            match serde_json::from_str(&results) {
-                                                Ok(rows) => {
-                                                    self.rows = rows;
-                                                    self.page = Page::Results;
-                                                }
-                                                Err(error) => self.status = error.to_string(),
+                                        if ui.link(format!("{created}  ·  {usernames}")).clicked() {
+                                            match self.results.open(db, id) {
+                                                Ok(()) => self.page = Page::Results,
+                                                Err(error) => self.status = error,
                                             }
                                         }
-                                        if ui.small_button("Delete").clicked()
-                                            && let Err(error) = history::delete(db, id)
-                                        {
-                                            self.status = error.to_string();
+                                        if ui.small_button("Delete").clicked() {
+                                            match history::delete(db, id) {
+                                                Ok(()) if self.results.record() == Some(id) => self.results.detach(),
+                                                Ok(()) => {}
+                                                Err(error) => self.status = error.to_string(),
+                                            }
                                         }
                                     });
                                 }
