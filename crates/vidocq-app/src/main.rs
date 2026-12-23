@@ -17,6 +17,7 @@ mod evaluation;
 mod export;
 mod fixture_feedback;
 mod fixture_runner;
+mod gallery;
 mod history;
 mod investigation;
 mod leads;

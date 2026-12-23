@@ -19,13 +19,15 @@ use regex::Regex;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use crate::{clock, report, web::Window};
+use crate::{clock, gallery, report, web::Window};
 
 /// Enough for nearly every profile, and it keeps a mistake from filling the disk.
 const MOST: usize = 3_000;
 const LARGEST: usize = 60 * 1024 * 1024;
 /// The page counts as finished when nothing new shows up for this long.
 const QUIET: Duration = Duration::from_secs(8);
+/// The same, while the site says that there is more.
+const PATIENT: Duration = Duration::from_secs(20);
 
 pub enum Step {
     NeedsPerson,
@@ -33,7 +35,19 @@ pub enum Step {
     Found(usize),
     /// Photos done, out of all.
     Saved(usize, usize),
+    /// Photos that are tried a second time.
+    Again(usize),
     Done(Result<Summary, String>),
+}
+
+/// A photo that was seen but not saved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Missed {
+    /// The day it was put online, if that is known.
+    pub date: Option<String>,
+    /// Where it can be looked at.
+    pub link: String,
+    pub why: String,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -42,26 +56,41 @@ pub struct Summary {
     pub new: usize,
     /// Saved by an earlier run.
     pub already: usize,
-    pub failed: usize,
+    pub missed: Vec<Missed>,
+    /// Pages of videos, which are not saved.
+    pub videos: Vec<String>,
+    /// Why the list of photos ended too early.
+    pub unseen: Option<String>,
     pub stopped: bool,
 }
 
 impl Summary {
+    pub fn complete(&self) -> bool {
+        self.missed.is_empty() && self.unseen.is_none()
+    }
+
     pub fn describe(&self) -> String {
-        let mut line = match (self.new, self.already) {
-            (0, 0) if self.failed == 0 => return "No photos were found on this page.".into(),
-            (0, 0) => String::new(),
-            (0, _) => format!("No new photos. You already have {}.", self.already),
-            (new, 0) => format!("Saved {new} photos."),
-            (new, old) => format!("Saved {new} new photos. You already had {old}."),
+        let photos = |count: usize, kind: &str| match count {
+            1 => format!("1 {kind}photo"),
+            _ => format!("{count} {kind}photos"),
         };
-        if self.failed > 0 {
-            line += &format!(" {} could not be saved.", self.failed);
+        let mut line = match (self.new, self.already) {
+            (0, 0) if self.missed.is_empty() => "No photos were found on this page.".into(),
+            (0, 0) => "No photos were saved.".into(),
+            (0, _) => format!("No new photos. You already have {}.", self.already),
+            (new, 0) => format!("Saved {}.", photos(new, "")),
+            (new, old) => format!("Saved {}. You already had {old}.", photos(new, "new ")),
+        };
+        if !self.missed.is_empty() {
+            line += &format!(" Missed {}.", photos(self.missed.len(), ""));
         }
-        if self.stopped {
+        if let Some(why) = &self.unseen {
+            line += &format!(" There are more that Vidocq couldn't see. {why}.");
+        }
+        if self.stopped && self.unseen.is_none() {
             line += " You stopped early, so there may be more.";
         }
-        line.trim().to_owned()
+        line
     }
 }
 
@@ -117,6 +146,65 @@ struct Photo {
     key: String,
     /// The original first, then the size on the page.
     urls: Vec<String>,
+    /// The page of this one photo.
+    link: Option<String>,
+}
+
+impl Photo {
+    fn missed(&self, why: String) -> Missed {
+        Missed {
+            date: uploaded(&self.key),
+            link: self.link.clone().unwrap_or_else(|| self.urls[0].clone()),
+            why,
+        }
+    }
+}
+
+/// Everything seen so far, each photo once.
+#[derive(Default)]
+struct Seen {
+    ids: HashSet<String>,
+    photos: Vec<Photo>,
+    /// Posts that came without the address of their photo.
+    bare: Vec<gallery::Post>,
+    videos: Vec<String>,
+    /// Whether the site says that there is more. Not every page tells.
+    more: Option<bool>,
+}
+
+impl Seen {
+    fn add(&mut self, photo: Photo) {
+        let id = number(&photo.key).unwrap_or(&photo.key).to_owned();
+        if self.ids.insert(id) {
+            self.photos.push(photo);
+        } else if photo.link.is_some()
+            && let Some(known) = self.photos.iter_mut().find(|other| other.key == photo.key)
+        {
+            known.link = photo.link;
+        }
+    }
+
+    fn add_part(&mut self, part: gallery::Part) {
+        self.more = Some(part.more);
+        for post in part.posts {
+            if post.video
+                && let Some(link) = &post.link
+                && !self.videos.contains(link)
+            {
+                self.videos.push(link.clone());
+            }
+            match post.photo.as_deref().and_then(photo) {
+                Some(photo) => self.add(Photo {
+                    link: post.link,
+                    ..photo
+                }),
+                None if !post.video && !self.bare.iter().any(|other| other.id == post.id) => {
+                    self.bare.push(post);
+                }
+                None => {}
+            }
+        }
+    }
 }
 
 /// Sites resize photos with a prefix or a query. The last part of the path stays the same.
@@ -141,6 +229,10 @@ fn photo(url: &str) -> Option<Photo> {
         }
         None => path,
     };
+    // Pictures of the site itself, such as the ones in its menu.
+    if path.starts_with("static-assets/") {
+        return None;
+    }
     urls.push(plain.clone());
     if shown != plain {
         urls.push(shown);
@@ -148,15 +240,20 @@ fn photo(url: &str) -> Option<Photo> {
     Some(Photo {
         key: path.to_owned(),
         urls,
+        link: None,
     })
 }
 
-/// VSCO numbers photos with 24 digits that begin with the upload time.
+/// VSCO numbers photos with 24 digits.
+fn number(key: &str) -> Option<&str> {
+    key.rsplit('/')
+        .nth(1)
+        .filter(|part| part.len() == 24 && part.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+/// The number begins with the upload time.
 fn uploaded(key: &str) -> Option<String> {
-    let folder = key.rsplit('/').nth(1)?;
-    if folder.len() != 24 || !folder.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
+    let folder = number(key)?;
     let seconds = i64::from_str_radix(&folder[..8], 16).ok()?;
     // VSCO opened in 2011.
     (seconds > 1_293_840_000 && seconds.unsigned_abs() <= clock::unix())
@@ -195,11 +292,13 @@ fn look(pattern: &str) -> String {
         r#"(() => {{
     const page = document.documentElement.outerHTML
         .replace(/\\u002F/gi, "/").replace(/\\\//g, "/").replace(/&amp;/g, "&");
-    const found = [...new Set(page.match(new RegExp({}, "g")) || [])];
+    const found = [...new Set(page.match(new RegExp({}, "gi")) || [])];
     const more = [...document.querySelectorAll("button")]
         .find(button => /^(load|show|see|view) more/i.test(button.innerText.trim()) && !button.disabled);
     if (more) more.click();
-    window.scrollTo(0, document.documentElement.scrollHeight);
+    // Pages notice the end only when it comes into view, so leave it and come back.
+    window.scrollBy(0, -600);
+    setTimeout(() => window.scrollTo(0, document.documentElement.scrollHeight), 250);
     return found;
 }})()"#,
         json!(pattern)
@@ -217,6 +316,8 @@ fn save(
 ) -> Result<Summary, String> {
     Regex::new(pattern).map_err(|error| error.to_string())?;
     let mut window = Window::open(page, cancel)?;
+    window.listen(gallery::LIST)?;
+    let mut asked = false;
     let state = window.settle(cancel, &|| tell(Step::NeedsPerson))?;
     if state.code == 404 {
         return Err("This profile doesn't exist any more".into());
@@ -224,74 +325,193 @@ fn save(
     if state.code >= 400 {
         return Err(format!("The site answered with error {}", state.code));
     }
-    let (mut keys, mut photos) = (HashSet::new(), Vec::new());
+    let mut seen = Seen::default();
+    if let Some(part) = gallery::from_page(&state.html) {
+        seen.add_part(part);
+        tell(Step::Found(seen.photos.len()));
+    }
     let mut last_new = Instant::now();
+    let mut blocked = false;
+    let mut told = 0;
+    let mut left = false;
     let script = look(pattern);
-    while last_new.elapsed() < QUIET
-        && photos.len() < MOST
-        && !enough.load(Ordering::Relaxed)
-        && !cancel.load(Ordering::Relaxed)
-    {
-        let found = window.eval(&script)?;
-        let before = photos.len();
-        for url in found.as_array().into_iter().flatten() {
-            if let Some(photo) = url.as_str().and_then(photo)
-                && keys.insert(photo.key.clone())
-            {
-                photos.push(photo);
+    let stop = || enough.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed);
+    'looking: while seen.photos.len() < MOST && !stop() {
+        let quiet = if seen.more == Some(true) {
+            PATIENT
+        } else {
+            QUIET
+        };
+        if last_new.elapsed() > quiet {
+            break;
+        }
+        for url in window.eval(&script)?.as_array().into_iter().flatten() {
+            if let Some(photo) = url.as_str().and_then(photo) {
+                seen.add(photo);
             }
         }
-        if photos.len() > before {
+        for reply in window.heard()? {
+            if let Some(part) = gallery::from_answer(&reply.text) {
+                blocked = false;
+                seen.add_part(part);
+            } else if matches!(reply.code, 403 | 429 | 503) && !blocked {
+                blocked = true;
+                // The site may want to know that a person is there. That question only
+                // shows when its answer is opened as a page, so the user can answer it.
+                if !asked {
+                    if !answer_question(&mut window, &reply.url, page, enough, tell)? {
+                        // Save what was found.
+                        left = true;
+                        break 'looking;
+                    }
+                    last_new = Instant::now();
+                }
+                asked = true;
+            }
+        }
+        if seen.photos.len() > told {
+            told = seen.photos.len();
             last_new = Instant::now();
-            tell(Step::Found(photos.len()));
+            tell(Step::Found(told));
         }
         thread::sleep(Duration::from_millis(900));
     }
+    let stopped = stop() || seen.photos.len() >= MOST;
+    let unseen = (blocked || !stopped && seen.more == Some(true)).then(|| {
+        if blocked {
+            "The site stopped showing its list. Wait a while and try again"
+        } else {
+            "The page stopped loading before the end. Try again"
+        }
+        .to_owned()
+    });
+    let missed = seen
+        .bare
+        .iter()
+        .filter(|post| !seen.ids.contains(&post.id))
+        .map(|post| Missed {
+            date: None,
+            link: post.link.clone().unwrap_or_else(|| page.to_owned()),
+            why: "The site didn't say where the photo is".into(),
+        })
+        .collect();
     let mut summary = Summary {
         folder: folder.to_owned(),
-        stopped: enough.load(Ordering::Relaxed) || photos.len() >= MOST,
+        missed,
+        videos: seen.videos,
+        unseen,
+        stopped,
         ..Summary::default()
     };
-    if photos.is_empty() {
+    if seen.photos.is_empty() {
         return Ok(summary);
     }
+    if left {
+        // The page with the question lets nothing else load. An empty one does.
+        // Browsers keep an empty page away from this computer, where the made-up site is.
+        let empty = match page.strip_suffix("/profile") {
+            Some(site) if cfg!(test) => format!("{site}/empty"),
+            _ => "about:blank".to_owned(),
+        };
+        window.go(&empty)?;
+        for _ in 0..20 {
+            if window.eval("location.href")? == empty.as_str() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
+    }
+    let made = !folder.exists();
     std::fs::create_dir_all(folder)
         .map_err(|error| format!("The folder could not be made ({error})"))?;
-    let all = photos.len();
-    for (index, photo) in photos.iter().enumerate() {
+    let all = seen.photos.len();
+    let mut failed = Vec::new();
+    for (index, photo) in seen.photos.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             summary.stopped = true;
             break;
         }
-        let stem = file_stem(&photo.key);
-        if existing(folder, &stem).is_some() {
+        if existing(folder, &file_stem(&photo.key)).is_some() {
             summary.already += 1;
+        } else if fetch(&mut window, photo, folder)?.is_ok() {
+            summary.new += 1;
         } else {
-            let loaded = photo.urls.iter().find_map(|url| {
-                let bytes = window.load(url, LARGEST)?;
-                extension(&bytes).map(|end| (bytes, end))
-            });
-            match loaded {
-                Some((bytes, end)) => {
-                    // A half-written file must never look like a saved photo.
-                    let part = folder.join(format!("{stem}.part"));
-                    std::fs::write(&part, bytes)
-                        .and_then(|()| std::fs::rename(&part, folder.join(format!("{stem}.{end}"))))
-                        .map_err(|error| format!("A photo could not be written ({error})"))?;
-                    summary.new += 1;
-                }
-                None => summary.failed += 1,
-            }
+            failed.push(photo);
         }
         tell(Step::Saved(index + 1, all));
     }
-    write_index(title, page, folder)
+    if !failed.is_empty() && !cancel.load(Ordering::Relaxed) {
+        // One more chance, after a pause for a site that is busy.
+        tell(Step::Again(failed.len()));
+        thread::sleep(Duration::from_secs(3));
+    }
+    for photo in failed {
+        let result = if cancel.load(Ordering::Relaxed) {
+            Err("You stopped it".into())
+        } else {
+            fetch(&mut window, photo, folder)?
+        };
+        match result {
+            Ok(()) => summary.new += 1,
+            Err(why) => summary.missed.push(photo.missed(why)),
+        }
+    }
+    if summary.new + summary.already == 0 {
+        if made {
+            // Only removes an empty folder.
+            let _ = std::fs::remove_dir(folder);
+        }
+        return Ok(summary);
+    }
+    write_index(title, page, folder, &summary)
         .map_err(|error| format!("The photos are saved, but not their list ({error})"))?;
     Ok(summary)
 }
 
+/// Opens an answer that was refused, so the user can answer the site's question, and goes
+/// back to the profile. Returns whether that worked.
+fn answer_question(
+    window: &mut Window,
+    refused: &str,
+    page: &str,
+    stop: &AtomicBool,
+    tell: &dyn Fn(Step),
+) -> Result<bool, String> {
+    window.go(refused)?;
+    if window.settle(stop, &|| tell(Step::NeedsPerson)).is_err() {
+        return Ok(false);
+    }
+    window.go(page)?;
+    Ok(window.settle(stop, &|| tell(Step::NeedsPerson)).is_ok())
+}
+
+/// Loads one photo and writes it. The inner error says why the site didn't give it.
+fn fetch(window: &mut Window, photo: &Photo, folder: &Path) -> Result<Result<(), String>, String> {
+    let mut problem = None;
+    for url in &photo.urls {
+        let loaded = window.load(url, LARGEST).and_then(|bytes| {
+            let end = extension(&bytes).ok_or("The site sent something that isn't a photo")?;
+            Ok((bytes, end))
+        });
+        match loaded {
+            Ok((bytes, end)) => {
+                let stem = file_stem(&photo.key);
+                // A half-written file must never look like a saved photo.
+                let part = folder.join(format!("{stem}.part"));
+                std::fs::write(&part, bytes)
+                    .and_then(|()| std::fs::rename(&part, folder.join(format!("{stem}.{end}"))))
+                    .map_err(|error| format!("A photo could not be written ({error})"))?;
+                return Ok(Ok(()));
+            }
+            // The first address is the best one, so its problem says the most.
+            Err(why) => problem = problem.or(Some(why)),
+        }
+    }
+    Ok(Err(problem.unwrap_or_else(|| "It has no address".into())))
+}
+
 /// A page with all photos in the folder, their fingerprints and where they came from.
-fn write_index(title: &str, page: &str, folder: &Path) -> std::io::Result<()> {
+fn write_index(title: &str, page: &str, folder: &Path, summary: &Summary) -> std::io::Result<()> {
     let mut names = BTreeSet::new();
     for entry in std::fs::read_dir(folder)? {
         let name = entry?.file_name().to_string_lossy().into_owned();
@@ -320,7 +540,49 @@ fn write_index(title: &str, page: &str, folder: &Path) -> std::io::Result<()> {
              <figcaption>{name}<br>{hash}</figcaption></figure>"
         );
     }
+    out += &not_saved(summary);
     std::fs::write(folder.join("All photos.html"), out)
+}
+
+/// What the last run could not save, with links to look at it on the site.
+fn not_saved(summary: &Summary) -> String {
+    let link = |url: &str, text: &str| {
+        format!(
+            "<a href=\"{0}\">{1}</a>",
+            report::escape(url),
+            report::escape(text)
+        )
+    };
+    let mut out = String::new();
+    if !summary.missed.is_empty() {
+        out += &format!("<h2>Missed photos: {}</h2><ul>", summary.missed.len());
+        for missed in &summary.missed {
+            let date = missed.date.as_deref().unwrap_or("Unknown date");
+            out += &format!(
+                "<li>{}: {}</li>",
+                link(&missed.link, date),
+                report::escape(&missed.why)
+            );
+        }
+        out += "</ul>";
+    }
+    if let Some(why) = &summary.unseen {
+        out += &format!(
+            "<p>There are more photos that Vidocq couldn't see. {}.</p>",
+            report::escape(why)
+        );
+    }
+    if !summary.videos.is_empty() {
+        out += &format!(
+            "<h2>Videos, which are not saved: {}</h2><ul>",
+            summary.videos.len()
+        );
+        for video in &summary.videos {
+            out += &format!("<li>{}</li>", link(video, video));
+        }
+        out += "</ul>";
+    }
+    out
 }
 
 #[cfg(test)]
@@ -340,6 +602,7 @@ mod tests {
         assert_eq!(resized.urls[0], small.urls[0]);
         assert_eq!(uploaded(&small.key).as_deref(), Some("2019-07-21"));
         assert!(file_stem(&small.key).starts_with("2019-07-21 "));
+        assert!(photo("https://img.vsco.co/static-assets/ai-lab/info/restore.png").is_none());
         assert_eq!(uploaded("a/zzz/photo.jpg"), None);
         assert_eq!(uploaded("a/ffffffffffffffffffffffff/photo.jpg"), None);
     }
@@ -354,105 +617,289 @@ mod tests {
         assert_eq!(pattern.find_iter(page).count(), 2);
     }
 
+    fn missed(date: Option<&str>) -> Missed {
+        Missed {
+            date: date.map(str::to_owned),
+            link: "https://vsco.co/fixture/media/1?a=1&b=2".into(),
+            why: "The site refused to give it (error 403)".into(),
+        }
+    }
+
     #[test]
     fn the_result_is_told_in_plain_words() {
         let summary = |new, already, failed| Summary {
             new,
             already,
-            failed,
+            missed: vec![missed(None); failed],
             ..Summary::default()
         };
+        for ((new, already, failed), line) in [
+            ((0, 0, 0), "No photos were found on this page."),
+            ((0, 4, 0), "No new photos. You already have 4."),
+            ((1, 0, 0), "Saved 1 photo."),
+            (
+                (2, 4, 1),
+                "Saved 2 new photos. You already had 4. Missed 1 photo.",
+            ),
+            ((0, 0, 3), "No photos were saved. Missed 3 photos."),
+        ] {
+            assert_eq!(summary(new, already, failed).describe(), line);
+        }
+        let cut = Summary {
+            new: 14,
+            unseen: Some("The fixture stopped".into()),
+            ..Summary::default()
+        };
+        assert!(!cut.complete());
         assert_eq!(
-            summary(0, 0, 0).describe(),
-            "No photos were found on this page."
+            cut.describe(),
+            "Saved 14 photos. There are more that Vidocq couldn't see. The fixture stopped."
         );
-        assert_eq!(
-            summary(0, 4, 0).describe(),
-            "No new photos. You already have 4."
-        );
-        assert_eq!(
-            summary(2, 4, 1).describe(),
-            "Saved 2 new photos. You already had 4. 1 could not be saved."
-        );
-        assert_eq!(summary(0, 0, 3).describe(), "3 could not be saved.");
     }
 
-    /// A made-up site on this computer: first a question, then photos that load in parts.
-    fn made_up_site() -> u16 {
+    #[test]
+    fn the_list_of_photos_names_what_is_missing() {
+        assert_eq!(not_saved(&Summary::default()), "");
+        let list = not_saved(&Summary {
+            missed: vec![missed(Some("2019-07-21"))],
+            videos: vec!["https://vsco.co/fixture/media/2".into()],
+            ..Summary::default()
+        });
+        assert!(list.contains("Missed photos: 1"));
+        assert!(list.contains("2019-07-21"));
+        assert!(list.contains("a=1&amp;b=2"));
+        assert!(list.contains("not saved: 1"));
+    }
+
+    /// The number of a made-up post.
+    fn post(number: usize) -> String {
+        format!("5d34b93ef6324330307{number:05x}")
+    }
+
+    /// Eight posts at a time, the way VSCO lists them. Post 3 is a video without a still,
+    /// post 5 is gone and post 6 has no address.
+    fn part_of_list(port: u16, from: usize) -> String {
+        let posts: Vec<_> = (from..from + 8)
+            .map(|number| {
+                let id = post(number);
+                let link = format!("http://vsco.co/fixture/media/{id}");
+                if number == 3 {
+                    return json!({"type": "video", "video": {"_id": id, "permalink": link}});
+                }
+                let name = if number == 5 { "gone" } else { "photo" };
+                let photo = match number {
+                    6 => serde_json::Value::Null,
+                    _ => json!(format!("127.0.0.1:{port}/photo/{id}/{name}.png")),
+                };
+                json!({"type": "image", "image": {"_id": id, "permalink": link,
+                    "responsive_url": photo}})
+            })
+            .collect();
+        let cursor = if from < 16 { "more" } else { "" };
+        json!({"media": posts, "next_cursor": cursor}).to_string()
+    }
+
+    /// A made-up site on this computer that works like VSCO: first a question, then photos
+    /// that load in parts from a list. Its photos may be used by every site, but not
+    /// together with cookies. `limit` is how much of the list it gives before it refuses.
+    fn made_up_site(limit: usize) -> u16 {
         use std::io::{Read, Write};
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = server.local_addr().unwrap().port();
         thread::spawn(move || {
             for stream in server.incoming() {
                 let mut stream = stream.unwrap();
-                let mut request = [0; 4096];
-                let size = stream.read(&mut request).unwrap_or(0);
-                let request = String::from_utf8_lossy(&request[..size]).into_owned();
-                let path = request.split(' ').nth(1).unwrap_or("/").to_owned();
-                let (status, kind, body) = if path.starts_with("/photo/") {
-                    let number = path.bytes().map(u32::from).sum::<u32>() as u8;
-                    let mut bytes = std::io::Cursor::new(Vec::new());
-                    image::RgbImage::from_pixel(8, 8, image::Rgb([number; 3]))
-                        .write_to(&mut bytes, image::ImageFormat::Png)
-                        .unwrap();
-                    ("200 OK", "image/png", bytes.into_inner())
-                } else if path == "/profile" {
-                    let body = "<title>Just a moment...</title><script>\
-                        setTimeout(() => location = '/profile?person', 2500)</script>";
-                    ("403 Forbidden", "text/html", body.into())
-                } else if path == "/profile?person" {
-                    let body = format!(
-                        "<title>Fixture</title><div id=a></div><button>Load more</button><script>\
-                         let n = 0; const add = () => {{ if (n < 9) for (let i = 0; i < 3; i++) \
-                         a.innerHTML += `<img src=\"http://127.0.0.1:{port}/photo/${{n++}}.png?w=10\">` }};\
-                         add(); document.querySelector('button').onclick = add;</script>"
+                thread::spawn(move || {
+                    let mut request = [0; 4096];
+                    let size = stream.read(&mut request).unwrap_or(0);
+                    let request = String::from_utf8_lossy(&request[..size]).into_owned();
+                    let path = request.split(' ').nth(1).unwrap_or("/").to_owned();
+                    let from = path
+                        .rsplit_once("from=")
+                        .and_then(|(_, from)| from.parse::<usize>().ok());
+                    let (status, kind, body) = if path.starts_with("/photo/")
+                        && !path.contains("gone")
+                    {
+                        let number = path.bytes().map(u32::from).sum::<u32>() as u8;
+                        let mut bytes = std::io::Cursor::new(Vec::new());
+                        image::RgbImage::from_pixel(8, 8, image::Rgb([number; 3]))
+                            .write_to(&mut bytes, image::ImageFormat::Png)
+                            .unwrap();
+                        ("200 OK", "image/png", bytes.into_inner())
+                    } else if path == "/profile" {
+                        let body = "<title>Just a moment...</title><script>\
+                            setTimeout(() => location = '/profile?person', 1500)</script>";
+                        ("403 Forbidden", "text/html", body.into())
+                    } else if path == "/profile?person" {
+                        // The page only draws the photos of the list it has.
+                        let body = format!(
+                            "<title>Fixture</title><body style='height:3000px'><div id=a></div>\
+                             <script>let n = 0, busy = false; const add = async () => {{\
+                             if (busy || n > 16) return; busy = true;\
+                             const r = await fetch('/api/3.0/medias/profile?from=' + n);\
+                             if (r.ok) {{ n += 8; for (const m of (await r.json()).media)\
+                             if (m.image?.responsive_url) a.innerHTML += \
+                             `<img src=\"http://${{m.image.responsive_url}}?w=10\">` }}\
+                             busy = false }}; add(); onscroll = add;</script>\
+                             <!-- {port} -->"
+                        );
+                        ("200 OK", "text/html", body.into_bytes())
+                    } else if path == "/gone" {
+                        let base = format!("http://127.0.0.1:{port}/nothing");
+                        let body = format!(
+                            "<title>Fixture</title><script>window.__PRELOADED_STATE__ = \
+                             {{\"medias\":{{\"bySiteId\":{{\"1\":{{\"medias\":[\
+                             {{\"type\":\"image\",\"image\":\"a\"}},{{\"type\":\"image\",\"image\":\"b\"}}],\
+                             \"nextCursor\":\"\"}}}}}},\"entities\":{{\"images\":{{\
+                             \"a\":{{\"responsiveUrl\":\"{base}/a.png\"}},\
+                             \"b\":{{\"responsiveUrl\":\"{base}/b.png\"}}}}}}}}</script>"
+                        );
+                        ("200 OK", "text/html", body.into_bytes())
+                    } else if let Some(from) = from {
+                        if from < limit {
+                            let body = part_of_list(port, from);
+                            ("200 OK", "application/json", body.into_bytes())
+                        } else {
+                            // Like the real question, it lets nothing else load.
+                            let body = "<meta http-equiv='Content-Security-Policy' \
+                                content=\"default-src 'none'\"><title>Just a moment...</title>"
+                                .into();
+                            ("403 Forbidden", "text/html", body)
+                        }
+                    } else {
+                        ("404 Not Found", "text/plain", Vec::new())
+                    };
+                    let head = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\
+                         Access-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+                        body.len()
                     );
-                    ("200 OK", "text/html", body.into_bytes())
-                } else {
-                    ("404 Not Found", "text/plain", Vec::new())
-                };
-                let head = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = stream.write_all(head.as_bytes());
-                let _ = stream.write_all(&body);
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(&body);
+                });
             }
         });
         port
     }
 
+    /// The page is "localhost" and its photos are on "127.0.0.1", so they are two sites.
+    /// Once photos were found, nobody answers any more.
+    fn run(port: u16, target: &Path) -> Summary {
+        let (asked, found) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
+        let enough = AtomicBool::new(false);
+        let result = save(
+            "Fixture",
+            &format!("http://localhost:{port}/profile"),
+            &format!(r"http://127\.0\.0\.1:{port}/photo/[0-9a-f]+/[a-z]+\.png"),
+            target,
+            &AtomicBool::new(false),
+            &enough,
+            &|step| match step {
+                Step::NeedsPerson if found.get() => enough.store(true, Ordering::Relaxed),
+                Step::NeedsPerson => asked.set(true),
+                Step::Found(_) => found.set(true),
+                _ => {}
+            },
+        )
+        .unwrap();
+        assert!(asked.get(), "the question was not noticed");
+        result
+    }
+
     #[test]
     #[ignore = "opens a browser window on a made-up site on this computer"]
-    fn live_window_saves_every_photo_once() {
-        let port = made_up_site();
+    fn live_window_saves_every_photo_once_and_names_the_missing_ones() {
+        let port = made_up_site(99);
         let folder = tempfile::tempdir().unwrap();
         let target = folder.path().join("Fixture");
-        let run = |cancel: &AtomicBool| {
-            let asked = std::cell::Cell::new(false);
-            let result = save(
-                "Fixture",
-                &format!("http://127.0.0.1:{port}/profile"),
-                &format!(r"http://127\.0\.0\.1:{port}/photo/\d+\.png"),
-                &target,
-                cancel,
-                &AtomicBool::new(false),
-                &|step| {
-                    if matches!(step, Step::NeedsPerson) {
-                        asked.set(true);
-                    }
-                },
-            )
-            .unwrap();
-            assert!(asked.get(), "the question was not noticed");
-            result
-        };
-        let first = run(&AtomicBool::new(false));
-        assert_eq!((first.new, first.already, first.failed), (9, 0, 0));
-        let second = run(&AtomicBool::new(false));
-        assert_eq!((second.new, second.already, second.failed), (0, 9, 0));
+        // 24 posts: 21 photos, one video, one photo that is gone and one without address.
+        let first = run(port, &target);
+        assert_eq!((first.new, first.already), (21, 0));
+        assert_eq!(first.unseen, None);
+        assert_eq!(
+            first.videos,
+            [format!("https://vsco.co/fixture/media/{}", post(3))]
+        );
+        let links: Vec<_> = first.missed.iter().map(|missed| &missed.link).collect();
+        assert_eq!(links.len(), 2);
+        assert!(links[0].ends_with(&post(6)), "{links:?}");
+        assert!(links[1].contains(&post(5)), "{links:?}");
+        assert!(first.missed[1].why.contains("any more"));
+        let second = run(port, &target);
+        assert_eq!((second.new, second.already), (0, 21));
         let list = std::fs::read_to_string(target.join("All photos.html")).unwrap();
-        assert_eq!(list.matches("<figure>").count(), 9);
-        assert_eq!(std::fs::read_dir(&target).unwrap().count(), 10);
+        assert_eq!(list.matches("<figure>").count(), 21);
+        assert!(list.contains("Missed photos: 2"));
+        assert_eq!(std::fs::read_dir(&target).unwrap().count(), 22);
+    }
+
+    #[test]
+    #[ignore = "opens a browser window on a made-up site on this computer"]
+    fn live_window_says_when_the_list_was_cut_off() {
+        let folder = tempfile::tempdir().unwrap();
+        let result = run(made_up_site(8), &folder.path().join("Fixture"));
+        assert_eq!(result.new, 5, "{result:?}");
+        assert!(result.unseen.is_some(), "{result:?}");
+        assert!(!result.complete());
+    }
+
+    #[test]
+    #[ignore = "opens a browser window on a made-up site on this computer"]
+    fn live_window_leaves_nothing_behind_when_no_photo_could_be_saved() {
+        let folder = tempfile::tempdir().unwrap();
+        let target = folder.path().join("Fixture");
+        let (never, enough) = (AtomicBool::new(false), AtomicBool::new(false));
+        let port = made_up_site(99);
+        // Every address leads to a file that isn't there.
+        let result = save(
+            "Fixture",
+            &format!("http://localhost:{port}/gone"),
+            r"http://nowhere/[a-z]+\.png",
+            &target,
+            &never,
+            &enough,
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!((result.new, result.missed.len()), (0, 2), "{result:?}");
+        assert!(!target.exists());
+    }
+
+    #[test]
+    #[ignore = "opens a browser window on the real VSCO, on the public gallery of NASA"]
+    fn live_vsco_saves_a_public_gallery() {
+        let site = crate::sites::find("VSCO").unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let (never, enough) = (AtomicBool::new(false), AtomicBool::new(false));
+        let (found, began) = (std::cell::Cell::new(0), Instant::now());
+        let summary = save(
+            "VSCO - nasa",
+            &site.profile("nasa"),
+            site.photos.as_deref().unwrap(),
+            &folder.path().join("nasa"),
+            &never,
+            &enough,
+            &|step| {
+                let at = began.elapsed().as_secs_f32();
+                match step {
+                    Step::Found(count) => {
+                        found.set(count);
+                        println!("{at:.1} s: {count} found");
+                    }
+                    Step::NeedsPerson => {
+                        println!("{at:.1} s: needs a person");
+                        // Nobody may be there to answer, so save what the page itself lists.
+                        enough.store(found.get() > 0, Ordering::Relaxed);
+                    }
+                    Step::Saved(count, all) => println!("{at:.1} s: {count} of {all} done"),
+                    Step::Again(count) => println!("{at:.1} s: {count} once more"),
+                    Step::Done(_) => {}
+                }
+            },
+        )
+        .unwrap();
+        println!("{} {:#?}", summary.describe(), summary.missed);
+        assert!(summary.new > 0);
+        assert!(summary.missed.is_empty());
     }
 }

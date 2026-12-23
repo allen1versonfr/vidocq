@@ -120,30 +120,108 @@ pub struct ResultsPanel {
     clues: Vec<Vec<String>>,
     stale: bool,
     saving: Option<Saving>,
+    saved: Option<SavedPhotos>,
 }
 
 /// Photos of one profile that are being saved.
 pub struct Saving {
     run: photos::Run,
+    site: &'static sites::Site,
+    username: String,
     line: String,
     looking: bool,
 }
 
 impl Saving {
     /// Asks for a folder first. Nothing starts without one.
-    pub fn start(ctx: &egui::Context, site: &sites::Site, username: &str) -> Option<Self> {
+    pub fn start(ctx: &egui::Context, site: &'static sites::Site, username: &str) -> Option<Self> {
+        let title = dialogs::folder_name(&format!("{} - {username}", site.name));
+        site.photos.as_ref()?;
+        Self::run(ctx, site, username, dialogs::folder()?.join(title))
+    }
+
+    fn run(
+        ctx: &egui::Context,
+        site: &'static sites::Site,
+        username: &str,
+        folder: std::path::PathBuf,
+    ) -> Option<Self> {
         let pattern = site.photos.clone()?;
         let title = format!("{} - {username}", site.name);
-        let folder = dialogs::folder()?.join(dialogs::folder_name(&title));
         let page = site.profile(username);
         let repaint = ctx.clone();
         Some(Self {
             run: photos::start(title, page, pattern, folder, move || {
                 repaint.request_repaint();
             }),
+            site,
+            username: username.to_owned(),
             line: "Opening the profile in a browser window…".into(),
             looking: true,
         })
+    }
+}
+
+/// How saving photos ended, with what was missed.
+pub struct SavedPhotos {
+    summary: photos::Summary,
+    site: &'static sites::Site,
+    username: String,
+}
+
+impl SavedPhotos {
+    /// Lists every missed photo. Returns whether to try again.
+    fn show(&self, ui: &mut egui::Ui) -> bool {
+        let summary = &self.summary;
+        let mut again = false;
+        if !summary.complete() {
+            ui.group(|ui| {
+                ui.set_width(ui.available_width());
+                ui.colored_label(
+                    super::caution_color(ui),
+                    egui::RichText::new(match summary.missed.len() {
+                        0 => format!("Not every photo of {} was found", self.username),
+                        1 => format!("1 photo of {} is missing", self.username),
+                        count => format!("{count} photos of {} are missing", self.username),
+                    })
+                    .strong(),
+                );
+                if let Some(why) = &summary.unseen {
+                    ui.label(format!(
+                        "{} has more photos that Vidocq couldn't see. {why}.",
+                        self.site.name
+                    ));
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt("missed_photos")
+                    .max_height(220.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for missed in &summary.missed {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(missed.date.as_deref().unwrap_or("Unknown date"));
+                                ui.hyperlink_to("Look at it", &missed.link);
+                                ui.weak(&missed.why);
+                            });
+                        }
+                    });
+                again = ui
+                    .button("Try the missing ones again")
+                    .on_hover_text("Photos you already have are not saved twice.")
+                    .clicked();
+            });
+        }
+        if !summary.videos.is_empty() {
+            ui.collapsing(
+                format!("Videos, which are not saved: {}", summary.videos.len()),
+                |ui| {
+                    for video in &summary.videos {
+                        ui.hyperlink(video);
+                    }
+                },
+            );
+        }
+        again
     }
 }
 
@@ -434,7 +512,7 @@ impl ResultsPanel {
             self.leads = leads::suggest(&self.rows, &self.checks);
             self.clues = leads::clues(&self.rows);
         }
-        show_saving(ui, &mut self.saving, status);
+        show_saving(ui, &mut self.saving, &mut self.saved, status);
         let mut action = None;
         if self.rows.is_empty() && self.checks.is_empty() {
             ui.heading("Results");
@@ -800,15 +878,29 @@ fn show_photos(ui: &mut egui::Ui, profile: &Value, saving: &mut Option<Saving>) 
 }
 
 /// How far saving photos is. It goes on while other results are open.
-pub fn show_saving(ui: &mut egui::Ui, saving: &mut Option<Saving>, status: &mut String) {
+pub fn show_saving(
+    ui: &mut egui::Ui,
+    saving: &mut Option<Saving>,
+    saved: &mut Option<SavedPhotos>,
+    status: &mut String,
+) {
     let Some(current) = saving else {
+        if let Some(last) = saved
+            && last.show(ui)
+        {
+            status.clear();
+            let folder = last.summary.folder.clone();
+            *saving = Saving::run(ui.ctx(), last.site, &last.username, folder);
+        }
         return;
     };
+    // What the last run missed says nothing about this one.
+    *saved = None;
     let mut done = None;
     while let Ok(step) = current.run.steps.try_recv() {
         match step {
             photos::Step::NeedsPerson => {
-                current.line = "Look at the browser window that opened. The site wants to know that you are a person. Answer it there.".into();
+                current.line = "Look at the browser window that opened. The site wants to know that you are a person. Answer it there, or press \"That's enough\" to save only the photos found so far.".into();
             }
             photos::Step::Found(count) => {
                 current.line = format!("Looking through the page. {count} photos so far…");
@@ -816,6 +908,9 @@ pub fn show_saving(ui: &mut egui::Ui, saving: &mut Option<Saving>, status: &mut 
             photos::Step::Saved(count, all) => {
                 current.looking = false;
                 current.line = format!("Saving photo {count} of {all}…");
+            }
+            photos::Step::Again(count) => {
+                current.line = format!("Trying {count} missing photos again…");
             }
             photos::Step::Done(result) => done = Some(result),
         }
@@ -835,6 +930,11 @@ pub fn show_saving(ui: &mut egui::Ui, saving: &mut Option<Saving>, status: &mut 
             if summary.new + summary.already > 0 {
                 dialogs::show(&summary.folder);
             }
+            *saved = Some(SavedPhotos {
+                summary,
+                site: current.site,
+                username: current.username.clone(),
+            });
             *saving = None;
         }
         Some(Err(problem)) => {

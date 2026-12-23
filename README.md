@@ -239,7 +239,7 @@ The **VSCO** page takes one username or profile link. **Look it up** opens the p
 
 ## Saving photos
 
-The VSCO page has a **Save all photos** button, and a VSCO match in the results has a **Save photos** button. Choose a folder and Vidocq opens the profile in a window, scrolls to the end and saves the photos that everyone can see, in the largest size the site hands out. Run it again later and only new photos are added. "All photos.html" in the same folder shows them all, with where they came from and a SHA-256 fingerprint of each file. Dates in file names are worked out from the site's photo numbers and can be wrong. Videos and journals are not saved. Vidocq does not sign in, use a key or get past private pages. The photos belong to the person who made them.
+The VSCO page has a **Save all photos** button, and a VSCO match in the results has a **Save photos** button. Choose a folder and Vidocq opens the profile in a window, scrolls to the end and saves the photos that everyone can see, in the largest size the site hands out. Run it again later and only new photos are added. Photos that could not be saved are listed with the reason and a link to look at them, and **Try the missing ones again** gets only those. Vidocq also says so when VSCO stops giving its list before the end. "All photos.html" in the same folder shows them all, with where they came from, a SHA-256 fingerprint of each file and what the last run missed. Dates in file names are worked out from the site's photo numbers and can be wrong. Videos and journals are not saved, but links to the videos are listed. Vidocq does not sign in, use a key or get past private pages. The photos belong to the person who made them.
 
 ## People
 

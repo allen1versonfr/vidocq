@@ -210,6 +210,24 @@ struct Page {
     last: u64,
     port: u16,
     tab: String,
+    /// Answers whose address contains this are kept.
+    wanted: Option<String>,
+    heard: Vec<Heard>,
+}
+
+/// An answer that a site gave to its own page.
+struct Heard {
+    id: String,
+    code: u16,
+    url: String,
+    tries: u8,
+}
+
+/// The same answer with its text, which only comes with a good one.
+pub struct Reply {
+    pub code: u16,
+    pub url: String,
+    pub text: String,
 }
 
 const CLOSED: &str = "The browser window was closed before Vidocq was done";
@@ -221,8 +239,14 @@ impl Page {
         if let Some(answer) = self.ask(method, &params)? {
             return Ok(answer);
         }
-        let tab = self.tab.clone();
-        *self = connect(self.port, |other| other["id"] == tab.as_str()).ok_or(CLOSED)?;
+        let mut fresh =
+            connect(self.port, |other| other["id"] == self.tab.as_str()).ok_or(CLOSED)?;
+        fresh.wanted = self.wanted.take();
+        fresh.heard = std::mem::take(&mut self.heard);
+        *self = fresh;
+        if self.wanted.is_some() {
+            self.ask("Network.enable", &json!({}))?;
+        }
         self.ask(method, &params)?.ok_or_else(|| CLOSED.into())
     }
 
@@ -246,6 +270,7 @@ impl Page {
                     if answer["id"] == self.last {
                         return Ok(Some(answer));
                     }
+                    self.listen(&answer);
                 }
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(error))
@@ -254,6 +279,27 @@ impl Page {
             }
         }
         Err("The browser window stopped answering".into())
+    }
+}
+
+impl Page {
+    fn listen(&mut self, event: &Value) {
+        let Some(wanted) = &self.wanted else {
+            return;
+        };
+        let answer = &event["params"]["response"];
+        let url = answer["url"].as_str().unwrap_or_default();
+        if event["method"] == "Network.responseReceived" && url.contains(wanted.as_str()) {
+            self.heard.push(Heard {
+                id: event["params"]["requestId"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .into(),
+                code: answer["status"].as_u64().unwrap_or(0) as u16,
+                url: url.to_owned(),
+                tries: 0,
+            });
+        }
     }
 }
 
@@ -297,6 +343,8 @@ fn connect(port: u16, wanted: impl Fn(&Value) -> bool) -> Option<Page> {
         last: 0,
         port,
         tab: tab["id"].as_str()?.to_owned(),
+        wanted: None,
+        heard: Vec::new(),
     })
 }
 
@@ -363,6 +411,10 @@ fn open_with(program: &Path, url: &str, cancel: &AtomicBool) -> Result<Browser, 
             "--no-default-browser-check",
             "--disable-sync",
             "--disable-background-mode",
+            // A page that is covered by another window must go on loading.
+            "--disable-features=CalculateNativeWinOcclusion",
+            "--disable-backgrounding-occluded-windows",
+            "--disable-renderer-backgrounding",
             "--window-size=900,700",
             "--new-window",
             url,
@@ -508,42 +560,100 @@ impl Window {
         .into())
     }
 
-    /// A file that belongs to the page, loaded by the page itself.
-    pub fn load(&mut self, url: &str, largest: usize) -> Option<Vec<u8>> {
-        let page = self.page().ok()?;
-        let tree = page.call("Page.getFrameTree", json!({})).ok()?;
+    /// Keeps the answers the page gets from addresses that contain this text.
+    pub fn listen(&mut self, wanted: &str) -> Result<(), String> {
+        let page = self.page()?;
+        page.wanted = Some(wanted.to_owned());
+        page.call("Network.enable", json!({}))?;
+        Ok(())
+    }
+
+    /// What the page was told since the last time, oldest first.
+    pub fn heard(&mut self) -> Result<Vec<Reply>, String> {
+        let page = self.page()?;
+        let mut replies = Vec::new();
+        for mut heard in std::mem::take(&mut page.heard) {
+            let mut text = String::new();
+            if heard.code == 200 {
+                let answer =
+                    page.call("Network.getResponseBody", json!({"requestId": heard.id}))?;
+                match answer["result"]["body"].as_str() {
+                    Some(body) => text = body.to_owned(),
+                    // The rest of it is still on its way.
+                    None if heard.tries < 10 => {
+                        heard.tries += 1;
+                        page.heard.push(heard);
+                        continue;
+                    }
+                    None => {}
+                }
+            }
+            replies.push(Reply {
+                code: heard.code,
+                url: heard.url,
+                text,
+            });
+        }
+        Ok(replies)
+    }
+
+    /// A public file that belongs to the page, loaded by the page itself. The problem is
+    /// told in plain words.
+    pub fn load(&mut self, url: &str, largest: usize) -> Result<Vec<u8>, String> {
+        let page = self.page()?;
+        let tree = page.call("Page.getFrameTree", json!({}))?;
         let frame = &tree["result"]["frameTree"]["frame"]["id"];
-        let answer = page
-            .call(
-                "Network.loadNetworkResource",
-                json!({"frameId": frame, "url": url,
-                    "options": {"disableCache": false, "includeCredentials": true}}),
-            )
-            .ok()?;
+        let answer = page.call(
+            "Network.loadNetworkResource",
+            // Picture servers let every site use their files, but only without cookies.
+            json!({"frameId": frame, "url": url,
+                "options": {"disableCache": false, "includeCredentials": false}}),
+        )?;
         let resource = &answer["result"]["resource"];
-        let stream = resource["stream"].as_str()?.to_owned();
-        let good = resource["success"] == true && resource["httpStatusCode"] == 200;
+        let code = resource["httpStatusCode"].as_u64().unwrap_or(0);
+        let stream = resource["stream"].as_str().map(str::to_owned);
+        let problem = match code {
+            200 if resource["success"] == true => None,
+            404 | 410 => Some("The site doesn't have this file any more".to_owned()),
+            401 | 403 | 429 => Some(format!("The site refused to give it (error {code})")),
+            0 | 200 => Some(match resource["netErrorName"].as_str() {
+                Some(name) => format!("The browser couldn't load it ({name})"),
+                None => "The browser couldn't load it".to_owned(),
+            }),
+            _ => Some(format!("The site answered with error {code}")),
+        };
+        let Some(stream) = stream else {
+            return Err(problem.unwrap_or_else(|| "The browser couldn't load it".into()));
+        };
+        let result = match problem {
+            Some(problem) => Err(problem),
+            None => page.read_all(&stream, largest),
+        };
+        let _ = page.call("IO.close", json!({"handle": stream}));
+        result
+    }
+}
+
+impl Page {
+    fn read_all(&mut self, stream: &str, largest: usize) -> Result<Vec<u8>, String> {
+        const BROKEN: &str = "The download broke off";
         let mut bytes = Vec::new();
-        let mut whole = false;
-        while good && bytes.len() <= largest {
-            let Ok(part) = page.call("IO.read", json!({"handle": stream, "size": 1_000_000}))
-            else {
-                break;
-            };
+        loop {
+            let part = self.call("IO.read", json!({"handle": stream, "size": 1_000_000}))?;
             let part = &part["result"];
-            let data = part["data"].as_str().unwrap_or_default();
+            let data = part["data"].as_str().ok_or(BROKEN)?;
             if part["base64Encoded"] == true {
-                bytes.extend(BASE64.decode(data).ok()?);
+                bytes.extend(BASE64.decode(data).map_err(|_| BROKEN)?);
             } else {
                 bytes.extend(data.as_bytes());
             }
-            if part["eof"] != false {
-                whole = part["eof"] == true;
-                break;
+            if bytes.len() > largest {
+                return Err("The file is too big".into());
+            }
+            if part["eof"] == true {
+                return Ok(bytes);
             }
         }
-        let _ = page.call("IO.close", json!({"handle": stream}));
-        (whole && bytes.len() <= largest).then_some(bytes)
     }
 }
 
