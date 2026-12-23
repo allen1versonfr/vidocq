@@ -7,13 +7,13 @@ use rusqlite::Connection;
 
 use crate::{
     changes, clock, dialogs, export,
-    history::{self, Case, Phone, Summary},
-    phone_page, report, results,
+    history::{self, Case, Kind, Lookup, Summary},
+    lookup, report, results,
 };
 
 pub enum Action {
     Open(i64),
-    OpenPhone(i64),
+    OpenLookup(Kind, i64),
     /// A saved search was deleted.
     Deleted(i64),
     /// All history was replaced from a backup.
@@ -56,7 +56,7 @@ pub fn save_report(
     title: &str,
     notes: &str,
     searches: &[(i64, String)],
-    phones: &[&Phone],
+    lookups: &[&Lookup],
 ) -> Option<String> {
     let sections: Result<Vec<_>, _> = searches
         .iter()
@@ -66,16 +66,16 @@ pub fn save_report(
         Ok(sections) => sections,
         Err(error) => return Some(error),
     };
-    let phones: Result<Vec<_>, _> = phones
+    let lookups: Result<Vec<_>, _> = lookups
         .iter()
-        .map(|phone| phone_page::section(database, phone))
+        .map(|lookup| lookup::section(database, lookup))
         .collect();
-    let phones = match phones {
-        Ok(phones) => phones,
+    let lookups = match lookups {
+        Ok(lookups) => lookups,
         Err(error) => return Some(error),
     };
     let made = clock::now().replace('T', " ").replace('Z', " UTC");
-    let page = report::page(title, notes, &made, &sections, &phones);
+    let page = report::page(title, notes, &made, &sections, &lookups);
     let path = match dialogs::save("Report (web page)", "html", title)? {
         Ok(path) => path,
         Err(error) => return Some(error),
@@ -99,7 +99,7 @@ impl LibraryPanel {
     ) -> Option<Action> {
         ui.heading("History");
         ui.label(
-            "Every search and phone number is saved here by itself, only on this computer. Click one to open it.",
+            "Every search, phone number and address is saved here by itself, only on this computer. Click one to open it.",
         );
         let mut action = None;
         let (searches, cases) = match (history::summaries(database), history::cases(database)) {
@@ -109,8 +109,8 @@ impl LibraryPanel {
                 return None;
             }
         };
-        let phones = match history::phones(database) {
-            Ok(phones) => phones,
+        let lookups = match history::all_lookups(database) {
+            Ok(lookups) => lookups,
             Err(error) => {
                 ui.label(error.to_string());
                 return None;
@@ -142,9 +142,9 @@ impl LibraryPanel {
                         .iter()
                         .filter(|search| search.case == Some(case.id))
                         .collect();
-                    let numbers: Vec<_> = phones
+                    let numbers: Vec<_> = lookups
                         .iter()
-                        .filter(|phone| phone.case == Some(case.id))
+                        .filter(|lookup| lookup.case == Some(case.id))
                         .collect();
                     let count = inside.len() + numbers.len();
                     egui::CollapsingHeader::new(
@@ -163,15 +163,15 @@ impl LibraryPanel {
                                 .show_search(ui, database, search, &cases, status)
                                 .or(action.take());
                         }
-                        for phone in &numbers {
+                        for lookup in &numbers {
                             action =
-                                show_phone(ui, database, phone, &cases, status).or(action.take());
+                                show_lookup(ui, database, lookup, &cases, status).or(action.take());
                         }
                     });
                 }
-                let loose_numbers: Vec<_> = phones
+                let loose_numbers: Vec<_> = lookups
                     .iter()
-                    .filter(|phone| !cases.iter().any(|case| Some(case.id) == phone.case))
+                    .filter(|lookup| !cases.iter().any(|case| Some(case.id) == lookup.case))
                     .collect();
                 let loose: Vec<_> = searches
                     .iter()
@@ -186,10 +186,10 @@ impl LibraryPanel {
                         .show_search(ui, database, search, &cases, status)
                         .or(action.take());
                 }
-                for phone in loose_numbers {
-                    action = show_phone(ui, database, phone, &cases, status).or(action.take());
+                for lookup in loose_numbers {
+                    action = show_lookup(ui, database, lookup, &cases, status).or(action.take());
                 }
-                if searches.is_empty() && phones.is_empty() {
+                if searches.is_empty() && lookups.is_empty() {
                     ui.label("Nothing here yet. Your first search will show up here.");
                 }
                 ui.add_space(16.0);
@@ -207,7 +207,7 @@ impl LibraryPanel {
         database: &Connection,
         case: &Case,
         inside: &[&Summary],
-        phones: &[&Phone],
+        lookups: &[&Lookup],
         status: &mut String,
     ) -> Option<i64> {
         let mut chosen = None;
@@ -224,7 +224,7 @@ impl LibraryPanel {
             }
             let button = egui::Button::new("Save report");
             if ui
-                .add_enabled(!inside.is_empty() || !phones.is_empty(), button)
+                .add_enabled(!inside.is_empty() || !lookups.is_empty(), button)
                 .clicked()
             {
                 let searches: Vec<_> = inside
@@ -237,7 +237,7 @@ impl LibraryPanel {
                     &format!("Vidocq case - {}", case.name),
                     &case.notes,
                     &searches,
-                    phones,
+                    lookups,
                 ) {
                     *status = message;
                 }
@@ -372,25 +372,26 @@ impl LibraryPanel {
     }
 }
 
-/// Deleting a number is done on its own page.
-fn show_phone(
+/// Deleting it is done on its own page.
+fn show_lookup(
     ui: &mut egui::Ui,
     database: &Connection,
-    phone: &Phone,
+    lookup: &Lookup,
     cases: &[Case],
     status: &mut String,
 ) -> Option<Action> {
-    ui.push_id(("phone", phone.id), |ui| {
+    let kind = lookup.kind;
+    ui.push_id((lookup::noun(kind), lookup.id), |ui| {
         ui.horizontal_wrapped(|ui| {
-            let open = ui.link(&phone.number).clicked();
-            ui.weak(&phone.created);
+            let open = ui.link(&lookup.name).clicked();
+            ui.weak(&lookup.created);
             if !cases.is_empty()
-                && let Some(case) = case_menu(ui, cases, phone.case)
-                && let Err(error) = history::set_phone_case(database, phone.id, case)
+                && let Some(case) = case_menu(ui, cases, lookup.case)
+                && let Err(error) = history::set_lookup_case(database, kind, lookup.id, case)
             {
                 *status = error.to_string();
             }
-            open.then_some(Action::OpenPhone(phone.id))
+            open.then_some(Action::OpenLookup(kind, lookup.id))
         })
         .inner
     })

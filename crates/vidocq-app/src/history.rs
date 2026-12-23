@@ -35,19 +35,39 @@ pub struct Case {
     pub notes: String,
 }
 
-/// A phone number that was looked up.
+/// What can be looked up in public sources.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Phone,
+    Address,
+}
+
+impl Kind {
+    pub const ALL: [Self; 2] = [Self::Phone, Self::Address];
+
+    /// Table and the column that tells its rows apart.
+    fn table(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Phone => ("phones", "number"),
+            Self::Address => ("addresses", "address"),
+        }
+    }
+}
+
+/// A phone number or address that was looked up.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Phone {
+pub struct Lookup {
+    pub kind: Kind,
     pub id: i64,
     /// In the computer's own time zone.
     pub created: String,
-    pub number: String,
+    pub name: String,
     pub report: String,
     pub note: String,
     pub case: Option<i64>,
 }
 
-/// Usernames, accounts and phone numbers that the user says belong together.
+/// Usernames, accounts, phone numbers and addresses that the user says belong together.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Person {
     pub id: i64,
@@ -130,14 +150,6 @@ pub fn open(path: &Path) -> Result<Connection> {
             id INTEGER PRIMARY KEY, name TEXT NOT NULL, notes TEXT NOT NULL DEFAULT ''
         );
         CREATE TABLE IF NOT EXISTS proofs (sha256 TEXT PRIMARY KEY, packed BLOB NOT NULL);
-        CREATE TABLE IF NOT EXISTS phones (
-            id INTEGER PRIMARY KEY,
-            created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            number TEXT NOT NULL UNIQUE,
-            report TEXT NOT NULL,
-            note TEXT NOT NULL DEFAULT '',
-            case_id INTEGER
-        );
         CREATE TABLE IF NOT EXISTS people (
             id INTEGER PRIMARY KEY,
             name TEXT NOT NULL,
@@ -145,6 +157,19 @@ pub fn open(path: &Path) -> Result<Connection> {
             members TEXT NOT NULL DEFAULT '[]'
         );",
     )?;
+    for kind in Kind::ALL {
+        let (table, name) = kind.table();
+        transaction.execute_batch(&format!(
+            "CREATE TABLE IF NOT EXISTS {table} (
+                id INTEGER PRIMARY KEY,
+                created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                {name} TEXT NOT NULL UNIQUE,
+                report TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                case_id INTEGER
+            )"
+        ))?;
+    }
     transaction.commit()?;
     Ok(database)
 }
@@ -345,17 +370,19 @@ pub fn update_case(database: &Connection, case: &Case) -> Result<()> {
 }
 
 /// Newest first.
-pub fn phones(database: &Connection) -> Result<Vec<Phone>> {
+pub fn lookups(database: &Connection, kind: Kind) -> Result<Vec<Lookup>> {
+    let (table, name) = kind.table();
     database
-        .prepare(
-            "SELECT id, datetime(created, 'localtime'), number, report, note, case_id
-             FROM phones ORDER BY created DESC, id DESC",
-        )?
+        .prepare(&format!(
+            "SELECT id, datetime(created, 'localtime'), {name}, report, note, case_id
+             FROM {table} ORDER BY created DESC, id DESC"
+        ))?
         .query_map([], |row| {
-            Ok(Phone {
+            Ok(Lookup {
+                kind,
                 id: row.get(0)?,
                 created: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                number: row.get(2)?,
+                name: row.get(2)?,
                 report: row.get(3)?,
                 note: row.get(4)?,
                 case: row.get(5)?,
@@ -364,48 +391,73 @@ pub fn phones(database: &Connection) -> Result<Vec<Phone>> {
         .collect()
 }
 
-/// Each number is kept once: looking it up again renews what was found and keeps
-/// the note and case.
-pub fn save_phone(database: &Connection, number: &str, report: &str) -> Result<Phone> {
+pub fn all_lookups(database: &Connection) -> Result<Vec<Lookup>> {
+    let mut all = Vec::new();
+    for kind in Kind::ALL {
+        all.extend(lookups(database, kind)?);
+    }
+    Ok(all)
+}
+
+/// Each number or address is kept once: looking it up again renews what was found and
+/// keeps the note and case.
+pub fn save_lookup(database: &Connection, kind: Kind, name: &str, report: &str) -> Result<Lookup> {
+    let (table, column) = kind.table();
     database.execute(
-        "INSERT INTO phones(number, report) VALUES (?1, ?2) ON CONFLICT(number)
-         DO UPDATE SET report = excluded.report, created = CURRENT_TIMESTAMP",
-        [number, report],
+        &format!(
+            "INSERT INTO {table}({column}, report) VALUES (?1, ?2) ON CONFLICT({column})
+             DO UPDATE SET report = excluded.report, created = CURRENT_TIMESTAMP"
+        ),
+        [name, report],
     )?;
-    phones(database)?
+    lookups(database, kind)?
         .into_iter()
-        .find(|phone| phone.number == number)
+        .find(|lookup| lookup.name == name)
         .ok_or(rusqlite::Error::QueryReturnedNoRows)
 }
 
-pub fn set_phone_note(database: &Connection, id: i64, note: &str) -> Result<()> {
+pub fn set_lookup_note(database: &Connection, kind: Kind, id: i64, note: &str) -> Result<()> {
+    let table = kind.table().0;
     database.execute(
-        "UPDATE phones SET note = ?2 WHERE id = ?1",
+        &format!("UPDATE {table} SET note = ?2 WHERE id = ?1"),
         params![id, note],
     )?;
     Ok(())
 }
 
-pub fn set_phone_case(database: &Connection, id: i64, case: Option<i64>) -> Result<()> {
+pub fn set_lookup_case(
+    database: &Connection,
+    kind: Kind,
+    id: i64,
+    case: Option<i64>,
+) -> Result<()> {
+    let table = kind.table().0;
     database.execute(
-        "UPDATE phones SET case_id = ?2 WHERE id = ?1",
+        &format!("UPDATE {table} SET case_id = ?2 WHERE id = ?1"),
         params![id, case],
     )?;
     Ok(())
 }
 
-pub fn delete_phone(database: &Connection, id: i64) -> Result<()> {
-    database.execute("DELETE FROM phones WHERE id = ?1", [id])?;
+pub fn delete_lookup(database: &Connection, kind: Kind, id: i64) -> Result<()> {
+    let table = kind.table().0;
+    database.execute(&format!("DELETE FROM {table} WHERE id = ?1"), [id])?;
     Ok(())
 }
 
-/// Removes the folder only; its searches and phone numbers stay in history.
+/// Removes the folder only; everything in it stays in history.
 pub fn delete_case(database: &Connection, id: i64) -> Result<()> {
     database.execute(
         "UPDATE searches SET case_id = NULL WHERE case_id = ?1",
         [id],
     )?;
-    database.execute("UPDATE phones SET case_id = NULL WHERE case_id = ?1", [id])?;
+    for kind in Kind::ALL {
+        let table = kind.table().0;
+        database.execute(
+            &format!("UPDATE {table} SET case_id = NULL WHERE case_id = ?1"),
+            [id],
+        )?;
+    }
     database.execute("DELETE FROM cases WHERE id = ?1", [id])?;
     Ok(())
 }
@@ -529,7 +581,7 @@ fn read_backup(source: &Path) -> std::result::Result<(Connection, Vec<Record>), 
     Ok((database, records))
 }
 
-/// Copies cases, people, saved answers, phone numbers and links between searches. Older backups have none.
+/// Copies cases, people, saved answers, lookups and links between searches. Older backups have none.
 fn copy_extras(from: &Connection, to: &Connection) -> Result<()> {
     if has_table(from, "cases")? {
         for case in cases(from)? {
@@ -549,14 +601,17 @@ fn copy_extras(from: &Connection, to: &Connection) -> Result<()> {
             )?;
         }
     }
-    if has_table(from, "phones")? {
-        let mut statement =
-            from.prepare("SELECT id, created, number, report, note, case_id FROM phones")?;
+    for kind in Kind::ALL {
+        let (table, name) = kind.table();
+        if !has_table(from, table)? {
+            continue;
+        }
+        let columns = format!("id, created, {name}, report, note, case_id");
+        let mut statement = from.prepare(&format!("SELECT {columns} FROM {table}"))?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
             to.execute(
-                "INSERT INTO phones(id, created, number, report, note, case_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                &format!("INSERT INTO {table}({columns}) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"),
                 params![
                     row.get::<_, i64>(0)?,
                     row.get::<_, String>(1)?,
@@ -654,7 +709,7 @@ pub fn restore(
     transaction
         .execute_batch(
             "DELETE FROM searches; DELETE FROM cases; DELETE FROM proofs; DELETE FROM phones;
-             DELETE FROM people;",
+             DELETE FROM addresses; DELETE FROM people;",
         )
         .map_err(|error| error.to_string())?;
     insert_records(&transaction, &replacement).map_err(|error| error.to_string())?;
@@ -734,12 +789,17 @@ mod tests {
         let case = add_case(&database, "Fictional case").unwrap();
         set_case(&database, second, Some(case)).unwrap();
         set_previous(&database, second, first).unwrap();
-        let phone = save_phone(&database, "+12025550100", "{}").unwrap();
-        set_phone_note(&database, phone.id, "made up").unwrap();
-        set_phone_case(&database, phone.id, Some(case)).unwrap();
-        let again = save_phone(&database, "+12025550100", "[1]").unwrap();
-        assert_eq!((again.id, again.note.as_str()), (phone.id, "made up"));
-        assert_eq!(again.report, "[1]");
+        for (kind, name) in [
+            (Kind::Phone, "+12025550100"),
+            (Kind::Address, "70 Example Street"),
+        ] {
+            let saved = save_lookup(&database, kind, name, "{}").unwrap();
+            set_lookup_note(&database, kind, saved.id, "made up").unwrap();
+            set_lookup_case(&database, kind, saved.id, Some(case)).unwrap();
+            let again = save_lookup(&database, kind, name, "[1]").unwrap();
+            assert_eq!((again.id, again.note.as_str()), (saved.id, "made up"));
+            assert_eq!(again.report, "[1]");
+        }
 
         let person = add_person(&database, "Fixture Person").unwrap();
         set_members(&database, person, "[1]").unwrap();
@@ -751,8 +811,10 @@ mod tests {
         assert_eq!(place(&database, second).unwrap().unwrap().previous, None);
         assert_eq!(proof(&database, &sha256).unwrap(), b"answer");
         delete(&database, second).unwrap();
-        delete_phone(&database, phone.id).unwrap();
-        assert!(phones(&database).unwrap().is_empty());
+        for lookup in all_lookups(&database).unwrap() {
+            delete_lookup(&database, lookup.kind, lookup.id).unwrap();
+        }
+        assert!(all_lookups(&database).unwrap().is_empty());
         assert!(proof(&database, &sha256).is_err());
 
         restore(&mut database, &copy, &temp.path().join("recovery.sqlite")).unwrap();
@@ -767,7 +829,11 @@ mod tests {
         delete_person(&database, person).unwrap();
         assert!(person_searches(&database, person).unwrap().is_empty());
         assert!(get(&database, second).unwrap().is_some());
-        assert_eq!(phones(&database).unwrap()[0].case, Some(case));
+        let cases_of = |database: &Connection| -> Vec<_> {
+            let lookups = all_lookups(database).unwrap();
+            lookups.into_iter().map(|lookup| lookup.case).collect()
+        };
+        assert_eq!(cases_of(&database), [Some(case); 2]);
         let mut packer = GzEncoder::new(Vec::new(), Compression::default());
         packer.write_all(b"changed").unwrap();
         database
@@ -776,7 +842,7 @@ mod tests {
         assert!(proof(&database, &sha256).unwrap_err().contains("changed"));
         delete_case(&database, case).unwrap();
         assert_eq!(place(&database, second).unwrap().unwrap().filed.case, None);
-        assert_eq!(phones(&database).unwrap()[0].case, None);
+        assert_eq!(cases_of(&database), [None; 2]);
     }
 
     #[test]

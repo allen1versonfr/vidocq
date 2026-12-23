@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use crate::{changes::Change, investigation, leads, phone_lookup, phone_page, results, sites};
+use crate::{changes::Change, investigation, leads, results, sites, sources::Listing};
 
 pub struct Section {
     pub title: String,
@@ -12,11 +12,16 @@ pub struct Section {
     pub changes: Vec<Change>,
 }
 
-pub struct PhoneSection {
-    pub report: phone_lookup::Report,
+/// One phone number or address.
+pub struct LookupSection {
+    pub title: String,
+    pub checked_at: String,
     pub note: String,
-    /// Accounts in saved searches that contain the number.
+    /// Accounts in saved searches that contain it.
     pub mentions: Vec<String>,
+    pub rows: Vec<(&'static str, String)>,
+    pub remarks: Vec<String>,
+    pub listing: Listing,
 }
 
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
@@ -54,7 +59,7 @@ pub fn page(
     notes: &str,
     made: &str,
     sections: &[Section],
-    phones: &[PhoneSection],
+    lookups: &[LookupSection],
 ) -> String {
     let mut out = format!(
         "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">\
@@ -76,8 +81,8 @@ pub fn page(
     for section in sections {
         push_section(&mut out, section);
     }
-    for phone in phones {
-        push_phone(&mut out, phone);
+    for lookup in lookups {
+        push_lookup(&mut out, lookup);
     }
     out + "</body></html>"
 }
@@ -134,21 +139,21 @@ fn push_section(out: &mut String, section: &Section) {
     }
 }
 
-fn push_phone(out: &mut String, phone: &PhoneSection) {
-    let report = &phone.report;
+fn push_lookup(out: &mut String, lookup: &LookupSection) {
+    let listing = &lookup.listing;
     *out += &format!(
-        "<h2>Phone number: {}</h2><p class=\"soft\">Looked up on {}</p>",
-        escape(&report.facts.international),
-        escape(&report.checked_at.replace('T', " ").replace('Z', " UTC"))
+        "<h2>{}</h2><p class=\"soft\">Looked up on {}</p>",
+        escape(&lookup.title),
+        escape(&lookup.checked_at.replace('T', " ").replace('Z', " UTC"))
     );
-    if !phone.note.trim().is_empty() {
+    if !lookup.note.trim().is_empty() {
         *out += &format!(
             "<p class=\"note\">{}</p>",
-            escape(phone.note.trim()).replace('\n', "<br>")
+            escape(lookup.note.trim()).replace('\n', "<br>")
         );
     }
-    *out += "<div class=\"card\"><h3>Who has it</h3>";
-    for owner in &report.owners {
+    *out += "<div class=\"card\"><h3>Who public sources name</h3>";
+    for owner in &listing.owners {
         *out += &format!(
             "<p><b>{}</b> {}<br>{} ({})</p>",
             escape(&owner.name),
@@ -157,33 +162,33 @@ fn push_phone(out: &mut String, phone: &PhoneSection) {
             escape(&owner.source)
         );
     }
-    for mention in &phone.mentions {
+    for mention in &lookup.mentions {
         *out += &format!(
-            "<p><b>{}</b> has this number in the profile or in the notes.</p>",
+            "<p><b>{}</b> mentions this in the profile or in the notes.</p>",
             escape(mention)
         );
     }
-    if report.owners.is_empty() && phone.mentions.is_empty() {
-        *out += "<p>No owner was found.</p>";
+    if listing.owners.is_empty() && lookup.mentions.is_empty() {
+        *out += "<p>Nobody was found.</p>";
     }
-    *out +=
-        "<p class=\"soft\">Numbers change hands. A listing can be out of date.</p></div><table>";
-    for (label, value) in phone_page::rows(report) {
-        *out += &format!("<tr><th>{label}</th><td>{}</td></tr>", escape(&value));
+    *out += "<p class=\"soft\">A listing can be out of date.</p></div><table>";
+    for (label, value) in &lookup.rows {
+        *out += &format!("<tr><th>{label}</th><td>{}</td></tr>", escape(value));
     }
-    *out += "</table><p class=\"soft\">Place and phone company are where the number started. \
-             People can move and keep their number.</p>";
-    if let Some(complaints) = report.complaints.as_ref().filter(|sum| sum.count > 0) {
+    *out += "</table>";
+    for remark in &lookup.remarks {
+        *out += &format!("<p class=\"soft\">{}</p>", escape(remark));
+    }
+    if !listing.asked.is_empty() {
+        *out += &format!("<p>Asked: {}.</p>", escape(&listing.asked.join(", ")));
+    }
+    for source in &listing.cut {
         *out += &format!(
-            "<p><b>Spam complaints (United States):</b> {} Scammers can fake the number people \
-             see, so the real owner may be innocent.</p>",
-            escape(&phone_page::complaint_line(complaints))
+            "<p>{} has more names than are shown here.</p>",
+            escape(source)
         );
     }
-    if !report.asked.is_empty() {
-        *out += &format!("<p>Asked: {}.</p>", escape(&report.asked.join(", ")));
-    }
-    for (source, reason) in &report.failed {
+    for (source, reason) in &listing.failed {
         *out += &format!(
             "<p>Couldn't check {}: {}.</p>",
             escape(source),
@@ -296,18 +301,21 @@ mod tests {
                     text: "a & b".into(),
                 }],
             }],
-            &[PhoneSection {
-                report: phone_lookup::Report {
-                    facts: crate::phone::facts("202 555 0100", "US").unwrap(),
-                    owners: vec![phone_lookup::Owner {
+            &[LookupSection {
+                title: "Phone number: +1 202-555-0100".into(),
+                checked_at: "2025-01-02T03:04:05Z".into(),
+                note: "shop & cafe".into(),
+                mentions: Vec::new(),
+                rows: vec![("Place", "Washington D.C.".into())],
+                remarks: Vec::new(),
+                listing: Listing {
+                    owners: vec![crate::sources::Owner {
                         name: "<script>Bakery".into(),
                         url: "javascript:alert(1)".into(),
                         ..Default::default()
                     }],
                     ..Default::default()
                 },
-                note: "shop & cafe".into(),
-                mentions: Vec::new(),
             }],
         );
         assert!(!page.contains("<script"));

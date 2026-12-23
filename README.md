@@ -227,11 +227,15 @@ The v3 fixture uses [NANPA](https://www.nanpa.com/numbering/555-line-numbers) an
 
 A person holds the usernames, single accounts and phone numbers that you say belong together. "Check everything now" looks for each username on all selected sites, looks at each saved account again and looks up each phone number, then shows what changed. An account is compared with its latest real answer, so one failed check does not hide a later change. Vidocq never adds an account to a person by itself.
 
-## Street-address validation (experimental)
+## Addresses
 
-Open Street address to check supplied address fields and compare two records locally. Enter the street, city and country. Region and postal code are required for a complete comparison. Enter the unit or suite where applicable. The comparison normalizes whitespace and case and preserves significant punctuation and unit differences. Missing comparison fields produce an ambiguous result.
+Open Address and type an address the way it is written on a letter. When it fits several places, choose the right one from the list. Units such as "Apt 4" are left out of the lookup, because maps only know buildings.
 
-The address check evaluates supplied text, additionally normalizes common United States country abbreviations and checks US postal syntax against the [USPS ZIP and ZIP+4 format](https://faq.usps.com/articles/Knowledge/ZIP-Code-The-Basics). Copy a normalized address using the form. Existence, deliverability and source verification require independent evidence. Inputs stay in memory until cleared or the application exits.
+Looking an address up sends it to the [OpenStreetMap search](https://operations.osmfoundation.org/policies/nominatim/). The building is then looked up in [Wikidata](https://www.wikidata.org/), for its owner, operator and tenants, and in the [GLEIF register](https://www.gleif.org/) of companies. A source that gives no answer is listed under "Couldn't check". The page also shows accounts in saved searches that contain the street and house number. "See it on Google Maps" and "Search the web for it" open the browser only when clicked.
+
+Vidocq names organizations, businesses and public places. It does not name people who live at a private address, and leaves out one-person businesses from the company register because they carry a private person's name. A company can be registered at an address without working there. Map data is © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
+
+"Are two addresses the same?" compares two addresses on the computer only, without checking that they exist. It ignores differences in spacing and capitals, and says so when a missing unit, region or postal code leaves the answer open.
 
 Run the independent synthetic address fixture with an unused report path.
 

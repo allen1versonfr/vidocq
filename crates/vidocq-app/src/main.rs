@@ -2,6 +2,8 @@
 
 mod account_evidence;
 mod address;
+mod address_lookup;
+mod address_page;
 mod association;
 mod benchmark;
 mod changes;
@@ -19,6 +21,7 @@ mod history;
 mod investigation;
 mod leads;
 mod library;
+mod lookup;
 mod native;
 mod offline_sources;
 mod people;
@@ -33,6 +36,7 @@ mod report;
 mod results;
 mod site_check;
 mod sites;
+mod sources;
 mod supplied_evidence;
 mod updater;
 mod variants;
@@ -452,7 +456,7 @@ struct App {
     affiliations: supplied_evidence::AffiliationPanel,
     phone: phone_page::PhonePage,
     people: people::PeoplePanel,
-    address: address::AddressPanel,
+    address: address_page::AddressPage,
     association: association::AssociationPanel,
     updates: updater::UpdatePanel,
     diagnostics: diagnostics::Diagnostics,
@@ -506,7 +510,7 @@ impl App {
             affiliations: supplied_evidence::AffiliationPanel::default(),
             phone: phone_page::PhonePage::default(),
             people: people::PeoplePanel::default(),
-            address: address::AddressPanel::default(),
+            address: address_page::AddressPage::default(),
             association: association::AssociationPanel::default(),
             updates: updater::UpdatePanel::new(
                 std::env::var_os("LOCALAPPDATA")
@@ -909,12 +913,7 @@ fn roomy_style(style: &mut egui::Style) {
 const OFFLINE: &str = "No website could be reached. Check your internet connection and try again.";
 
 /// Pages most people never need, with what each is for.
-const ADVANCED: [(Page, &str, &str); 9] = [
-    (
-        Page::Address,
-        "Address check",
-        "Checks if an address is complete, and if two addresses are the same.",
-    ),
+const ADVANCED: [(Page, &str, &str); 8] = [
     (
         Page::ProfileLinks,
         "BeReal and Venmo links",
@@ -971,7 +970,8 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.receive();
         self.phone.poll(self.db.as_ref());
-        self.people.poll(ctx, self.db.as_ref());
+        self.address.poll(self.db.as_ref());
+        self.people.poll(self.db.as_ref());
         if let Err(error) = self.results.autosave(ctx, self.db.as_ref()) {
             self.status = error;
         }
@@ -996,6 +996,7 @@ impl eframe::App for App {
                             (Page::Search, "Search"),
                             (Page::Results, "Results"),
                             (Page::Phone, "Phone number"),
+                            (Page::Address, "Address"),
                             (Page::People, "People"),
                             (Page::History, "History"),
                             (Page::SiteCheck, "Test all sites"),
@@ -1097,11 +1098,15 @@ impl App {
                         self.check_person(ctx, person, &members);
                     }
                     Some(people::Action::OpenSearch(id)) => self.open_search(id),
-                    Some(people::Action::OpenPhone(id)) => self.open_phone(id),
+                    Some(people::Action::OpenLookup(kind, id)) => self.open_lookup(kind, id),
                     None => {}
                 }
             }
-            Page::Address => self.address.show(ui),
+            Page::Address => {
+                if let Some(id) = self.address.show(ui, self.db.as_ref(), &mut self.status) {
+                    self.open_search(id);
+                }
+            }
             Page::Association => {
                 egui::ScrollArea::vertical().show(ui, |ui| self.association.show(ui));
             }
@@ -1129,11 +1134,20 @@ impl App {
         }
     }
 
-    fn open_phone(&mut self, id: i64) {
-        if let Some(db) = &self.db {
-            self.phone.open(db, id);
-            self.page = Page::Phone;
-        }
+    fn open_lookup(&mut self, kind: history::Kind, id: i64) {
+        let Some(db) = &self.db else {
+            return;
+        };
+        self.page = match kind {
+            history::Kind::Phone => {
+                self.phone.open(db, id);
+                Page::Phone
+            }
+            history::Kind::Address => {
+                self.address.open(db, id);
+                Page::Address
+            }
+        };
     }
 
     fn show_history(&mut self, ui: &mut egui::Ui) {
@@ -1149,8 +1163,8 @@ impl App {
         let busy = self.task.is_some();
         match self.library.show(ui, db, busy, &mut self.status) {
             Some(library::Action::Open(id)) => self.open_search(id),
-            Some(library::Action::OpenPhone(id)) => {
-                self.open_phone(id);
+            Some(library::Action::OpenLookup(kind, id)) => {
+                self.open_lookup(kind, id);
             }
             Some(library::Action::Deleted(id)) => {
                 self.people.refresh();
@@ -1161,6 +1175,7 @@ impl App {
             Some(library::Action::Replaced) => {
                 self.results.detach();
                 self.phone.detach();
+                self.address.detach();
                 self.people.detach();
                 self.case = None;
             }

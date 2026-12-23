@@ -1,6 +1,6 @@
 //! The "People" page: everything that belongs to one person, checked in one go.
 
-use std::sync::mpsc;
+use std::{sync::mpsc, thread, time::Duration};
 
 use eframe::egui;
 use rusqlite::Connection;
@@ -9,12 +9,12 @@ use serde_json::{Value, json};
 use vidocq_core::normalize_username;
 
 use crate::{
+    address_lookup,
     changes::Change,
-    history::{self, Person},
-    investigation, library,
+    history::{self, Kind, Person},
+    investigation, library, lookup,
     phone::{self, Facts},
-    phone_lookup::{self, Report},
-    phone_page, results, sites,
+    phone_lookup, phone_page, results, sites,
 };
 
 /// Something the user says belongs to a person.
@@ -32,6 +32,8 @@ pub enum Member {
     },
     /// In standard form, such as +12025550100.
     Phone { number: String },
+    /// In the one-line form of the address page.
+    Address { address: String },
 }
 
 impl Member {
@@ -87,6 +89,7 @@ impl Member {
                 platform, username, ..
             } => format!("{username} on {platform}"),
             Self::Phone { number } => format!("Phone number {number}"),
+            Self::Address { address } => format!("Address {address}"),
         }
     }
 }
@@ -115,14 +118,10 @@ fn store(database: &Connection, person: i64, members: &[Member]) -> Result<(), S
         .map_err(|error| error.to_string())
 }
 
-/// Names of the people a phone number was added to.
-pub fn with_phone(database: &Connection, number: &str) -> Vec<String> {
+/// Names of the people that something was added to.
+pub fn with(database: &Connection, wanted: &Member) -> Vec<String> {
     let has = |person: &Person| {
-        members(person).is_ok_and(|members| {
-            members
-                .iter()
-                .any(|member| matches!(member, Member::Phone { number: own } if own == number))
-        })
+        members(person).is_ok_and(|members| members.iter().any(|member| member.same(wanted)))
     };
     history::people(database)
         .unwrap_or_default()
@@ -192,7 +191,7 @@ pub fn questions(members: &[Member], everywhere: &[(String, Vec<String>)]) -> Ve
                 engine,
                 ..
             } => questions.push(ask(engine, platform, username)),
-            Member::Phone { .. } => {}
+            Member::Phone { .. } | Member::Address { .. } => {}
         }
     }
     questions
@@ -223,10 +222,20 @@ fn read_account(input: &str) -> Result<Member, String> {
 }
 
 pub enum Action {
-    /// Check the accounts of this person. Phone numbers are already on their way.
+    /// Check the accounts of this person. The rest is already on its way.
     Check(Person, Vec<Member>),
     OpenSearch(i64),
-    OpenPhone(i64),
+    OpenLookup(Kind, i64),
+}
+
+enum Question {
+    Phone(Facts),
+    Address(String),
+}
+
+enum Answer {
+    Phone(phone_lookup::Report),
+    Address(address_lookup::Report),
 }
 
 /// The latest answers about one person, read once and not on every frame.
@@ -245,10 +254,8 @@ pub struct PeoplePanel {
     problem: String,
     confirm_delete: bool,
     overview: Option<Overview>,
-    /// Numbers still to look up, and the one being looked up now.
-    waiting: Vec<Facts>,
-    running: Option<mpsc::Receiver<Report>>,
-    latest: Option<Report>,
+    /// Finished lookups of phone numbers and addresses.
+    running: Option<mpsc::Receiver<Answer>>,
 }
 
 impl Default for PeoplePanel {
@@ -262,9 +269,7 @@ impl Default for PeoplePanel {
             problem: String::new(),
             confirm_delete: false,
             overview: None,
-            waiting: Vec::new(),
             running: None,
-            latest: None,
         }
     }
 }
@@ -280,28 +285,60 @@ impl PeoplePanel {
         *self = Self::default();
     }
 
-    /// Numbers are looked up one after another, because the public sources
-    /// refuse visitors who ask a lot at once.
-    pub fn poll(&mut self, ctx: &egui::Context, database: Option<&Connection>) {
-        while let Some(receiver) = &self.running {
-            match receiver.try_recv() {
-                Ok(report) => self.latest = Some(report),
-                Err(mpsc::TryRecvError::Empty) => return,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.running = None;
-                    if let (Some(database), Some(report)) = (database, self.latest.take())
-                        && let Err(error) = phone_page::keep(database, report)
-                    {
-                        self.problem = error;
-                    }
-                }
-            }
+    /// Asks one after another, because the public sources refuse visitors who ask a
+    /// lot at once.
+    fn ask(&mut self, ctx: &egui::Context, questions: Vec<Question>) {
+        if questions.is_empty() {
+            return;
         }
-        if let Some(facts) = self.waiting.pop() {
-            let repaint = ctx.clone();
-            self.running = Some(phone_lookup::start(facts, move || {
+        let (sender, receiver) = mpsc::channel();
+        let repaint = ctx.clone();
+        thread::spawn(move || {
+            for (index, question) in questions.into_iter().enumerate() {
+                if index > 0 {
+                    // The map allows one question per second.
+                    thread::sleep(Duration::from_millis(1100));
+                }
+                let answer = match question {
+                    Question::Phone(facts) => phone_lookup::start(facts, || {})
+                        .iter()
+                        .last()
+                        .map(Answer::Phone),
+                    Question::Address(address) => {
+                        Some(Answer::Address(address_lookup::again(&address)))
+                    }
+                };
+                if answer.is_some_and(|answer| sender.send(answer).is_err()) {
+                    return;
+                }
                 repaint.request_repaint();
-            }));
+            }
+            drop(sender);
+            repaint.request_repaint();
+        });
+        self.running = Some(receiver);
+    }
+
+    /// Runs on every frame, so answers are also saved while another page is open.
+    pub fn poll(&mut self, database: Option<&Connection>) {
+        while let Some(receiver) = &self.running {
+            let kept = match (receiver.try_recv(), database) {
+                (Ok(Answer::Phone(report)), Some(database)) => {
+                    lookup::keep(database, report).map(|_| ())
+                }
+                (Ok(Answer::Address(report)), Some(database)) => {
+                    lookup::keep(database, report).map(|_| ())
+                }
+                (Ok(_), None) => Ok(()),
+                (Err(mpsc::TryRecvError::Empty), _) => return,
+                (Err(mpsc::TryRecvError::Disconnected), _) => {
+                    self.running = None;
+                    Ok(())
+                }
+            };
+            if let Err(error) = kept {
+                self.problem = error;
+            }
         }
     }
 
@@ -343,8 +380,8 @@ impl PeoplePanel {
     fn show_list(&mut self, ui: &mut egui::Ui, database: &Connection) {
         ui.heading("People");
         ui.label(
-            "Many people have several usernames, second accounts and phone numbers. Keep them \
-             together here, then check them all with one click.",
+            "Many people have several usernames, second accounts, phone numbers and \
+             addresses. Keep them together here, then check them all with one click.",
         );
         ui.horizontal(|ui| {
             let field = ui.add(
@@ -419,7 +456,10 @@ impl PeoplePanel {
         };
         ui.strong("What belongs to this person");
         if members.is_empty() {
-            ui.label("Nothing yet. Add a username, a profile link or a phone number below.");
+            ui.label(
+                "Nothing yet. Add a username, a profile link or a phone number below. You can \
+                 add an address from the Address page.",
+            );
         }
         let mut remove = None;
         for (index, member) in members.iter().enumerate() {
@@ -445,19 +485,23 @@ impl PeoplePanel {
         ui.add_space(8.0);
 
         let mut action = None;
-        let looking = self.running.is_some() || !self.waiting.is_empty();
+        let looking = self.running.is_some();
         let ready = !busy && !looking && !members.is_empty();
         let button = egui::Button::new(egui::RichText::new("Check everything now").size(17.0))
             .min_size(egui::vec2(190.0, 36.0));
         if ui.add_enabled(ready, button).clicked() {
             self.problem.clear();
-            self.waiting = members
+            let questions = members
                 .iter()
                 .filter_map(|member| match member {
-                    Member::Phone { number } => phone::facts(number, self.region).ok(),
+                    Member::Phone { number } => {
+                        phone::facts(number, self.region).ok().map(Question::Phone)
+                    }
+                    Member::Address { address } => Some(Question::Address(address.clone())),
                     _ => None,
                 })
                 .collect();
+            self.ask(ui.ctx(), questions);
             action = Some(Action::Check(person.clone(), members.clone()));
         }
         if busy || looking {
@@ -468,7 +512,7 @@ impl PeoplePanel {
         } else {
             ui.label(
                 "Looks for every username on all sites, looks at every account again, and looks \
-                 up every phone number. Do it again any time to see what changed.",
+                 up every phone number and address. Do it again any time to see what changed.",
             );
         }
         self.show_latest(ui, database, &person, &members, status, &mut action);
@@ -554,16 +598,15 @@ impl PeoplePanel {
             });
         }
         let overview = self.overview.as_ref().unwrap();
-        let phones: Vec<_> = history::phones(database)
+        let lookups: Vec<_> = history::all_lookups(database)
             .unwrap_or_default()
             .into_iter()
-            .filter(|phone| {
-                members.iter().any(
-                    |member| matches!(member, Member::Phone { number } if *number == phone.number),
-                )
+            .filter(|lookup| {
+                let wanted = lookup::member(lookup.kind, &lookup.name);
+                members.iter().any(|member| member.same(&wanted))
             })
             .collect();
-        if overview.search.is_none() && phones.is_empty() {
+        if overview.search.is_none() && lookups.is_empty() {
             return;
         }
         ui.separator();
@@ -586,18 +629,18 @@ impl PeoplePanel {
                  Press \"Add to a person\" next to it in the results.",
             );
         }
-        for phone in &phones {
+        for lookup in &lookups {
             ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(format!("Phone number {}", phone.number));
-                ui.weak(format!("checked {}", phone.created));
-                if ui.button("See everything about it").clicked() {
-                    *action = Some(Action::OpenPhone(phone.id));
-                }
+            ui.push_id((lookup::noun(lookup.kind), lookup.id), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(lookup::member(lookup.kind, &lookup.name).describe());
+                    ui.weak(format!("checked {}", lookup.created));
+                    if ui.button("See everything about it").clicked() {
+                        *action = Some(Action::OpenLookup(lookup.kind, lookup.id));
+                    }
+                });
+                lookup::show_saved_changes(ui, lookup);
             });
-            if let Ok(report) = serde_json::from_str::<Report>(&phone.report) {
-                phone_page::show_changes(ui, &report);
-            }
         }
         ui.add_space(6.0);
         if ui.button("Save report").clicked() {
@@ -608,10 +651,10 @@ impl PeoplePanel {
                 .iter()
                 .map(|(id, _)| (*id, person.name.clone()))
                 .collect();
-            let phones: Vec<_> = phones.iter().collect();
+            let lookups: Vec<_> = lookups.iter().collect();
             let title = format!("Vidocq report - {}", person.name);
             if let Some(message) =
-                library::save_report(database, &title, &notes, &searches, &phones)
+                library::save_report(database, &title, &notes, &searches, &lookups)
             {
                 *status = message;
             }
@@ -643,7 +686,7 @@ impl PeoplePanel {
                 self.confirm_delete = ui.button("Delete person").clicked();
                 return;
             }
-            ui.label("Delete this person? Searches and phone numbers stay in your history.");
+            ui.label("Delete this person? Everything you looked up stays in your history.");
             if ui.button("Yes, delete").clicked() {
                 match history::delete_person(database, person.id) {
                     Ok(()) => self.go_to(None),
@@ -699,7 +742,10 @@ mod tests {
         let phone = Member::Phone {
             number: "+12025550100".into(),
         };
-        for member in [&name, &alt, &phone] {
+        let address = Member::Address {
+            address: "70 Example Street".into(),
+        };
+        for member in [&name, &alt, &phone, &address] {
             assert!(add(&database, id, member).unwrap());
             assert!(!add(&database, id, member).unwrap());
         }
@@ -710,7 +756,11 @@ mod tests {
         assert_eq!(questions[2]["platform"], "Some Forum");
         let jobs = investigation::repeat_jobs(&questions, 5, None);
         assert_eq!(jobs.len(), 2);
-        assert_eq!(with_phone(&database, "+12025550100"), ["Fixture Person"]);
-        assert!(with_phone(&database, "+12025550101").is_empty());
+        assert_eq!(with(&database, &phone), ["Fixture Person"]);
+        assert_eq!(with(&database, &address), ["Fixture Person"]);
+        let other = Member::Phone {
+            number: "+12025550101".into(),
+        };
+        assert!(with(&database, &other).is_empty());
     }
 }

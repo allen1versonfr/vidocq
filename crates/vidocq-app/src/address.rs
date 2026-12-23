@@ -133,39 +133,30 @@ pub struct AddressPanel {
 
 impl AddressPanel {
     pub fn show(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Address check");
-        ui.label("Fill in an address. Add a second one if you want to compare them.");
-        ui.weak("This checks how the address is written. It can't tell if the place exists or who lives there.");
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.columns(2, |columns| {
-                address_form(&mut columns[0], "First address", &mut self.first);
-                address_form(
-                    &mut columns[1],
-                    "Second address (optional)",
-                    &mut self.second,
-                );
-            });
-            ui.separator();
-            if self.first.has_input() && self.second.has_input() {
-                match compare(&self.first, &self.second) {
-                    Ok(Comparison::Same) => ui.strong("These are the same address."),
-                    Ok(Comparison::Different) => ui.strong("These are different addresses."),
-                    Ok(Comparison::Ambiguous) => {
-                        ui.strong("Not sure: a unit, state or postal code is missing.")
-                    }
-                    Err(error) => ui.weak(error),
-                };
-            }
-            if ui.button("Clear").clicked() {
-                self.first = Address::default();
-                self.second = Address::default();
-            }
+        ui.weak("This only compares how they are written.");
+        ui.columns(2, |columns| {
+            address_form(&mut columns[0], "First address", &mut self.first);
+            address_form(&mut columns[1], "Second address", &mut self.second);
         });
+        if self.first.has_input() && self.second.has_input() {
+            match compare(&self.first, &self.second) {
+                Ok(Comparison::Same) => ui.strong("These are the same address."),
+                Ok(Comparison::Different) => ui.strong("These are different addresses."),
+                Ok(Comparison::Ambiguous) => {
+                    ui.strong("Not sure: a unit, state or postal code is missing.")
+                }
+                Err(error) => ui.weak(error),
+            };
+        }
+        if ui.button("Clear").clicked() {
+            self.first = Address::default();
+            self.second = Address::default();
+        }
     }
 }
 
 fn address_form(ui: &mut egui::Ui, title: &str, address: &mut Address) {
-    ui.heading(title);
+    ui.strong(title);
     for (label, field) in [
         ("Street (include number)", &mut address.street),
         ("Unit / suite (if applicable)", &mut address.unit),
