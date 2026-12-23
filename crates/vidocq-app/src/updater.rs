@@ -4,7 +4,11 @@ use std::{
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -16,6 +20,48 @@ use sha2::{Digest, Sha256};
 
 const REPOSITORY: &str = "allen1versonfr/vidocq";
 const MAX_EXE: u64 = 128 * 1024 * 1024;
+const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// Where releases come from: the API and the download pages. Debug builds can
+/// point both at a local test server; released builds always use GitHub.
+fn servers() -> (String, String) {
+    #[cfg(debug_assertions)]
+    if let Ok(server) = std::env::var("VIDOCQ_TEST_UPDATE_SERVER") {
+        return (server.clone(), server);
+    }
+    (
+        format!("https://api.github.com/repos/{REPOSITORY}"),
+        format!("https://github.com/{REPOSITORY}"),
+    )
+}
+
+/// Says what went wrong in words that tell the reader what to do next.
+fn explain(error: &reqwest::Error) -> String {
+    match error.status().map(|status| status.as_u16()) {
+        Some(403 | 429) => "GitHub is busy. Try again in an hour.".into(),
+        Some(404) => "GitHub has no such file. Try again later.".into(),
+        Some(code) => format!("GitHub answered with error {code}. Try again later."),
+        None => "GitHub could not be reached. Check your internet connection and try again.".into(),
+    }
+}
+
+/// Counts what passes through, as a percentage of the expected size.
+struct Counted<'a, R> {
+    inner: R,
+    read: u64,
+    size: u64,
+    percent: &'a AtomicU8,
+}
+
+impl<R: Read> Read for Counted<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = self.inner.read(buffer)?;
+        self.read += count as u64;
+        let percent = (self.read * 100 / self.size.max(1)).min(100) as u8;
+        self.percent.store(percent, Ordering::Relaxed);
+        Ok(count)
+    }
+}
 
 #[derive(Clone)]
 struct Release {
@@ -38,7 +84,7 @@ fn client() -> Result<Client, String> {
     Client::builder()
         .user_agent(concat!("Vidocq/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(120))
+        .timeout(Duration::from_secs(15 * 60))
         .redirect(Policy::custom(|attempt| {
             if attempt.previous().len() < 5
                 && attempt.url().scheme() == "https"
@@ -66,7 +112,7 @@ fn get(client: &Client, url: &str) -> Result<impl Read, String> {
         .get(url)
         .send()
         .and_then(reqwest::blocking::Response::error_for_status)
-        .map_err(|error| error.to_string())
+        .map_err(|error| explain(&error))
 }
 
 fn read_json(client: &Client, url: &str) -> Result<Value, String> {
@@ -116,17 +162,12 @@ struct Releases {
 
 fn releases(installed: [u32; 3]) -> Result<Releases, String> {
     let client = client()?;
+    let (api, _) = servers();
     // GitHub's explicitly designated latest release avoids treating the old
     // pre-rebuild v2.x release history as a Vidocq update.
-    let latest = parse_release(&read_json(
-        &client,
-        &format!("https://api.github.com/repos/{REPOSITORY}/releases/latest"),
-    )?)
-    .ok_or("The latest stable release is missing its Windows assets.")?;
-    let list = read_json(
-        &client,
-        &format!("https://api.github.com/repos/{REPOSITORY}/releases?per_page=30"),
-    )?;
+    let latest = parse_release(&read_json(&client, &format!("{api}/releases/latest"))?)
+        .ok_or("The newest version on GitHub is missing its files. Try again later.")?;
+    let list = read_json(&client, &format!("{api}/releases?per_page=30"))?;
     let previous = list
         .as_array()
         .ok_or("GitHub did not return release history.")?
@@ -280,8 +321,11 @@ fn latest_update_result(target: &Path) -> Option<String> {
             continue;
         }
         for (filename, summary) in [
-            ("update-error.txt", "Last update failed"),
-            ("update-result.txt", "Last update completed"),
+            (
+                "update-error.txt",
+                "The last update did not work, so your old version was kept",
+            ),
+            ("update-result.txt", "The last update worked"),
         ] {
             let path = entry.path().join(filename);
             let Ok(modified) = fs::metadata(path).and_then(|metadata| metadata.modified()) else {
@@ -291,7 +335,7 @@ fn latest_update_result(target: &Path) -> Option<String> {
                 latest = Some((
                     modified,
                     format!(
-                        "{summary}. Recovery folder: {}",
+                        "{summary}. Your previous version is in the folder {}",
                         entry.file_name().to_string_lossy()
                     ),
                 ));
@@ -301,12 +345,10 @@ fn latest_update_result(target: &Path) -> Option<String> {
     latest.map(|(_, result)| result)
 }
 
-fn download(release: &Release, candidate: &Path) -> Result<String, String> {
+fn download(release: &Release, candidate: &Path, percent: &AtomicU8) -> Result<String, String> {
     let client = client()?;
-    let base = format!(
-        "https://github.com/{REPOSITORY}/releases/download/{}",
-        release.tag
-    );
+    let (_, site) = servers();
+    let base = format!("{site}/releases/download/{}", release.tag);
     let mut expected = String::new();
     get(&client, &format!("{base}/Vidocq.exe.sha256"))?
         .take(1024)
@@ -315,10 +357,15 @@ fn download(release: &Release, candidate: &Path) -> Result<String, String> {
     let expected = checksum(&expected).ok_or("The release checksum file is malformed.")?;
     let mut file = File::create(candidate).map_err(|error| error.to_string())?;
     let size = io::copy(
-        &mut get(&client, &format!("{base}/Vidocq.exe"))?.take(release.size + 1),
+        &mut Counted {
+            inner: get(&client, &format!("{base}/Vidocq.exe"))?.take(release.size + 1),
+            read: 0,
+            size: release.size,
+            percent,
+        },
         &mut file,
     )
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| format!("The download stopped. Try again. ({error})"))?;
     if size != release.size {
         return Err("The downloaded executable size does not match the GitHub asset.".into());
     }
@@ -329,12 +376,28 @@ fn download(release: &Release, candidate: &Path) -> Result<String, String> {
     Ok(expected)
 }
 
+#[derive(Clone)]
 enum InstallSource {
     Online(Release),
     Offline(Backup),
 }
 
-fn prepare(source: &InstallSource) -> Result<(), String> {
+impl InstallSource {
+    fn tag(&self) -> &str {
+        match self {
+            Self::Online(release) => &release.tag,
+            Self::Offline(backup) => &backup.tag,
+        }
+    }
+
+    fn older(&self) -> bool {
+        version(self.tag()) < version(env!("CARGO_PKG_VERSION"))
+    }
+}
+
+/// Downloads and checks the other version, keeps this one and a copy of the
+/// saved searches, then starts the helper that swaps the files after closing.
+fn prepare(source: &InstallSource, data: Option<&Path>, percent: &AtomicU8) -> Result<(), String> {
     let target = std::env::current_exe().map_err(|error| error.to_string())?;
     let parent = target
         .parent()
@@ -345,7 +408,7 @@ fn prepare(source: &InstallSource) -> Result<(), String> {
         .map_err(|error| format!("Can't write next to Vidocq.exe. {error}"))?;
     let candidate = staging.path().join("candidate.exe");
     let expected = match source {
-        InstallSource::Online(release) => download(release, &candidate)?,
+        InstallSource::Online(release) => download(release, &candidate, percent)?,
         InstallSource::Offline(backup) => {
             verify(&backup.path, &backup.digest)?;
             fs::copy(&backup.path, &candidate).map_err(|error| error.to_string())?;
@@ -354,6 +417,19 @@ fn prepare(source: &InstallSource) -> Result<(), String> {
             backup.digest.clone()
         }
     };
+    if let Some(history) = data
+        .map(|folder| folder.join("history.sqlite"))
+        .filter(|path| path.is_file())
+    {
+        rusqlite::Connection::open_with_flags(&history, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|error| error.to_string())
+            .and_then(|database| {
+                super::history::backup(&database, &staging.path().join("history.sqlite"))
+            })
+            .map_err(|error| {
+                format!("Your saved searches could not be copied, so nothing was changed. {error}")
+            })?;
+    }
     let backup = staging.path().join("Vidocq-previous.exe");
     fs::copy(&target, &backup).map_err(|error| error.to_string())?;
     fs::write(staging.path().join("backup.json"), serde_json::json!({
@@ -471,71 +547,241 @@ pub fn apply(target: &OsStr, candidate: &OsStr, expected: &OsStr, parent_pid: Op
 
 enum Outcome {
     Checked(Result<Releases, String>),
-    Prepared(Result<(), String>),
+    Prepared(Result<(), String>, bool),
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, PartialEq)]
+enum Work {
+    Checking { quiet: bool },
+    Installing,
+}
+
 pub struct UpdatePanel {
+    /// Folder with the saved searches and the update choice.
+    data: Option<PathBuf>,
+    /// Look for new versions without being asked.
+    auto: bool,
+    next_check: Instant,
     release: Option<Release>,
-    published: Option<Release>,
     previous: Option<Release>,
     offline: Vec<Backup>,
-    pending: Option<mpsc::Receiver<Outcome>>,
+    pending: Option<(Work, mpsc::Receiver<Outcome>)>,
+    percent: Arc<AtomicU8>,
     status: String,
-    notes_open: bool,
+    /// Why the last install did not happen.
+    failed: Option<String>,
+    /// The version the user does not want to hear about until the next start.
+    later: Option<String>,
     scanned_backups: bool,
     last_result: Option<String>,
     confirm: Option<InstallSource>,
 }
 
+fn choice_file(data: &Path) -> PathBuf {
+    data.join("updates.json")
+}
+
+fn load_auto(data: Option<&Path>) -> bool {
+    data.and_then(|folder| fs::read(choice_file(folder)).ok())
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|choice| choice["auto"].as_bool())
+        .unwrap_or(true)
+}
+
 impl UpdatePanel {
-    fn start(&mut self, ctx: &egui::Context, install: Option<InstallSource>) {
+    pub fn new(data: Option<PathBuf>) -> Self {
+        Self {
+            auto: load_auto(data.as_deref()),
+            data,
+            next_check: Instant::now(),
+            release: None,
+            previous: None,
+            offline: Vec::new(),
+            pending: None,
+            percent: Arc::default(),
+            status: String::new(),
+            failed: None,
+            later: None,
+            scanned_backups: false,
+            last_result: None,
+            confirm: None,
+        }
+    }
+
+    pub fn installing(&self) -> bool {
+        matches!(self.pending, Some((Work::Installing, _)))
+    }
+
+    fn set_auto(&mut self, auto: bool) {
+        self.auto = auto;
+        if auto {
+            self.next_check = Instant::now();
+        }
+        let saved = self.data.as_ref().map(|folder| {
+            fs::write(
+                choice_file(folder),
+                serde_json::json!({ "auto": auto }).to_string(),
+            )
+        });
+        if let Some(Err(error)) = saved {
+            self.status = format!("This choice could not be saved. {error}");
+        }
+    }
+
+    fn spawn(
+        &mut self,
+        ctx: &egui::Context,
+        work: Work,
+        job: impl FnOnce() -> Outcome + Send + 'static,
+    ) {
         let (sender, receiver) = mpsc::channel();
         let repaint = ctx.clone();
         thread::spawn(move || {
-            let reply = match install {
-                Some(source) => Outcome::Prepared(prepare(&source)),
-                None => Outcome::Checked(releases(version(env!("CARGO_PKG_VERSION")).unwrap())),
-            };
-            let _ = sender.send(reply);
+            let _ = sender.send(job());
             repaint.request_repaint();
         });
-        self.pending = Some(receiver);
+        self.pending = Some((work, receiver));
     }
 
+    fn check(&mut self, ctx: &egui::Context, quiet: bool) {
+        self.next_check = Instant::now() + CHECK_EVERY;
+        if !quiet {
+            self.status.clear();
+            self.later = None;
+        }
+        self.spawn(ctx, Work::Checking { quiet }, || {
+            Outcome::Checked(releases(version(env!("CARGO_PKG_VERSION")).unwrap()))
+        });
+    }
+
+    fn install(&mut self, ctx: &egui::Context, source: InstallSource) {
+        self.failed = None;
+        self.confirm = None;
+        self.percent = Arc::default();
+        let percent = self.percent.clone();
+        let data = self.data.clone();
+        self.spawn(ctx, Work::Installing, move || {
+            let older = source.older();
+            Outcome::Prepared(prepare(&source, data.as_deref(), &percent), older)
+        });
+    }
+
+    /// Handles finished work and looks for a new version when it is time.
     pub fn poll(&mut self, ctx: &egui::Context) {
-        let Some(pending) = self.pending.as_ref() else {
-            return;
-        };
-        let result = match pending.try_recv() {
-            Ok(result) => result,
-            Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                Outcome::Checked(Err("The update task stopped.".into()))
+        if let Some((work, receiver)) = &self.pending {
+            let work = *work;
+            let outcome = match receiver.try_recv() {
+                Ok(outcome) => outcome,
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(200));
+                    return;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    let error = "The updater stopped. Try again.".to_owned();
+                    match work {
+                        Work::Installing => Outcome::Prepared(Err(error), false),
+                        Work::Checking { .. } => Outcome::Checked(Err(error)),
+                    }
+                }
+            };
+            self.pending = None;
+            self.finish(ctx, work, outcome);
+        }
+        if self.auto {
+            let now = Instant::now();
+            if now >= self.next_check {
+                self.check(ctx, true);
+            } else {
+                ctx.request_repaint_after(self.next_check - now);
             }
-        };
-        self.pending = None;
-        match result {
+        }
+    }
+
+    fn finish(&mut self, ctx: &egui::Context, work: Work, outcome: Outcome) {
+        match outcome {
             Outcome::Checked(Ok(releases)) => {
                 let installed = version(env!("CARGO_PKG_VERSION")).unwrap();
-                let latest = version(&releases.latest.tag).unwrap();
-                self.status = if latest > installed {
+                let newer = version(&releases.latest.tag).unwrap() > installed;
+                self.status = if newer {
                     format!("{} is available.", releases.latest.tag)
-                } else if latest < installed {
-                    format!(
-                        "Installed version is ahead of published {}.",
-                        releases.latest.tag
-                    )
                 } else {
-                    "Vidocq is up to date.".into()
+                    "You have the newest version.".into()
                 };
-                self.published = Some(releases.latest.clone());
-                self.release = (latest > installed).then_some(releases.latest);
+                self.release = newer.then_some(releases.latest);
                 self.previous = releases.previous;
             }
-            Outcome::Checked(Err(error)) | Outcome::Prepared(Err(error)) => self.status = error,
-            Outcome::Prepared(Ok(())) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            // Being offline at startup is normal and needs no message.
+            Outcome::Checked(Err(error)) => {
+                if work != (Work::Checking { quiet: true }) {
+                    self.status = error;
+                }
+            }
+            Outcome::Prepared(Err(error), _) => self.failed = Some(error),
+            Outcome::Prepared(Ok(()), older) => {
+                if older {
+                    // Otherwise the next start would offer the version just left.
+                    self.set_auto(false);
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
         }
+    }
+
+    fn show_progress(&self, ui: &mut egui::Ui) {
+        let percent = self.percent.load(Ordering::Relaxed);
+        ui.add(
+            egui::ProgressBar::new(f32::from(percent) / 100.0)
+                .desired_width(260.0)
+                .show_percentage(),
+        );
+        ui.label("Downloading. Vidocq closes and opens again by itself.");
+    }
+
+    /// The line about a new version, shown on every page but Settings.
+    /// Returns true when the user wants to read more there.
+    pub fn notice(&mut self, ctx: &egui::Context, search_running: bool) -> bool {
+        let Some(release) = self.release.clone() else {
+            return false;
+        };
+        if self.later.as_ref() == Some(&release.tag) && !self.installing() {
+            return false;
+        }
+        let mut more = false;
+        egui::TopBottomPanel::top("update").show(ctx, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if self.installing() {
+                    self.show_progress(ui);
+                    return;
+                }
+                ui.strong(format!("Vidocq {} is available.", release.tag));
+                if ui
+                    .add_enabled(
+                        self.pending.is_none() && !search_running,
+                        egui::Button::new("Update now"),
+                    )
+                    .on_hover_text(
+                        "Vidocq closes and opens again by itself. Your searches and notes stay.",
+                    )
+                    .on_disabled_hover_text("Wait until the search is done.")
+                    .clicked()
+                {
+                    self.install(ctx, InstallSource::Online(release.clone()));
+                }
+                more = ui.button("What's new").clicked();
+                if ui.button("Later").clicked() {
+                    self.later = Some(release.tag.clone());
+                }
+            });
+            if let Some(error) = &self.failed {
+                ui.colored_label(
+                    ui.visuals().error_fg_color,
+                    format!("The update did not work. {error}"),
+                );
+            }
+            ui.add_space(4.0);
+        });
+        more
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, search_running: bool) {
@@ -550,52 +796,57 @@ impl UpdatePanel {
                 self.last_result = latest_update_result(&target);
             }
         }
-        if let Some(result) = &self.last_result {
-            ui.label(result);
+        if self.installing() {
+            self.show_progress(ui);
+        } else {
+            ui.horizontal(|ui| {
+                if let Some(release) = self.release.clone()
+                    && ui
+                        .add_enabled(available, egui::Button::new("Update now"))
+                        .clicked()
+                {
+                    self.install(ui.ctx(), InstallSource::Online(release));
+                }
+                if ui
+                    .add_enabled(available, egui::Button::new("Check for updates"))
+                    .clicked()
+                {
+                    self.check(ui.ctx(), false);
+                }
+                if self.pending.is_some() {
+                    ui.spinner();
+                } else {
+                    ui.label(&self.status);
+                }
+            });
         }
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(available, egui::Button::new("Check for updates"))
-                .clicked()
-            {
-                self.release = None;
-                self.published = None;
-                self.previous = None;
-                self.status = "Checking GitHub…".into();
-                self.start(ui.ctx(), None);
-            }
-            if ui
-                .add_enabled(
-                    available && self.release.is_some(),
-                    egui::Button::new("Install update"),
-                )
-                .clicked()
-            {
-                self.confirm = self.release.clone().map(InstallSource::Online);
-            }
-            if self.pending.is_some() {
-                ui.spinner();
-            }
-        });
-        if !self.status.is_empty() {
-            ui.label(&self.status);
-        }
-        if let Some(release) = &self.published {
-            ui.checkbox(
-                &mut self.notes_open,
-                format!("Show {} release notes", release.tag),
+        if let Some(error) = &self.failed {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                format!("The update did not work. {error}"),
             );
-            if self.notes_open {
-                egui::ScrollArea::vertical()
-                    .id_salt("release_notes")
-                    .max_height(135.0)
-                    .show(ui, |ui| {
-                        ui.label(&release.notes);
-                    });
-            }
+        }
+        if search_running {
+            ui.label("Updating is possible when the search is done.");
+        }
+        let mut auto = self.auto;
+        if ui
+            .checkbox(&mut auto, "Check for updates automatically")
+            .changed()
+        {
+            self.set_auto(auto);
+        }
+        if let Some(release) = &self.release {
+            ui.add_space(6.0);
+            ui.strong(format!("What's new in {}", release.tag));
+            egui::ScrollArea::vertical()
+                .id_salt("release_notes")
+                .max_height(180.0)
+                .show(ui, |ui| ui.label(&release.notes));
         }
         ui.separator();
         ui.heading("Go back to an older version");
+        ui.label("Only needed if an update broke something. This also turns automatic checks off.");
         if let Some(backup) = self.offline.first()
             && ui
                 .add_enabled(
@@ -622,28 +873,28 @@ impl UpdatePanel {
         if self.offline.is_empty() && self.previous.is_none() {
             ui.weak("Press Check for updates to see which older version you can go back to.");
         }
-        ui.weak("Vidocq checks that every download is genuine and keeps a copy of your current version.");
-        if let Some(candidate) = &self.confirm {
-            let tag = match candidate {
-                InstallSource::Online(release) => &release.tag,
-                InstallSource::Offline(backup) => &backup.tag,
-            };
-            ui.label(format!("Install {tag} and restart Vidocq?"));
+        if let Some(source) = self.confirm.clone() {
+            ui.label(format!(
+                "Go back to {}? Vidocq closes and opens again by itself.",
+                source.tag()
+            ));
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled(available, egui::Button::new("Confirm restart"))
+                    .add_enabled(available, egui::Button::new("Yes, go back"))
                     .clicked()
                 {
-                    let source = self.confirm.take();
-                    self.status =
-                        "Verifying and preparing the executable. Vidocq will restart.".into();
-                    self.start(ui.ctx(), source);
+                    self.install(ui.ctx(), source);
                 }
                 if ui.button("Cancel").clicked() {
                     self.confirm = None;
                 }
             });
         }
+        ui.add_space(6.0);
+        if let Some(result) = &self.last_result {
+            ui.weak(result);
+        }
+        ui.weak("Vidocq checks that every download is genuine and keeps a copy of your current version and saved searches.");
     }
 }
 
@@ -657,7 +908,7 @@ mod tests {
         let release = releases([0, 0, 0]).unwrap().latest;
         let directory = tempfile::tempdir().unwrap();
         let candidate = directory.path().join("candidate.exe");
-        let expected = download(&release, &candidate).unwrap();
+        let expected = download(&release, &candidate, &AtomicU8::new(0)).unwrap();
         verify(&candidate, &expected).unwrap();
     }
 
@@ -692,6 +943,40 @@ mod tests {
         fs::write(&fake, b"MZnot a Windows executable").unwrap();
         assert!(validate_windows_exe(&fake).is_err());
         assert!(validate_windows_exe(&std::env::current_exe().unwrap()).is_ok());
+    }
+
+    #[test]
+    fn automatic_checks_are_on_until_switched_off_and_the_choice_is_kept() {
+        let folder = tempfile::tempdir().unwrap();
+        let data = Some(folder.path().to_owned());
+        let mut panel = UpdatePanel::new(data.clone());
+        assert!(panel.auto);
+        panel.set_auto(false);
+        assert!(!UpdatePanel::new(data.clone()).auto);
+        fs::write(choice_file(folder.path()), b"damaged").unwrap();
+        assert!(UpdatePanel::new(data).auto);
+    }
+
+    #[test]
+    fn only_a_requested_check_reports_being_offline() {
+        let ctx = egui::Context::default();
+        let mut panel = UpdatePanel::new(None);
+        let offline = || Outcome::Checked(Err("offline".into()));
+        panel.finish(&ctx, Work::Checking { quiet: true }, offline());
+        assert!(panel.status.is_empty());
+        panel.finish(&ctx, Work::Checking { quiet: false }, offline());
+        assert_eq!(panel.status, "offline");
+    }
+
+    #[test]
+    fn going_back_turns_automatic_checks_off() {
+        let folder = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut panel = UpdatePanel::new(Some(folder.path().to_owned()));
+        panel.finish(&ctx, Work::Installing, Outcome::Prepared(Ok(()), false));
+        assert!(panel.auto);
+        panel.finish(&ctx, Work::Installing, Outcome::Prepared(Ok(()), true));
+        assert!(!load_auto(Some(folder.path())));
     }
 
     #[test]

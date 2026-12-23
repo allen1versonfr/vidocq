@@ -46,7 +46,11 @@ Save report writes a local JSON file for a developer. It contains aggregate netw
 
 ## Updating Vidocq
 
-Open Settings and select Check for updates. If GitHub has a newer stable release, select Install update to download and verify the Windows executable, replace the existing file, and restart Vidocq. The update needs write access next to the current EXE. Open release notes before installing if desired. Go back to an older version can restore a locally verified older backup or download the previous stable GitHub release. Each operation requires confirmation and waits for the previous process to exit. A Vidocq-rollback folder beside the EXE holds the previous version, its checksum, and the installation result.
+Vidocq looks for a new version when it starts and every six hours. When there is one, a line at the top of the window says so. **Update now** downloads it, closes Vidocq, replaces the file and opens it again. Searches and notes stay. **Later** hides the line until the next start or the next check you ask for.
+
+Settings has the same button, what's new, and **Check for updates automatically**, which can be switched off. **Go back to an older version** is there too, for when an update broke something; it switches automatic checks off so Vidocq does not offer the version you just left.
+
+Checking contacts `api.github.com` and sends nothing about your searches. Every download is compared with the SHA-256 published in the release. Before an update, the current version and a copy of the search history are saved in a `Vidocq-rollback` folder beside the EXE, so the EXE must be in a folder you can write to. If the new version does not start, the old one is put back.
 
 ## Build and test
 
