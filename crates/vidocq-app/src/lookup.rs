@@ -1,0 +1,603 @@
+//! What the "Phone number" and "Address" pages have in common: showing, saving and
+//! reporting what public sources say.
+
+use eframe::egui;
+use rusqlite::Connection;
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+
+use crate::{
+    address_lookup,
+    history::{self, Kind, Lookup},
+    library, people, phone_lookup, report,
+    sources::Listing,
+};
+
+pub trait Report: Clone + Default + Serialize + DeserializeOwned {
+    const KIND: Kind;
+    /// Saved lookups are told apart by this.
+    fn name(&self) -> &str;
+    fn title(&self) -> String;
+    fn listing(&self) -> &Listing;
+    fn checked_at(&self) -> &str;
+    fn renew(self, old: &Self) -> Self;
+    fn mentioned_in(&self, text: &str) -> bool;
+    fn rows(&self) -> Vec<(&'static str, String)>;
+    /// Further sentences for a report page.
+    fn remarks(&self) -> Vec<String>;
+}
+
+/// "number" or "address", for sentences.
+pub fn noun(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Phone => "number",
+        Kind::Address => "address",
+    }
+}
+
+pub fn member(kind: Kind, name: &str) -> people::Member {
+    match kind {
+        Kind::Phone => people::Member::Phone {
+            number: name.into(),
+        },
+        Kind::Address => people::Member::Address {
+            address: name.into(),
+        },
+    }
+}
+
+/// A saved search whose results or notes contain what was looked up.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mention {
+    pub search: i64,
+    pub place: String,
+}
+
+fn strings(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::String(text) => out.push(text.clone()),
+        Value::Array(items) => items.iter().for_each(|item| strings(item, out)),
+        Value::Object(fields) => fields.values().for_each(|item| strings(item, out)),
+        _ => {}
+    }
+}
+
+fn mentions(database: &Connection, report: &impl Report) -> Result<Vec<Mention>, String> {
+    let mut found = Vec::new();
+    for search in history::list(database).map_err(|error| error.to_string())? {
+        let rows: Vec<Value> = serde_json::from_str(&search.results).unwrap_or_default();
+        for row in rows.iter().filter(|row| row["removed"] != true) {
+            let profile = &row["profile"];
+            let mut texts = Vec::new();
+            strings(&profile["details"], &mut texts);
+            strings(&row["review"]["note"], &mut texts);
+            if texts.iter().any(|text| report.mentioned_in(text)) {
+                found.push(Mention {
+                    search: search.id,
+                    place: format!(
+                        "{} / {}",
+                        crate::sites::title(profile["platform"].as_str().unwrap_or_default()),
+                        profile["username"].as_str().unwrap_or_default()
+                    ),
+                });
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn read<R: Report>(lookup: &Lookup) -> Result<R, String> {
+    serde_json::from_str(&lookup.report).map_err(|_| {
+        format!(
+            "This saved {} is damaged and can't be opened.",
+            noun(R::KIND)
+        )
+    })
+}
+
+/// What a report page shows about one saved lookup.
+pub fn section(database: &Connection, lookup: &Lookup) -> Result<report::LookupSection, String> {
+    fn of<R: Report>(
+        database: &Connection,
+        lookup: &Lookup,
+    ) -> Result<report::LookupSection, String> {
+        let report: R = read(lookup)?;
+        Ok(report::LookupSection {
+            title: report.title(),
+            checked_at: report.checked_at().into(),
+            note: lookup.note.clone(),
+            mentions: mentions(database, &report)?
+                .into_iter()
+                .map(|mention| mention.place)
+                .collect(),
+            rows: report.rows(),
+            remarks: report.remarks(),
+            listing: report.listing().clone(),
+        })
+    }
+    match lookup.kind {
+        Kind::Phone => of::<phone_lookup::Report>(database, lookup),
+        Kind::Address => of::<address_lookup::Report>(database, lookup),
+    }
+}
+
+/// The latest changes of a saved lookup, shown on the page of a person.
+pub fn show_saved_changes(ui: &mut egui::Ui, lookup: &Lookup) {
+    let listing = match lookup.kind {
+        Kind::Phone => read::<phone_lookup::Report>(lookup).map(|report| report.listing),
+        Kind::Address => read::<address_lookup::Report>(lookup).map(|report| report.listing),
+    };
+    match listing {
+        Ok(listing) => show_changes(ui, &listing, noun(lookup.kind)),
+        Err(problem) => {
+            ui.label(problem);
+        }
+    }
+}
+
+fn saved(database: &Connection, kind: Kind, name: &str) -> Result<Option<Lookup>, String> {
+    let lookups = history::lookups(database, kind).map_err(|error| error.to_string())?;
+    Ok(lookups.into_iter().find(|lookup| lookup.name == name))
+}
+
+/// Saves a finished lookup on top of the one before.
+pub fn keep<R: Report>(database: &Connection, report: R) -> Result<(Lookup, R), String> {
+    let old = saved(database, R::KIND, report.name())?
+        .and_then(|lookup| read(&lookup).ok())
+        .unwrap_or_default();
+    let report = report.renew(&old);
+    let text = json!(report).to_string();
+    let lookup = history::save_lookup(database, R::KIND, report.name(), &text)
+        .map_err(|error| format!("This could not be saved. {error}"))?;
+    Ok((lookup, report))
+}
+
+/// Never says "nothing changed" about a source that gave no answer.
+fn unchanged(listing: &Listing, noun: &str) -> String {
+    let failed: Vec<_> = listing
+        .failed
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    if listing.asked.is_empty() {
+        format!("This {noun} couldn't be checked this time. What you see is from before.")
+    } else if failed.is_empty() {
+        "Nothing changed since last time.".into()
+    } else {
+        format!(
+            "No changes found, but {} couldn't be checked.",
+            failed.join(" and ")
+        )
+    }
+}
+
+fn show_changes(ui: &mut egui::Ui, listing: &Listing, noun: &str) {
+    match listing.changes.as_deref() {
+        None => {}
+        Some([]) => {
+            ui.label(unchanged(listing, noun));
+        }
+        Some(changes) => {
+            ui.strong("What changed since last time");
+            for change in changes {
+                ui.colored_label(super::caution_color(ui), change);
+            }
+        }
+    }
+}
+
+/// One lookup on screen, together with its saved copy.
+pub struct Card<R> {
+    pub report: Option<R>,
+    pub problem: String,
+    /// The saved copy of what is on screen.
+    saved: Option<i64>,
+    note: String,
+    mentions: Vec<Mention>,
+    /// People this was added to.
+    people: Vec<String>,
+    confirm_delete: Option<i64>,
+}
+
+impl<R> Default for Card<R> {
+    fn default() -> Self {
+        Self {
+            report: None,
+            problem: String::new(),
+            saved: None,
+            note: String::new(),
+            mentions: Vec::new(),
+            people: Vec::new(),
+            confirm_delete: None,
+        }
+    }
+}
+
+impl<R: Report> Card<R> {
+    /// Shows a lookup that is still running.
+    pub fn begin(&mut self, database: Option<&Connection>, report: R) {
+        *self = Self::default();
+        // An earlier lookup stays as it is until the new one is done.
+        match database.map(|database| saved(database, R::KIND, report.name())) {
+            Some(Ok(Some(lookup))) => {
+                self.saved = Some(lookup.id);
+                self.note = lookup.note;
+                self.report = Some(report);
+            }
+            Some(Ok(None)) => {
+                self.report = Some(report);
+                self.save(database);
+            }
+            Some(Err(error)) => {
+                self.report = Some(report);
+                self.problem = error;
+            }
+            None => self.report = Some(report),
+        }
+        self.find_mentions(database);
+    }
+
+    pub fn finish(&mut self, database: Option<&Connection>) {
+        // Deleted while the sources were still answering: leave it deleted.
+        if self.saved.is_some() {
+            self.save(database);
+        }
+    }
+
+    fn save(&mut self, database: Option<&Connection>) {
+        let (Some(database), Some(report)) = (database, &self.report) else {
+            return;
+        };
+        match keep(database, report.clone()) {
+            Ok((lookup, report)) => {
+                self.saved = Some(lookup.id);
+                self.note = lookup.note;
+                self.report = Some(report);
+            }
+            Err(error) => self.problem = error,
+        }
+    }
+
+    fn find_mentions(&mut self, database: Option<&Connection>) {
+        self.mentions.clear();
+        self.people.clear();
+        if let (Some(database), Some(report)) = (database, &self.report) {
+            self.people = people::with(database, &member(R::KIND, report.name()));
+            match mentions(database, report) {
+                Ok(found) => self.mentions = found,
+                Err(error) => self.problem = error,
+            }
+        }
+    }
+
+    /// Shows a saved lookup again.
+    pub fn open(&mut self, database: &Connection, id: i64) {
+        let opened = history::lookups(database, R::KIND)
+            .map_err(|error| error.to_string())
+            .and_then(|lookups| {
+                lookups
+                    .into_iter()
+                    .find(|lookup| lookup.id == id)
+                    .ok_or_else(|| format!("This {} was deleted.", noun(R::KIND)))
+            })
+            .and_then(|lookup| Ok((read(&lookup)?, lookup)));
+        *self = Self::default();
+        match opened {
+            Ok((report, lookup)) => {
+                self.saved = Some(lookup.id);
+                self.note = lookup.note;
+                self.report = Some(report);
+                self.find_mentions(Some(database));
+            }
+            Err(problem) => self.problem = problem,
+        }
+    }
+
+    /// Everybody connected to it. Returns whether there was anybody.
+    pub fn show_owners(&self, ui: &mut egui::Ui, open: &mut Option<i64>) -> bool {
+        const FIRST: usize = 12;
+        let Some(report) = &self.report else {
+            return false;
+        };
+        let show = |ui: &mut egui::Ui, owner: &crate::sources::Owner| {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(
+                    super::good_color(ui),
+                    egui::RichText::new(&owner.name).strong(),
+                );
+                if !owner.about.is_empty() {
+                    ui.label(&owner.about);
+                }
+                ui.hyperlink_to(format!("See it on {}", owner.source), &owner.url);
+            });
+        };
+        let owners = &report.listing().owners;
+        for owner in owners.iter().take(FIRST) {
+            show(ui, owner);
+        }
+        if owners.len() > FIRST {
+            ui.collapsing(format!("Show {} more", owners.len() - FIRST), |ui| {
+                for owner in &owners[FIRST..] {
+                    show(ui, owner);
+                }
+            });
+        }
+        if !report.listing().cut.is_empty() {
+            ui.label("There are more than Vidocq can show. Many companies share this address.");
+        }
+        let noun = noun(R::KIND);
+        for mention in &self.mentions {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(
+                    super::good_color(ui),
+                    egui::RichText::new(&mention.place).strong(),
+                );
+                ui.label(format!("has this {noun} in the profile or in your notes."));
+                if ui.link("Open that search").clicked() {
+                    *open = Some(mention.search);
+                }
+            });
+        }
+        for name in &self.people {
+            ui.label(format!("You added this {noun} to {name}, under People."));
+        }
+        !(owners.is_empty() && self.mentions.is_empty() && self.people.is_empty())
+    }
+
+    pub fn show_changes(&self, ui: &mut egui::Ui) {
+        if let Some(report) = &self.report {
+            show_changes(ui, report.listing(), noun(R::KIND));
+        }
+    }
+
+    pub fn show_facts(&self, ui: &mut egui::Ui) {
+        let Some(report) = &self.report else {
+            return;
+        };
+        ui.add_space(6.0);
+        ui.strong(format!("About the {}", noun(R::KIND)));
+        egui::Grid::new("lookup_facts")
+            .num_columns(2)
+            .show(ui, |ui| {
+                for (label, value) in report.rows() {
+                    ui.label(label);
+                    if value.starts_with("https://") || value.starts_with("http://") {
+                        ui.hyperlink(value);
+                    } else {
+                        ui.label(value);
+                    }
+                    ui.end_row();
+                }
+            });
+    }
+
+    /// Returns true when the user wants to try again.
+    pub fn show_failed(&self, ui: &mut egui::Ui) -> bool {
+        let failed = self.report.as_ref().map(|report| &report.listing().failed);
+        let Some(failed) = failed.filter(|failed| !failed.is_empty()) else {
+            return false;
+        };
+        ui.add_space(6.0);
+        ui.strong("Couldn't check");
+        for (source, reason) in failed {
+            ui.label(format!("{source}: {reason}."));
+        }
+        ui.button("Try again").clicked()
+    }
+
+    /// The note, report, person and case of the saved copy.
+    pub fn show_filing(
+        &mut self,
+        ui: &mut egui::Ui,
+        database: Option<&Connection>,
+        busy: bool,
+        status: &mut String,
+    ) {
+        let (Some(database), Some(id)) = (database, self.saved) else {
+            return;
+        };
+        ui.add_space(6.0);
+        let note = ui.add(
+            egui::TextEdit::multiline(&mut self.note)
+                .hint_text("Write a note")
+                .desired_rows(2)
+                .desired_width(f32::INFINITY),
+        );
+        if note.changed()
+            && let Err(error) = history::set_lookup_note(database, R::KIND, id, &self.note)
+        {
+            *status = error.to_string();
+        }
+        let lookups = history::lookups(database, R::KIND).unwrap_or_default();
+        let Some(lookup) = lookups.iter().find(|lookup| lookup.id == id) else {
+            return;
+        };
+        ui.horizontal(|ui| {
+            let button = egui::Button::new("Save report");
+            if ui.add_enabled(!busy, button).clicked() {
+                let title = format!("Vidocq report - {}", lookup.name);
+                if let Some(message) = library::save_report(database, &title, "", &[], &[lookup]) {
+                    *status = message;
+                }
+            }
+            let member = member(R::KIND, &lookup.name);
+            if let Some(message) = people::menu(ui, database, &member, &lookup.name) {
+                *status = message;
+                self.people = people::with(database, &member);
+            }
+            let cases = history::cases(database).unwrap_or_default();
+            if !cases.is_empty()
+                && let Some(case) = library::case_menu(ui, &cases, lookup.case)
+                && let Err(error) = history::set_lookup_case(database, R::KIND, id, case)
+            {
+                *status = error.to_string();
+            }
+        });
+    }
+
+    /// The list of earlier lookups. Returns one the user wants to open.
+    pub fn show_saved(
+        &mut self,
+        ui: &mut egui::Ui,
+        database: Option<&Connection>,
+        busy: bool,
+        status: &mut String,
+    ) -> Option<i64> {
+        let database = database?;
+        let lookups = match history::lookups(database, R::KIND) {
+            Ok(lookups) => lookups,
+            Err(error) => {
+                ui.label(error.to_string());
+                return None;
+            }
+        };
+        if lookups.is_empty() {
+            return None;
+        }
+        let mut open = None;
+        ui.separator();
+        ui.strong(match R::KIND {
+            Kind::Phone => "Numbers you looked up",
+            Kind::Address => "Addresses you looked up",
+        });
+        for lookup in &lookups {
+            ui.push_id(("lookup", lookup.id), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let link = egui::Link::new(&lookup.name);
+                    if ui.add_enabled(!busy, link).clicked() {
+                        open = Some(lookup.id);
+                    }
+                    ui.weak(&lookup.created);
+                    if self.confirm_delete != Some(lookup.id) {
+                        if ui.small_button("Delete").clicked() {
+                            self.confirm_delete = Some(lookup.id);
+                        }
+                        return;
+                    }
+                    ui.label(format!("Delete this {} and its note?", noun(R::KIND)));
+                    if ui.small_button("Yes, delete").clicked() {
+                        self.confirm_delete = None;
+                        match history::delete_lookup(database, R::KIND, lookup.id) {
+                            Ok(()) if self.saved == Some(lookup.id) => *self = Self::default(),
+                            Ok(()) => {}
+                            Err(error) => *status = error.to_string(),
+                        }
+                    }
+                    if ui.small_button("No, keep it").clicked() {
+                        self.confirm_delete = None;
+                    }
+                });
+            });
+        }
+        open
+    }
+}
+
+/// Opens a web search for any of these spellings in the browser.
+pub fn web_search(ui: &egui::Ui, spellings: &[String]) {
+    let words: Vec<_> = spellings
+        .iter()
+        .map(|text| format!("\"{}\"", text.replace('"', " ")))
+        .collect();
+    browse(
+        ui,
+        "https://www.google.com/search",
+        "q",
+        &words.join(" OR "),
+    );
+}
+
+pub fn browse(ui: &egui::Ui, page: &str, key: &str, value: &str) {
+    if let Ok(url) = reqwest::Url::parse_with_params(page, [(key, value)]) {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::phone;
+
+    #[test]
+    fn saved_searches_that_contain_it_are_found() {
+        let folder = tempfile::tempdir().unwrap();
+        let database = history::open(&folder.path().join("history.sqlite")).unwrap();
+        let row = |username: &str, bio: &str, note: &str, removed: bool| {
+            json!({"profile":{"platform":"github","username":username,"details":{"bio":bio}},
+                "review":{"note":note},"removed":removed})
+        };
+        let results = json!([
+            row("in_bio", "Call (202) 555-0100", "", false),
+            row("in_note", "", "gave me 202.555.0100", false),
+            row("hidden", "202-555-0100", "", true),
+            row("other", "202-555-0101", "Shop at 70 Example St.", false)
+        ]);
+        let id = history::save(&database, "fixture", &results.to_string(), "[]").unwrap();
+        let places = |found: Vec<Mention>| -> Vec<_> {
+            assert!(found.iter().all(|mention| mention.search == id));
+            found.into_iter().map(|mention| mention.place).collect()
+        };
+        let number = phone_lookup::Report {
+            facts: phone::facts("202 555 0100", "US").unwrap(),
+            ..Default::default()
+        };
+        assert_eq!(
+            places(mentions(&database, &number).unwrap()),
+            ["GitHub / in_bio", "GitHub / in_note"]
+        );
+        let address = address_lookup::Report {
+            place: address_lookup::Place {
+                number: "70".into(),
+                road: "Example Street".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            places(mentions(&database, &address).unwrap()),
+            ["GitHub / other"]
+        );
+    }
+
+    #[test]
+    fn an_unanswered_lookup_is_not_called_unchanged() {
+        let listing = |asked: &[&str], failed: &[&str]| Listing {
+            asked: asked.iter().map(ToString::to_string).collect(),
+            failed: failed
+                .iter()
+                .map(|name| (name.to_string(), "Could not connect".into()))
+                .collect(),
+            ..Listing::default()
+        };
+        let line = |asked, failed| unchanged(&listing(asked, failed), "number");
+        assert!(line(&[], &["Wikidata"]).contains("couldn't be checked"));
+        assert!(line(&["Wikidata"], &["OpenStreetMap"]).contains("OpenStreetMap"));
+        assert!(line(&["Wikidata"], &[]).starts_with("Nothing changed"));
+    }
+
+    #[test]
+    fn a_new_lookup_keeps_the_note_and_the_earlier_answers_until_it_is_done() {
+        let folder = tempfile::tempdir().unwrap();
+        let database = history::open(&folder.path().join("history.sqlite")).unwrap();
+        let report = |asked: &[&str]| address_lookup::Report {
+            place: address_lookup::Place {
+                address: "70 Example Street".into(),
+                ..Default::default()
+            },
+            listing: Listing {
+                asked: asked.iter().map(ToString::to_string).collect(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (lookup, _) = keep(&database, report(&["OpenStreetMap"])).unwrap();
+        history::set_lookup_note(&database, Kind::Address, lookup.id, "made up").unwrap();
+        let mut card = Card::default();
+        card.begin(Some(&database), report(&[]));
+        assert_eq!(card.note, "made up");
+        let stored = saved(&database, Kind::Address, "70 Example Street");
+        assert_eq!(stored.unwrap().unwrap().report, lookup.report);
+        card.finish(Some(&database));
+        assert_eq!(card.report.unwrap().listing.changes, Some(Vec::new()));
+    }
+}
