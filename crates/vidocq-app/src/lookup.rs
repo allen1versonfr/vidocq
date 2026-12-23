@@ -156,6 +156,10 @@ pub fn keep<R: Report>(database: &Connection, report: R) -> Result<(Lookup, R), 
     Ok((lookup, report))
 }
 
+fn lookup_time(checked_at: &str) -> String {
+    checked_at.replace('T', " ").replace('Z', " UTC")
+}
+
 /// Never says "nothing changed" about a source that gave no answer.
 fn unchanged(listing: &Listing, noun: &str) -> String {
     let failed: Vec<_> = listing
@@ -194,6 +198,8 @@ fn show_changes(ui: &mut egui::Ui, listing: &Listing, noun: &str) {
 pub struct Card<R> {
     pub report: Option<R>,
     pub problem: String,
+    /// What is on screen was saved earlier, and nothing was asked since.
+    old: bool,
     /// The saved copy of what is on screen.
     saved: Option<i64>,
     note: String,
@@ -215,6 +221,7 @@ impl<R> Default for Card<R> {
         Self {
             report: None,
             problem: String::new(),
+            old: false,
             saved: None,
             note: String::new(),
             mentions: Vec::new(),
@@ -416,6 +423,7 @@ impl<R: Report> Card<R> {
         *self = Self::default();
         match opened {
             Ok((report, lookup)) => {
+                self.old = true;
                 self.saved = Some(lookup.id);
                 self.note = lookup.note;
                 self.report = Some(report);
@@ -505,12 +513,24 @@ impl<R: Report> Card<R> {
 
     /// Returns true when the user wants to try again.
     pub fn show_failed(&self, ui: &mut egui::Ui) -> bool {
-        let failed = self.report.as_ref().map(|report| &report.listing().failed);
-        let Some(failed) = failed.filter(|failed| !failed.is_empty()) else {
+        let Some(report) = &self.report else {
             return false;
         };
+        let failed = &report.listing().failed;
+        if failed.is_empty() {
+            return false;
+        }
         ui.add_space(6.0);
-        ui.strong("Couldn't check");
+        if self.old {
+            ui.strong("Couldn't check last time");
+            ui.label(format!(
+                "You are looking at a saved answer from {}. Nothing was asked just now. Press \
+                 \"Try again\" to ask now.",
+                lookup_time(report.checked_at())
+            ));
+        } else {
+            ui.strong("Couldn't check");
+        }
         for (source, reason) in failed {
             ui.label(format!("{source}: {reason}."));
         }
@@ -718,6 +738,30 @@ mod tests {
         assert!(line(&[], &["Wikidata"]).contains("couldn't be checked"));
         assert!(line(&["Wikidata"], &["OpenStreetMap"]).contains("OpenStreetMap"));
         assert!(line(&["Wikidata"], &[]).starts_with("Nothing changed"));
+    }
+
+    #[test]
+    fn an_old_problem_is_not_shown_as_a_new_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let database = history::open(&folder.path().join("history.sqlite")).unwrap();
+        let mut report = address_lookup::Report {
+            checked_at: "2026-12-23T19:00:00Z".into(),
+            ..Default::default()
+        };
+        report.place.address = "70 Example Street".into();
+        report.listing.failed = vec![(WEB.into(), "Fixture".into())];
+        let (lookup, _) = keep(&database, report.clone()).unwrap();
+        let mut card = Card::<address_lookup::Report>::default();
+        card.open(&database, lookup.id);
+        assert!(card.old);
+        // Asking again starts clean: the old problem is gone, from the screen and the copy.
+        report.listing.failed.clear();
+        card.begin(Some(&database), report);
+        assert!(!card.old);
+        card.found = Some(Ok(web::Found::default()));
+        card.finish(Some(&database));
+        card.open(&database, lookup.id);
+        assert!(card.report.unwrap().listing.failed.is_empty());
     }
 
     #[test]
