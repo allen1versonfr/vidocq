@@ -1,8 +1,9 @@
-//! Searches the web in a browser window of its own and reads the pages it finds.
+//! Opens pages in a browser window of its own: to search the web, and for sites that
+//! only answer a real visitor.
 //!
 //! The window is an ordinary, visible one with an empty temporary profile: it knows
-//! nothing about the user, and nothing about the search stays behind. When the search
-//! page wants to know whether a person is there, the user answers it in the window.
+//! nothing about the user, and nothing about the visit stays behind. When the
+//! site wants to know whether a person is there, the user answers it in the window.
 
 use std::{
     io::ErrorKind,
@@ -18,6 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket};
@@ -213,7 +215,7 @@ impl Page {
         self.socket
             .send(Message::text(request.to_string()))
             .map_err(|_| CLOSED)?;
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + Duration::from_secs(30);
         while Instant::now() < end {
             match self.socket.read() {
                 Ok(Message::Text(answer)) => {
@@ -254,7 +256,7 @@ fn connect(port: u16) -> Option<Page> {
         tab["type"] == "page"
             && tab["url"]
                 .as_str()
-                .is_some_and(|url| url.contains("duckduckgo.com"))
+                .is_some_and(|url| url.starts_with("http"))
     })?;
     let stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
     stream
@@ -318,6 +320,132 @@ const READ: &str = r#"(() => ({
     }),
 }))()"#;
 
+/// A window that visits pages one after another.
+pub struct Window {
+    browser: Browser,
+}
+
+/// What a page looks like once it is there.
+pub struct Visit {
+    pub code: u16,
+    pub html: String,
+}
+
+const STATE: &str = r#"(() => {
+    const code = performance.getEntriesByType("navigation")[0]?.responseStatus || 0;
+    const asking = /^(just a moment|checking your browser|verify you are human)/i;
+    const script = 'script[src*="challenge-platform"], #challenge-form, #challenge-running';
+    return {
+        code,
+        ready: document.readyState === "complete" && location.protocol.startsWith("http"),
+        person: asking.test(document.title)
+            || ([403, 429, 503].includes(code) && !!document.querySelector(script)),
+    };
+})()"#;
+
+impl Window {
+    pub fn open(url: &str, cancel: &AtomicBool) -> Result<Self, String> {
+        open(url, cancel).map(|browser| Self { browser })
+    }
+
+    fn page(&mut self) -> Result<&mut Page, String> {
+        self.browser.page.as_mut().ok_or_else(|| NOT_OPENED.into())
+    }
+
+    pub fn go(&mut self, url: &str) -> Result<(), String> {
+        self.page()?.call("Page.navigate", json!({"url": url}))?;
+        Ok(())
+    }
+
+    /// The value of a script on the page, or null while the page is changing.
+    pub fn eval(&mut self, script: &str) -> Result<Value, String> {
+        let answer = self.page()?.call(
+            "Runtime.evaluate",
+            json!({"expression": script, "returnByValue": true}),
+        )?;
+        Ok(answer["result"]["result"]["value"].clone())
+    }
+
+    /// Waits until the page is there. A question about being a person is left to the user.
+    pub fn settle(
+        &mut self,
+        cancel: &AtomicBool,
+        needs_person: &dyn Fn(),
+    ) -> Result<Visit, String> {
+        let mut end = Instant::now() + Duration::from_secs(30);
+        let (mut asked, mut ready) = (false, 0);
+        while Instant::now() < end {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("You stopped it".into());
+            }
+            let state = self.eval(STATE)?;
+            if state["person"] == true {
+                ready = 0;
+                if !asked {
+                    asked = true;
+                    end = Instant::now() + Duration::from_secs(180);
+                    needs_person();
+                }
+            } else if state["ready"] == true {
+                // Pages fill themselves in a little after loading.
+                ready += 1;
+                if ready > 4 {
+                    let html = self.eval("document.documentElement.outerHTML")?;
+                    return Ok(Visit {
+                        code: state["code"].as_u64().unwrap_or(0) as u16,
+                        html: html.as_str().unwrap_or_default().to_owned(),
+                    });
+                }
+            }
+            thread::sleep(Duration::from_millis(500));
+        }
+        Err(if asked {
+            "The question in its window was not answered"
+        } else {
+            "The page didn't load"
+        }
+        .into())
+    }
+
+    /// A file that belongs to the page, loaded by the page itself.
+    pub fn load(&mut self, url: &str, largest: usize) -> Option<Vec<u8>> {
+        let page = self.page().ok()?;
+        let tree = page.call("Page.getFrameTree", json!({})).ok()?;
+        let frame = &tree["result"]["frameTree"]["frame"]["id"];
+        let answer = page
+            .call(
+                "Network.loadNetworkResource",
+                json!({"frameId": frame, "url": url,
+                    "options": {"disableCache": false, "includeCredentials": true}}),
+            )
+            .ok()?;
+        let resource = &answer["result"]["resource"];
+        let stream = resource["stream"].as_str()?.to_owned();
+        let good = resource["success"] == true && resource["httpStatusCode"] == 200;
+        let mut bytes = Vec::new();
+        let mut whole = false;
+        while good && bytes.len() <= largest {
+            let Ok(part) = page.call("IO.read", json!({"handle": stream, "size": 1_000_000}))
+            else {
+                break;
+            };
+            let part = &part["result"];
+            let data = part["data"].as_str().unwrap_or_default();
+            if part["base64Encoded"] == true {
+                bytes.extend(BASE64.decode(data).ok()?);
+            } else {
+                bytes.extend(data.as_bytes());
+            }
+            if part["eof"] != false {
+                whole = part["eof"] == true;
+                break;
+            }
+        }
+        let _ = page.call("IO.close", json!({"handle": stream}));
+        (whole && bytes.len() <= largest).then_some(bytes)
+    }
+}
+
 fn read_hits(value: &Value) -> Vec<Hit> {
     let hits: Vec<Hit> = serde_json::from_value(value["hits"].clone()).unwrap_or_default();
     let web = |hit: &Hit| hit.url.starts_with("https://") || hit.url.starts_with("http://");
@@ -329,20 +457,15 @@ fn read_hits(value: &Value) -> Vec<Hit> {
 fn search(query: &str, cancel: &AtomicBool, needs_person: &dyn Fn()) -> Result<Vec<Hit>, String> {
     let url = reqwest::Url::parse_with_params("https://duckduckgo.com/", [("q", query)])
         .map_err(|error| error.to_string())?;
-    let mut browser = open(url.as_str(), cancel)?;
-    let page = browser.page.as_mut().ok_or(NOT_OPENED)?;
+    let mut window = Window::open(url.as_str(), cancel)?;
     let mut end = Instant::now() + Duration::from_secs(25);
     let (mut ready_since, mut asked, mut before) = (None, false, 0);
     while Instant::now() < end {
         if cancel.load(Ordering::Relaxed) {
             return Err("You skipped it".into());
         }
-        let answer = page.call(
-            "Runtime.evaluate",
-            json!({"expression": READ, "returnByValue": true}),
-        )?;
-        let value = &answer["result"]["result"]["value"];
-        let hits = read_hits(value);
+        let value = window.eval(READ)?;
+        let hits = read_hits(&value);
         // Results arrive in a few pieces: wait until no more are added.
         if !hits.is_empty() && hits.len() == before {
             return Ok(hits);

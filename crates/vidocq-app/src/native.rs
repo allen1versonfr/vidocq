@@ -13,6 +13,7 @@ use vidocq_core::{Picture, ProfileDetails, SearchRequest};
 use crate::{
     clock, picture, profile_details,
     sites::{self, Kind, Send, Site},
+    web::Window,
 };
 
 const CONNECT_SECONDS: u64 = 5;
@@ -349,6 +350,8 @@ struct Probe {
     proof: Option<Value>,
     /// Seconds the site asked us to wait.
     wait: Option<u64>,
+    /// Why the browser window could not be used.
+    reason: Option<String>,
 }
 
 impl Probe {
@@ -360,6 +363,7 @@ impl Probe {
             picture: None,
             proof: None,
             wait: None,
+            reason: None,
         }
     }
 }
@@ -437,6 +441,7 @@ fn probe(client: &Client, site: &'static Site, username: &str) -> Probe {
         picture,
         proof,
         wait,
+        reason: None,
     }
 }
 
@@ -528,6 +533,9 @@ impl Visitor<'_> {
         check["elapsed_seconds"] = json!(started.elapsed().as_secs_f64());
         if let Some(wait) = probe.wait {
             check["retry_after_seconds"] = json!(wait);
+        }
+        if let Some(reason) = probe.reason.take() {
+            check["window_problem"] = json!(reason);
         }
         let profile = (probe.outcome == "match").then(|| {
             let picture = probe.picture.take().and_then(self.fetch_picture);
@@ -826,6 +834,105 @@ pub(crate) fn fixture_report() -> Result<Value, String> {
     )
 }
 
+/// Repeats checks in a browser window, for sites that only answer a real visitor.
+pub fn search_in_window(
+    request: &SearchRequest,
+    cancel: &AtomicBool,
+    emit: Emit,
+) -> Result<Value, String> {
+    let (mut checks, mut profiles) = (Vec::new(), Vec::new());
+    for name in &request.platforms {
+        let site = sites::find(name)
+            .filter(|site| site.html())
+            .ok_or("This site can't be checked in a window.")?;
+        let window = std::cell::RefCell::new(None);
+        let send =
+            |username: &str| visit_in_window(&mut window.borrow_mut(), site, username, cancel);
+        let mut visitor = Visitor {
+            site,
+            cancel,
+            send: &send,
+            // The site may only hand the picture to the window that was let in.
+            fetch_picture: &|url| {
+                let bytes = window
+                    .borrow_mut()
+                    .as_mut()?
+                    .load(url.as_str(), picture::MAX_BYTES as usize)?;
+                picture::from_bytes(url, &bytes)
+            },
+            closed_until: None,
+            control: None,
+        };
+        for username in &request.usernames {
+            let (mut check, profile) = visitor.check(username);
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Search cancelled.".into());
+            }
+            check["method"] = json!("browser_window");
+            emit(&check, profile.as_ref());
+            checks.push(check);
+            profiles.extend(profile);
+        }
+    }
+    let unavailable = checks
+        .iter()
+        .filter(|check| !matches!(check["outcome"].as_str(), Some("match" | "not_found")))
+        .count();
+    Ok(json!({"profiles":profiles,"checks":checks,"unavailable":unavailable}))
+}
+
+fn visit_in_window(
+    window: &mut Option<Window>,
+    site: &'static Site,
+    username: &str,
+    cancel: &AtomicBool,
+) -> Probe {
+    let url = site.endpoint(username);
+    let visit = match window {
+        Some(window) => window.go(url.as_str()),
+        None => Window::open(url.as_str(), cancel).map(|opened| *window = Some(opened)),
+    }
+    .and_then(|()| match window {
+        Some(window) => window.settle(cancel, &|| {}),
+        None => Err(String::new()),
+    });
+    match visit {
+        Ok(visit) => read_visit(site, username, visit.code, &visit.html),
+        Err(reason) => {
+            // A window that was closed or got stuck is opened anew next time.
+            *window = None;
+            Probe {
+                reason: Some(reason),
+                ..Probe::without_response("window_failed")
+            }
+        }
+    }
+}
+
+/// Reads a page the way the browser shows it.
+fn read_visit(site: &'static Site, username: &str, code: u16, html: &str) -> Probe {
+    let mut probe = Probe {
+        code: Some(code),
+        ..Probe::without_response(status_outcome(site, username, code, &HeaderMap::new()))
+    };
+    if code != 200 {
+        // A visitor the site let in can take this at its word.
+        if matches!(code, 404 | 410) {
+            probe.outcome = "not_found";
+        }
+        return probe;
+    }
+    let bytes = html.as_bytes();
+    probe.outcome = decode_response(site, username, Some("text/html"), bytes);
+    if probe.outcome == "match" {
+        probe.details = matched_details(site, bytes);
+        probe.picture = profile_details::picture(site, html);
+        probe.proof = Some(json!({"sha256":format!("{:x}", Sha256::digest(bytes)),
+            "media_type":"text/html","body":html}));
+    }
+    probe
+}
+
 /// Receives each check, and the profile when it matched, as soon as it is known.
 pub type Emit<'a> = &'a (dyn Fn(&Value, Option<&Value>) + Sync);
 
@@ -982,6 +1089,27 @@ mod tests {
         assert_eq!(checks[0]["outcome"], "match");
         assert_eq!(checks[0]["control"], "unclear");
         assert_ne!(made_up_name(), made_up_name());
+    }
+
+    #[test]
+    fn a_page_seen_in_a_window_is_read_like_any_other() {
+        let vsco = site("VSCO");
+        let page = |name: &str| {
+            format!(
+                r#"<html><head><meta property="og:title" content="Fixture Person"><meta property="og:type" content="profile">
+                <meta property="og:url" content="https://vsco.co/{name}/gallery"><meta property="profile:username" content="{name}">
+                <link rel="canonical" href="https://vsco.co/{name}/gallery"></head></html>"#
+            )
+        };
+        assert_ne!(
+            read_visit(vsco, "fixture", 200, &page("somebody")).outcome,
+            "match"
+        );
+        assert_eq!(read_visit(vsco, "fixture", 404, "").outcome, "not_found");
+        assert_eq!(read_visit(vsco, "fixture", 403, "").outcome, "blocked");
+        let found = read_visit(vsco, "fixture", 200, &page("fixture"));
+        assert_eq!(found.outcome, "match");
+        assert!(found.details.is_some() && found.proof.is_some());
     }
 
     #[test]

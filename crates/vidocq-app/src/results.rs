@@ -16,7 +16,7 @@ use super::{
     history::{self, Filed},
     investigation,
     leads::{self, Lead},
-    library, people, picture, sites,
+    library, people, photos, picture, sites,
 };
 
 const LABELS: [(&str, &str); 4] = [
@@ -85,6 +85,8 @@ pub enum Action {
     /// Run the same search again and show what changed.
     Repeat,
     Follow(Lead),
+    /// Check this site and username in a browser window.
+    Window(String, String),
     /// Open the Search page.
     NewSearch,
 }
@@ -117,6 +119,14 @@ pub struct ResultsPanel {
     leads: Vec<Vec<Lead>>,
     clues: Vec<Vec<String>>,
     stale: bool,
+    saving: Option<Saving>,
+}
+
+/// Photos of one profile that are being saved.
+struct Saving {
+    run: photos::Run,
+    line: String,
+    looking: bool,
 }
 
 impl ResultsPanel {
@@ -406,6 +416,7 @@ impl ResultsPanel {
             self.leads = leads::suggest(&self.rows, &self.checks);
             self.clues = leads::clues(&self.rows);
         }
+        show_saving(ui, &mut self.saving, status);
         let mut action = None;
         if self.rows.is_empty() && self.checks.is_empty() {
             ui.heading("Results");
@@ -456,8 +467,8 @@ impl ResultsPanel {
                     Some(lead) => action = Some(Action::Follow(lead)),
                     None => ui.add_space(6.0),
                 }
-                if self.show_unanswered(ui, busy) {
-                    action = Some(Action::Retry);
+                if let Some(wanted) = self.show_unanswered(ui, busy) {
+                    action = Some(wanted);
                 }
             });
         action
@@ -573,14 +584,14 @@ impl ResultsPanel {
         ui.add_space(6.0);
     }
 
-    fn show_unanswered(&self, ui: &mut egui::Ui, busy: bool) -> bool {
+    fn show_unanswered(&self, ui: &mut egui::Ui, busy: bool) -> Option<Action> {
         if self.checks.is_empty() {
             if !self.rows.is_empty() {
                 ui.weak(
                     "This search was saved by an older version, so its failed checks were not kept.",
                 );
             }
-            return false;
+            return None;
         }
         let mut failed: Vec<_> = self
             .checks
@@ -588,7 +599,7 @@ impl ResultsPanel {
             .filter(|check| investigation::unanswered(check))
             .collect();
         if failed.is_empty() {
-            return false;
+            return None;
         }
         failed.sort_by_key(|check| {
             (
@@ -600,19 +611,17 @@ impl ResultsPanel {
             .iter()
             .filter(|check| investigation::retryable(check))
             .count();
-        let mut retry = false;
+        let mut action = None;
         egui::CollapsingHeader::new(format!("Couldn't check ({})", failed.len()))
             .id_salt("unanswered_checks")
             .default_open(true)
             .show(ui, |ui| {
                 ui.label("These sites gave no answer. An account may still exist there.");
                 if repeatable > 0 {
-                    retry = ui
-                        .add_enabled(
-                            !busy,
-                            egui::Button::new(format!("Try these again ({repeatable})")),
-                        )
-                        .clicked();
+                    let button = egui::Button::new(format!("Try these again ({repeatable})"));
+                    if ui.add_enabled(!busy, button).clicked() {
+                        action = Some(Action::Retry);
+                    }
                 }
                 egui::ScrollArea::vertical()
                     .id_salt("unanswered_list")
@@ -625,12 +634,33 @@ impl ResultsPanel {
                                 for check in failed {
                                     ui.label(text(check, "platform"));
                                     ui.label(text(check, "username"));
+                                    if investigation::window_helps(check) {
+                                        let button = egui::Button::new("Check in a window").small();
+                                        let clicked = ui
+                                            .add_enabled(!busy, button)
+                                            .on_hover_text(
+                                                "Opens the page in a browser window, where you can answer \
+                                                 if the site asks whether you are a person.",
+                                            )
+                                            .clicked();
+                                        if clicked {
+                                            action = Some(Action::Window(
+                                                text(check, "platform").into(),
+                                                text(check, "username").into(),
+                                            ));
+                                        }
+                                    } else {
+                                        ui.label("");
+                                    }
                                     let mut reason = investigation::describe(check).to_owned();
                                     if let Some(wait) = check["retry_after_seconds"].as_u64() {
                                         reason.push_str(&format!(
                                             ", try again in {} min",
                                             wait.div_ceil(60).max(1)
                                         ));
+                                    }
+                                    if let Some(problem) = check["window_problem"].as_str() {
+                                        reason = problem.to_owned();
                                     }
                                     let label = ui.label(reason);
                                     if let Some(code) = check["http_status"].as_u64() {
@@ -645,7 +675,7 @@ impl ResultsPanel {
                     });
             });
         ui.add_space(6.0);
-        retry
+        action
     }
 
     fn show_matches(
@@ -714,6 +744,7 @@ impl ResultsPanel {
                             }
                         });
                     });
+                    show_photos(ui, &self.rows[index]["profile"], &mut self.saving);
                     if let Some(lead) = show_leads(ui, leads, busy) {
                         follow = Some(lead);
                     }
@@ -724,6 +755,89 @@ impl ResultsPanel {
             self.edited = Some(Instant::now());
         }
         follow
+    }
+}
+
+/// Offers to save a profile's public photos.
+fn show_photos(ui: &mut egui::Ui, profile: &Value, saving: &mut Option<Saving>) {
+    let (platform, username) = (text(profile, "platform"), text(profile, "username"));
+    let Some(site) = sites::find(platform) else {
+        return;
+    };
+    let Some(pattern) = &site.photos else {
+        return;
+    };
+    let page = site.profile(username).to_string();
+    let button = egui::Button::new("Save photos").small();
+    let clicked = ui
+        .add_enabled(saving.is_none(), button)
+        .on_hover_text(
+            "Opens the profile in a browser window and saves the photos everyone can see. \
+                 Do it again later to get only the new ones. The photos belong to the person who \
+                 made them, so ask before you share them.",
+        )
+        .clicked();
+    if clicked && let Some(folder) = dialogs::folder() {
+        let title = format!("{} - {username}", site.name);
+        let folder = folder.join(dialogs::folder_name(&title));
+        let repaint = ui.ctx().clone();
+        *saving = Some(Saving {
+            run: photos::start(title, page, pattern.clone(), folder, move || {
+                repaint.request_repaint();
+            }),
+            line: "Opening the profile in a browser window…".into(),
+            looking: true,
+        });
+    }
+}
+
+/// How far saving photos is. It goes on while other results are open.
+fn show_saving(ui: &mut egui::Ui, saving: &mut Option<Saving>, status: &mut String) {
+    let Some(current) = saving else {
+        return;
+    };
+    let mut done = None;
+    while let Ok(step) = current.run.steps.try_recv() {
+        match step {
+            photos::Step::NeedsPerson => {
+                current.line = "Look at the browser window that opened. The site wants to know that you are a person. Answer it there.".into();
+            }
+            photos::Step::Found(count) => {
+                current.line = format!("Looking through the page. {count} photos so far…");
+            }
+            photos::Step::Saved(count, all) => {
+                current.looking = false;
+                current.line = format!("Saving photo {count} of {all}…");
+            }
+            photos::Step::Done(result) => done = Some(result),
+        }
+    }
+    let mut stop = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.spinner();
+        ui.label(&current.line);
+        if current.looking && ui.small_button("That's enough, save these").clicked() {
+            current.run.enough();
+        }
+        stop = ui.small_button("Stop").clicked();
+    });
+    match done {
+        Some(Ok(summary)) => {
+            *status = summary.describe();
+            if summary.new + summary.already > 0 {
+                dialogs::show(&summary.folder);
+            }
+            *saving = None;
+        }
+        Some(Err(problem)) => {
+            *status = format!("The photos could not be saved. {problem}.");
+            *saving = None;
+        }
+        None if stop => {
+            *status = "Stopped. Photos that were already saved are still in the folder.".into();
+            *saving = None;
+        }
+        None => {}
     }
 }
 
@@ -875,7 +989,7 @@ fn show_proof(ui: &mut egui::Ui, database: &Connection, row: &Value) -> Option<S
     let clicked = ui
         .small_button("Save proof")
         .on_hover_text(
-            "Saves exactly what the site answered when this account was found. \
+            "Saves the page as Vidocq saw it when this account was found. \
              Useful if the account is deleted later.",
         )
         .clicked();
@@ -1097,6 +1211,7 @@ mod tests {
             variants: crate::variants::Mode::Off,
             calibration: None,
             linked_from: None,
+            window: false,
         };
         assert!(
             panel

@@ -10,7 +10,7 @@ use reqwest::Url;
 use serde_json::{Value, json};
 use vidocq_core::{SearchRequest, same_profile};
 
-use super::{Engine, Live, SearchOutput, reliability::Calibration, search, sites, variants};
+use super::{Engine, How, Live, SearchOutput, reliability::Calibration, search, sites, variants};
 
 #[derive(Clone)]
 pub struct Job {
@@ -20,6 +20,8 @@ pub struct Job {
     pub calibration: Option<Calibration>,
     /// The matched profile whose link led to this lookup.
     pub linked_from: Option<String>,
+    /// Look at the sites in a browser window.
+    pub window: bool,
 }
 
 pub struct Outcome {
@@ -55,6 +57,7 @@ pub fn describe(check: &Value) -> &'static str {
         return "The site says yes to made-up names too, so its answer means nothing";
     }
     match text(check, "outcome") {
+        "window_failed" => "The browser window didn't work",
         "blocked" => "The site blocked the check or asked for a login",
         "rate_limited" => "The site said to slow down",
         "network_error" => "Could not connect",
@@ -72,6 +75,17 @@ pub fn describe(check: &Value) -> &'static str {
 
 pub fn unanswered(check: &Value) -> bool {
     !matches!(text(check, "outcome"), "match" | "not_found")
+}
+
+/// Whether a visit in a browser window could give an answer.
+pub fn window_helps(check: &Value) -> bool {
+    text(check, "engine") == Engine::Native.source().name
+        && matches!(
+            text(check, "outcome"),
+            "blocked" | "indeterminate" | "window_failed"
+        )
+        && check.get("reliability_reason").is_none()
+        && crate::sites::find(text(check, "platform")).is_some_and(|site| site.html())
 }
 
 /// Whether asking again could give a different answer.
@@ -137,11 +151,16 @@ fn run_job(
     fixture: bool,
     live: Live,
 ) -> Result<(SearchOutput, Option<String>), String> {
+    let how = match (fixture, job.window) {
+        (true, _) => How::Fixture,
+        (false, true) => How::Window,
+        (false, false) => How::Normal,
+    };
     let result = search(
         job.engine,
         &job.request,
         cancel,
-        fixture,
+        how,
         job.variants,
         job.calibration.as_ref(),
         &|mut output| {
@@ -198,6 +217,9 @@ fn annotate(job: &Job, output: &mut SearchOutput) {
             "checked_at":check["checked_at"], "source_url":check["source_url"],
             "http_status":check["http_status"], "control":check["control"]
         }]);
+        if let Some(method) = check.get("method") {
+            row["evidence"][0]["method"] = method.clone();
+        }
         if let Some(proof) = row["profile"]
             .as_object_mut()
             .and_then(|p| p.remove("proof"))
@@ -409,6 +431,7 @@ fn jobs_for(
                 variants: variants::Mode::Off,
                 calibration: calibration.filter(|_| engine == Engine::Sherlock).cloned(),
                 linked_from: None,
+                window: false,
             });
         }
     }
@@ -579,6 +602,7 @@ mod tests {
             variants: variants::Mode::Off,
             calibration: None,
             linked_from: None,
+            window: false,
         };
         let cancel = AtomicBool::new(false);
         let (output, failure) = run_job(&job, &cancel, false, &|_| {}).unwrap();

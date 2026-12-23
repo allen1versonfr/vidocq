@@ -46,6 +46,22 @@ pub fn open(kind: &str, extension: &str) -> Option<PathBuf> {
     }
 }
 
+/// Asks for a folder, starting at Downloads.
+pub fn folder() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let mut dialog = rfd::FileDialog::new().set_title("Where should the photos go?");
+        if let Some(home) = std::env::var_os("USERPROFILE") {
+            dialog = dialog.set_directory(Path::new(&home).join("Downloads"));
+        }
+        dialog.pick_folder()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// A button that puts the chosen file into a path field. Returns true when it changed.
 pub fn choose(ui: &mut eframe::egui::Ui, path: &mut String, kind: &str, extension: &str) -> bool {
     if ui.button("Choose file…").clicked()
@@ -64,6 +80,10 @@ pub fn show(path: &Path) {
 
 /// A name every Windows version accepts.
 fn file_name(name: &str, extension: &str) -> String {
+    format!("{}.{extension}", folder_name(name))
+}
+
+pub fn folder_name(name: &str) -> String {
     let clean: String = name
         .chars()
         .map(|c| {
@@ -76,7 +96,7 @@ fn file_name(name: &str, extension: &str) -> String {
         .take(80)
         .collect();
     let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
-    format!("{}.{extension}", clean.trim_end_matches('.'))
+    clean.trim_end_matches('.').to_owned()
 }
 
 #[cfg(test)]

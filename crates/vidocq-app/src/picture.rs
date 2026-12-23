@@ -8,7 +8,7 @@ use image::{DynamicImage, ImageReader, Limits, Rgba, RgbaImage, imageops};
 use reqwest::{Url, blocking::Client};
 use vidocq_core::Picture;
 
-const MAX_BYTES: u64 = 3 * 1024 * 1024;
+pub const MAX_BYTES: u64 = 3 * 1024 * 1024;
 const SMALL_SIDE: u32 = 64;
 /// Bits out of 128 that resizing and recompressing may change.
 const SAME_WITHIN: u32 = 10;
@@ -22,10 +22,14 @@ pub fn fetch(client: &Client, url: Url) -> Option<Picture> {
     }
     let mut bytes = Vec::new();
     response.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    from_bytes(url, &bytes)
+}
+
+pub fn from_bytes(url: Url, bytes: &[u8]) -> Option<Picture> {
     if bytes.len() as u64 > MAX_BYTES {
         return None;
     }
-    let (hash, small) = summarize(&bytes)?;
+    let (hash, small) = summarize(bytes)?;
     Some(Picture { url, hash, small })
 }
 
