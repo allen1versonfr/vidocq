@@ -501,7 +501,10 @@ impl App {
             phone: phone::PhonePanel::default(),
             address: address::AddressPanel::default(),
             association: association::AssociationPanel::default(),
-            updates: updater::UpdatePanel::default(),
+            updates: updater::UpdatePanel::new(
+                std::env::var_os("LOCALAPPDATA")
+                    .map(|folder| std::path::PathBuf::from(folder).join("Vidocq")),
+            ),
             diagnostics: diagnostics::Diagnostics::new(report_folder),
         }
     }
@@ -973,7 +976,14 @@ impl eframe::App for App {
                 ui.label(&self.status);
             }
         });
+        if self.page != Page::Settings && self.updates.notice(ctx, self.task.is_some()) {
+            self.page = Page::Settings;
+        }
         egui::CentralPanel::default().show(ctx, |ui| {
+            if self.updates.installing() {
+                // Work started now would be cut off when Vidocq restarts.
+                ui.disable();
+            }
             if let Some((_, _, purpose)) = ADVANCED.iter().find(|(page, ..)| *page == self.page) {
                 ui.label(egui::RichText::new(*purpose).strong());
                 ui.separator();
