@@ -241,6 +241,18 @@ The **VSCO** page takes one username or profile link. **Look it up** opens the p
 
 The VSCO page has a **Save all photos** button, and a VSCO match in the results has a **Save photos** button. Choose a folder and Vidocq opens the profile in a window, scrolls to the end and saves the photos that everyone can see, in the largest size the site hands out. Run it again later and only new photos are added. Photos that could not be saved are listed with the reason and a link to look at them, and **Try the missing ones again** gets only those. Vidocq also says so when VSCO stops giving its list before the end. "All photos.html" in the same folder shows them all, with where they came from, a SHA-256 fingerprint of each file and what the last run missed. Dates in file names are worked out from the site's photo numbers and can be wrong. Videos and journals are not saved, but links to the videos are listed. Vidocq does not sign in, use a key or get past private pages. The photos belong to the person who made them.
 
+## CleanSweep
+
+**CleanSweep** finds photos and videos that are in your folders more than once. It is a tool of its own: it has nothing to do with searches, History or cases, and everything happens on your computer.
+
+Choose the folder that holds your subfolders and press **Scan**. It finds identical files and, with **Look-alikes too**, also crops, smaller copies, rotated photos, watermarks and shortened videos. In **Review each set** you choose which copy stays. **Merge identical ones automatically** keeps the copy in the oldest subfolder and never touches look-alikes. The copy that stays gets the earliest date of all its copies.
+
+**Dry run** is on when Vidocq starts, so nothing is removed until you switch it off. Extra copies go to the Recycle Bin. On a drive without one they go to a `_duplicates` folder instead. A file that changed after the scan is never removed.
+
+Click a preview to look at it over the whole window, to zoom, and to compare two copies side by side. Videos play there without sound. Keys in the review: 1-9 choose, Enter merge, S skip, B back, V view.
+
+CleanSweep keeps its choices and what it knows about files in `%LOCALAPPDATA%\CleanSweep`, together with the separate CleanSweep app, so a second scan is faster. The matching is in `crates/cleansweep-engine`. The decoders for HEIC photos and videos come from the packages in `workers/decoders/requirements.txt`; their licenses are in `LICENSES.txt` next to the unpacked decoders in `%LOCALAPPDATA%\Vidocq\decoders`.
+
 ## People
 
 A person holds the usernames, single accounts and phone numbers that you say belong together. "Check everything now" looks for each username on all selected sites, looks at each saved account again and looks up each phone number, then shows what changed. An account is compared with its latest real answer, so one failed check does not hide a later change. Vidocq never adds an account to a person by itself.

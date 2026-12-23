@@ -1,0 +1,32 @@
+[package]
+name = "cleansweep-engine"
+version = "0.1.0"
+edition = "2021"
+description = "CleanSweep's duplicate finder: scanning, matching, merging and the viewer's file server"
+publish = false
+
+[lib]
+name = "engine"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cleansweep-engine"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.23.1"
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
+dunce = "1.0.5"
+image = { version = "0.25.10", default-features = false, features = ["png", "gif", "bmp", "webp", "tiff", "jpeg"] }
+kamadak-exif = "0.6.2"
+libloading = "0.9.1"
+mozjpeg = { version = "0.10.13", default-features = false }
+rayon = "1.12.0"
+realfft = "3.5.1"
+rusqlite = { version = "0.34", features = ["bundled"] }
+rustfft = "6.4.1"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_Security_Cryptography"] }
+

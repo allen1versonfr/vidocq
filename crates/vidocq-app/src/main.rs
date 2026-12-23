@@ -7,8 +7,11 @@ mod address_page;
 mod association;
 mod benchmark;
 mod changes;
+mod cleansweep_page;
+mod cleansweep_viewer;
 mod clock;
 mod dashboard;
+mod decoders;
 mod diagnostics;
 mod dialogs;
 mod directory;
@@ -385,11 +388,19 @@ fn smoke(report: &Path) -> Result<(), String> {
     if worker::run(json!({"health": true}), &stop, Duration::from_secs(10)).is_ok() {
         return Err("Worker cancellation check failed.".into());
     }
+    // Windows keeps loaded files open, so they go next to the report instead of a folder
+    // that would have to be removed.
+    let decoders = decoders::unpack(&report.with_file_name("smoke-decoders"))?
+        .ok_or("The CleanSweep decoders are missing.")?;
+    engine::decode::set_library_folder(decoders);
+    if !engine::decode::heif_available() || !engine::decode::video_available() {
+        return Err("The CleanSweep decoders can't be used.".into());
+    }
     let usage = resources.report();
     if usage["sampled"] != true || usage["peak_resident_bytes"].as_u64().unwrap_or(0) == 0 {
         return Err("Resource sampling did not find the running Vidocq process.".into());
     }
-    std::fs::write(report, json!({"resources":usage,"status":"passed","worker":health["version"],"checks":["bundled catalog","platform checkbox catalogs","offline Sherlock search","dated match evidence","normalization","variant provenance","expanded variants","SQLite save/reopen/delete","SQLite backup/restore","CSV export","partial timeout retention","cancellation","resource sampling"]}).to_string())
+    std::fs::write(report, json!({"resources":usage,"status":"passed","worker":health["version"],"checks":["bundled catalog","platform checkbox catalogs","offline Sherlock search","dated match evidence","normalization","variant provenance","expanded variants","SQLite save/reopen/delete","SQLite backup/restore","CSV export","partial timeout retention","cancellation","CleanSweep decoders","resource sampling"]}).to_string())
         .map_err(|error| error.to_string())
 }
 
@@ -411,6 +422,7 @@ enum Page {
     People,
     Address,
     Vsco,
+    CleanSweep,
     Association,
 }
 
@@ -475,6 +487,7 @@ struct App {
     people: people::PeoplePanel,
     address: address_page::AddressPage,
     vsco: vsco_page::VscoPage,
+    cleansweep: cleansweep_page::CleanSweepPage,
     association: association::AssociationPanel,
     updates: updater::UpdatePanel,
     diagnostics: diagnostics::Diagnostics,
@@ -530,6 +543,9 @@ impl App {
             people: people::PeoplePanel::default(),
             address: address_page::AddressPage::default(),
             vsco: vsco_page::VscoPage::default(),
+            cleansweep: cleansweep_page::CleanSweepPage::new(
+                std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from),
+            ),
             association: association::AssociationPanel::default(),
             updates: updater::UpdatePanel::new(
                 std::env::var_os("LOCALAPPDATA")
@@ -1013,6 +1029,7 @@ impl eframe::App for App {
         self.phone.poll(self.db.as_ref());
         self.address.poll(ctx, self.db.as_ref());
         self.vsco.poll(ctx, self.db.as_ref());
+        self.cleansweep.poll(ctx);
         self.people.poll(self.db.as_ref());
         if let Err(error) = self.results.autosave(ctx, self.db.as_ref()) {
             self.status = error;
@@ -1040,6 +1057,7 @@ impl eframe::App for App {
                             (Page::Phone, "Phone number"),
                             (Page::Address, "Address"),
                             (Page::Vsco, "VSCO"),
+                            (Page::CleanSweep, "CleanSweep"),
                             (Page::People, "People"),
                             (Page::History, "History"),
                             (Page::SiteCheck, "Test all sites"),
@@ -1077,7 +1095,7 @@ impl eframe::App for App {
                 ui.label(&self.status);
             }
         });
-        let busy = self.task.is_some() || self.vsco.busy();
+        let busy = self.task.is_some() || self.vsco.busy() || self.cleansweep.busy();
         if self.page != Page::Settings && self.updates.notice(ctx, busy) {
             self.page = Page::Settings;
         }
@@ -1160,6 +1178,7 @@ impl App {
                     self.open_search(id);
                 }
             }
+            Page::CleanSweep => self.cleansweep.show(ctx, ui),
             Page::Association => {
                 egui::ScrollArea::vertical().show(ui, |ui| self.association.show(ui));
             }
@@ -1169,8 +1188,8 @@ impl App {
                     egui::Slider::new(&mut self.timeout, 2..=60)
                         .text("seconds to wait for a slow website"),
                 );
-                self.updates
-                    .show(ui, self.task.is_some() || self.vsco.busy());
+                let busy = self.task.is_some() || self.vsco.busy() || self.cleansweep.busy();
+                self.updates.show(ui, busy);
             }
             Page::Diagnostics => self
                 .diagnostics

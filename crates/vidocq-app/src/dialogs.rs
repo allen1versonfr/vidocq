@@ -62,6 +62,37 @@ pub fn folder() -> Option<PathBuf> {
     }
 }
 
+/// Asks for a folder, starting at the one that was used last.
+pub fn choose_folder(title: &str, last: &str) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let mut dialog = rfd::FileDialog::new().set_title(title);
+        if Path::new(last).is_dir() {
+            dialog = dialog.set_directory(last);
+        }
+        dialog.pick_folder()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (title, last);
+        None
+    }
+}
+
+/// Opens the folder with this file selected.
+pub fn show_in_folder(path: &Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // Explorer wants the quotes only around the path.
+        let _ = std::process::Command::new("explorer")
+            .raw_arg(format!("/select,\"{}\"", path.display()))
+            .spawn();
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+}
+
 /// A button that puts the chosen file into a path field. Returns true when it changed.
 pub fn choose(ui: &mut eframe::egui::Ui, path: &mut String, kind: &str, extension: &str) -> bool {
     if ui.button("Choose file…").clicked()
