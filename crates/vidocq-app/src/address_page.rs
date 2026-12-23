@@ -29,6 +29,10 @@ impl lookup::Report for Report {
         &self.listing
     }
 
+    fn listing_mut(&mut self) -> &mut Listing {
+        &mut self.listing
+    }
+
     fn checked_at(&self) -> &str {
         &self.checked_at
     }
@@ -67,14 +71,20 @@ impl lookup::Report for Report {
 
     fn remarks(&self) -> Vec<String> {
         let mut remarks = vec!["Vidocq does not list people who live at a private address.".into()];
-        if self.place.number.is_empty() {
-            remarks.push(NO_NUMBER.into());
-        }
+        remarks.extend(warning(&self.place).map(str::to_owned));
         remarks
     }
 }
 
-const NO_NUMBER: &str = "The map doesn't know a house number here, only the street or place.";
+fn warning(place: &Place) -> Option<&'static str> {
+    if place.url.is_empty() {
+        Some("The map doesn't know this address. Check the spelling, and add the city and country.")
+    } else if place.number.is_empty() {
+        Some("The map doesn't know a house number here, only the street or place.")
+    } else {
+        None
+    }
+}
 
 enum Step {
     /// The typed address fits several places.
@@ -134,14 +144,10 @@ impl AddressPage {
                 "The map couldn't be asked. {reason}. Check your internet connection and try again."
             ))),
             Ok(places) if places.len() > 1 => send(Step::Choose(places)),
-            Ok(places) => match places.into_iter().next() {
-                Some(place) => examine(place, send),
-                None => send(Step::Problem(
-                    "The map doesn't know this address. Check the spelling, and add the city and \
-                     country."
-                        .into(),
-                )),
-            },
+            Ok(places) => {
+                let place = places.into_iter().next();
+                examine(place.unwrap_or_else(|| Place::typed(&input)), send);
+            }
         });
     }
 
@@ -152,28 +158,32 @@ impl AddressPage {
         };
         let address = report.place.address.clone();
         self.card.begin(database, report);
+        self.card.search_web(ctx, &address);
         self.run(ctx, move |send| {
             send(Step::Done(Box::new(address_lookup::again(&address))));
         });
     }
 
     /// Runs on every frame, so a lookup is also saved while another page is open.
-    pub fn poll(&mut self, database: Option<&Connection>) {
+    pub fn poll(&mut self, ctx: &egui::Context, database: Option<&Connection>) {
+        self.card.poll(database);
         while let Some(receiver) = &self.running {
             match receiver.try_recv() {
                 Ok(Step::Choose(places)) => self.choices = places,
                 Ok(Step::Problem(problem)) => self.card.problem = problem,
-                Ok(Step::Found(place)) => self.card.begin(
-                    database,
-                    Report {
+                Ok(Step::Found(place)) => {
+                    let query = place.address.clone();
+                    let report = Report {
                         listing: Listing {
                             owners: place.names.clone(),
                             ..Listing::default()
                         },
                         place: *place,
                         checked_at: clock::now(),
-                    },
-                ),
+                    };
+                    self.card.begin(database, report);
+                    self.card.search_web(ctx, &query);
+                }
                 Ok(Step::Done(report)) => {
                     self.card.report = Some(*report);
                     self.card.finish(database);
@@ -182,6 +192,10 @@ impl AddressPage {
                 Err(mpsc::TryRecvError::Disconnected) => self.running = None,
             }
         }
+    }
+
+    fn busy(&self) -> bool {
+        self.running.is_some() || self.card.searching()
     }
 
     /// Shows a saved address again.
@@ -211,7 +225,7 @@ impl AddressPage {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let busy = self.running.is_some();
+                let busy = self.busy();
                 ui.heading("What is at this address?");
                 ui.label("Type an address the way you would write it on a letter. Vidocq looks for what is there and who uses it.");
                 let field = ui.add(
@@ -241,7 +255,7 @@ impl AddressPage {
                 if self.card.report.is_some() {
                     self.show_report(ui, database, status, &mut open);
                 } else if self.choices.is_empty() {
-                    ui.label("Looking it up sends the address to OpenStreetMap, and the building to Wikidata and the GLEIF company register. Nobody there is told.");
+                    ui.label("Looking it up sends the address to OpenStreetMap and the DuckDuckGo web search, and the building to Wikidata and the GLEIF company register. Nobody there is told.");
                 }
                 ui.add_space(12.0);
                 if let (Some(id), Some(database)) =
@@ -290,11 +304,11 @@ impl AddressPage {
         let Some(place) = self.card.report.as_ref().map(|report| report.place.clone()) else {
             return;
         };
-        let busy = self.running.is_some();
+        let busy = self.busy();
         ui.separator();
         ui.horizontal_wrapped(|ui| {
             ui.heading(&place.address);
-            if busy {
+            if self.running.is_some() {
                 ui.spinner();
                 ui.label("Asking public sources…");
             }
@@ -304,8 +318,8 @@ impl AddressPage {
                 "This is about the whole building. Maps don't know \"{unit}\"."
             ));
         }
-        if place.number.is_empty() {
-            ui.colored_label(super::caution_color(ui), NO_NUMBER);
+        if let Some(warning) = warning(&place) {
+            ui.colored_label(super::caution_color(ui), warning);
         }
         ui.group(|ui| {
             ui.set_width(ui.available_width());
@@ -314,7 +328,15 @@ impl AddressPage {
             if anybody {
                 ui.weak("Businesses move. Check that the page is up to date.");
             } else if !busy {
-                ui.label("No public list names a business or organization here. That is normal for a home.");
+                ui.label("The free lists Vidocq asks don't name a business here.");
+                if self
+                    .card
+                    .report
+                    .as_ref()
+                    .is_some_and(|report| !report.listing.web.is_empty())
+                {
+                    ui.label("Look at the web pages below.");
+                }
                 ui.label("Vidocq doesn't name people who live at a private address.");
             }
             ui.horizontal_wrapped(|ui| {
@@ -326,7 +348,7 @@ impl AddressPage {
                         &place.address,
                     );
                 }
-                if ui.button("Search the web for it").clicked() {
+                if ui.button("Search Google for it").clicked() {
                     let street = format!("{} {}", place.number, place.road);
                     let mut words = vec![place.address.clone()];
                     if !place.number.is_empty() {
@@ -340,6 +362,7 @@ impl AddressPage {
                 }
             });
         });
+        self.card.show_web(ui, database);
         if !busy {
             self.card.show_changes(ui);
         }

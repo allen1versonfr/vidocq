@@ -9,6 +9,8 @@ use reqwest::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::web::{Hit, WEB};
+
 pub const WIKIDATA: &str = "Wikidata";
 pub const STREET_MAP: &str = "OpenStreetMap";
 pub const UNREADABLE: &str = "It gave an answer Vidocq doesn't understand";
@@ -36,6 +38,9 @@ pub struct Listing {
     pub cut: Vec<String>,
     /// Sources that ever answered.
     pub known: Vec<String>,
+    /// Pages of the web search, and how many people finders were left out.
+    pub web: Vec<Hit>,
+    pub web_hidden: usize,
     /// What is different from the lookup before, or nothing on the first one.
     pub changes: Option<Vec<String>>,
 }
@@ -48,6 +53,10 @@ impl Listing {
     /// Compares with the lookup before. What a source said earlier is kept when it
     /// gives no answer now, because silence doesn't mean a listing is gone.
     pub fn renew(&mut self, old: &Self) {
+        if !self.answered(WEB) {
+            self.web.clone_from(&old.web);
+            self.web_hidden = old.web_hidden;
+        }
         if old.known.is_empty() {
             self.known.clone_from(&self.asked);
             return;
@@ -177,6 +186,8 @@ mod tests {
     fn looking_again_shows_changes_and_never_loses_answers_to_a_busy_source() {
         let both = [WIKIDATA, STREET_MAP];
         let mut first = listing(vec![owner("a", WIKIDATA), owner("b", STREET_MAP)], &both);
+        first.web.push(Hit::default());
+        first.asked.push(WEB.into());
         first.renew(&Listing::default());
         assert_eq!(first.changes, None);
         let mut second = listing(vec![owner("c", WIKIDATA)], &[WIKIDATA]);
@@ -189,6 +200,8 @@ mod tests {
             ]
         );
         assert_eq!(second.owners.len(), 2);
+        // Without a web search, the pages found earlier stay.
+        assert_eq!(second.web.len(), 1);
         let mut third = listing(vec![owner("c", WIKIDATA)], &both);
         third.renew(&second);
         assert_eq!(

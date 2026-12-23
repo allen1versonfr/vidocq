@@ -1,6 +1,8 @@
 //! What the "Phone number" and "Address" pages have in common: showing, saving and
 //! reporting what public sources say.
 
+use std::sync::mpsc::TryRecvError;
+
 use eframe::egui;
 use rusqlite::Connection;
 use serde::{Serialize, de::DeserializeOwned};
@@ -11,6 +13,7 @@ use crate::{
     history::{self, Kind, Lookup},
     library, people, phone_lookup, report,
     sources::Listing,
+    web::{self, Hit, WEB},
 };
 
 pub trait Report: Clone + Default + Serialize + DeserializeOwned {
@@ -19,6 +22,7 @@ pub trait Report: Clone + Default + Serialize + DeserializeOwned {
     fn name(&self) -> &str;
     fn title(&self) -> String;
     fn listing(&self) -> &Listing;
+    fn listing_mut(&mut self) -> &mut Listing;
     fn checked_at(&self) -> &str;
     fn renew(self, old: &Self) -> Self;
     fn mentioned_in(&self, text: &str) -> bool;
@@ -197,6 +201,13 @@ pub struct Card<R> {
     /// People this was added to.
     people: Vec<String>,
     confirm_delete: Option<i64>,
+    web: Option<web::Search>,
+    /// The search page asks whether a person is there.
+    needs_person: bool,
+    /// What the web search said, until the other sources are done too.
+    found: Option<Result<web::Found, String>>,
+    /// The other sources are done.
+    done: bool,
 }
 
 impl<R> Default for Card<R> {
@@ -209,6 +220,10 @@ impl<R> Default for Card<R> {
             mentions: Vec::new(),
             people: Vec::new(),
             confirm_delete: None,
+            web: None,
+            needs_person: false,
+            found: None,
+            done: false,
         }
     }
 }
@@ -237,10 +252,130 @@ impl<R: Report> Card<R> {
         self.find_mentions(database);
     }
 
+    pub fn search_web(&mut self, ctx: &egui::Context, query: &str) {
+        let repaint = ctx.clone();
+        self.web = Some(web::start(query, move || repaint.request_repaint()));
+    }
+
+    pub fn searching(&self) -> bool {
+        self.web.is_some()
+    }
+
+    /// Runs on every frame, so a lookup is also saved while another page is open.
+    pub fn poll(&mut self, database: Option<&Connection>) {
+        let Some(search) = &self.web else {
+            return;
+        };
+        let found = loop {
+            match search.steps.try_recv() {
+                Ok(web::Step::NeedsPerson) => self.needs_person = true,
+                Ok(web::Step::Done(found)) => break found,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {
+                    break Err("The check stopped unexpectedly".into());
+                }
+            }
+        };
+        self.end_web(found, database);
+    }
+
+    fn end_web(&mut self, found: Result<web::Found, String>, database: Option<&Connection>) {
+        self.web = None;
+        self.needs_person = false;
+        self.found = Some(found);
+        self.settle(database);
+    }
+
+    /// The other sources are done.
     pub fn finish(&mut self, database: Option<&Connection>) {
+        self.done = true;
+        self.settle(database);
+    }
+
+    /// Saves once, when everything is done, so changes are only compared once.
+    fn settle(&mut self, database: Option<&Connection>) {
+        if !self.done || self.web.is_some() {
+            return;
+        }
+        self.done = false;
+        if let (Some(found), Some(report)) = (self.found.take(), &mut self.report) {
+            match found {
+                Ok(mut found) => {
+                    for hit in &mut found.hits {
+                        hit.exact = report.mentioned_in(&format!("{} {}", hit.title, hit.text));
+                    }
+                    let listing = report.listing_mut();
+                    listing.asked.push(WEB.into());
+                    listing.web = found.hits;
+                    listing.web_hidden = found.hidden;
+                }
+                Err(reason) => report.listing_mut().failed.push((WEB.into(), reason)),
+            }
+        }
         // Deleted while the sources were still answering: leave it deleted.
         if self.saved.is_some() {
             self.save(database);
+        }
+    }
+
+    /// The pages that the web search found.
+    pub fn show_web(&mut self, ui: &mut egui::Ui, database: Option<&Connection>) {
+        if self.web.is_some() {
+            ui.add_space(6.0);
+            ui.strong("On the web");
+            ui.horizontal_wrapped(|ui| {
+                ui.spinner();
+                if self.needs_person {
+                    ui.colored_label(
+                        super::caution_color(ui),
+                        "Look at the browser window that opened. It wants to know that you are a person. Answer it there.",
+                    );
+                } else {
+                    ui.label("Searching the web. A browser window opens for a few seconds and closes by itself.");
+                }
+            });
+            if ui.button("Skip the web search").clicked() {
+                self.end_web(Err("You skipped it".into()), database);
+            }
+            return;
+        }
+        let Some(listing) = self.report.as_ref().map(|report| report.listing()) else {
+            return;
+        };
+        if self.found.is_some() || !(listing.answered(WEB) || !listing.web.is_empty()) {
+            return;
+        }
+        ui.add_space(6.0);
+        ui.strong("On the web");
+        let noun = noun(R::KIND);
+        let (exact, others): (Vec<_>, Vec<_>) = listing.web.iter().partition(|hit| hit.exact);
+        for hit in &exact {
+            show_hit(ui, hit);
+        }
+        if exact.is_empty() {
+            ui.label(format!("No page was found that clearly shows this {noun}."));
+        } else {
+            ui.weak("Anyone can write a web page. Open it to check.");
+        }
+        if !others.is_empty() {
+            let title = format!(
+                "{} more pages that may be about something else",
+                others.len()
+            );
+            ui.collapsing(title, |ui| {
+                for hit in &others {
+                    show_hit(ui, hit);
+                }
+            });
+        }
+        if listing.web_hidden > 0 {
+            ui.weak(format!(
+                "{} left out from sites that list private people.",
+                match listing.web_hidden {
+                    1 => "1 page was".to_owned(),
+                    count => format!("{count} pages were"),
+                }
+            ));
         }
     }
 
@@ -493,6 +628,19 @@ impl<R: Report> Card<R> {
     }
 }
 
+fn show_hit(ui: &mut egui::Ui, hit: &Hit) {
+    ui.hyperlink_to(&hit.title, &hit.url);
+    let site = reqwest::Url::parse(&hit.url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_default();
+    ui.weak(site.trim_start_matches("www."));
+    if !hit.text.is_empty() {
+        ui.label(&hit.text);
+    }
+    ui.add_space(4.0);
+}
+
 /// Opens a web search for any of these spellings in the browser.
 pub fn web_search(ui: &egui::Ui, spellings: &[String]) {
     let words: Vec<_> = spellings
@@ -597,7 +745,14 @@ mod tests {
         assert_eq!(card.note, "made up");
         let stored = saved(&database, Kind::Address, "70 Example Street");
         assert_eq!(stored.unwrap().unwrap().report, lookup.report);
+        card.found = Some(Ok(web::Found {
+            hits: vec![Hit::default()],
+            hidden: 1,
+        }));
         card.finish(Some(&database));
-        assert_eq!(card.report.unwrap().listing.changes, Some(Vec::new()));
+        let listing = card.report.unwrap().listing;
+        assert_eq!(listing.changes, Some(Vec::new()));
+        assert_eq!((listing.web.len(), listing.web_hidden), (1, 1));
+        assert!(listing.answered(WEB));
     }
 }

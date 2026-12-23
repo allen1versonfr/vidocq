@@ -213,7 +213,7 @@ Open Affiliations to record college/university or sorority information from volu
 
 Open Phone number and type a number the way it is usually written. Spaces, dashes, brackets, `00`, `011`, `tel:` links and extensions are accepted. Choose the country when the number has no country code.
 
-Looking a number up sends it to [Wikidata](https://www.wikidata.org/) and [OpenStreetMap](https://wiki.openstreetmap.org/wiki/Overpass_API), which list numbers of organizations, businesses and some public figures. For North American numbers it is also sent to the [FCC list of unwanted calls](https://opendata.fcc.gov/d/vakf-fz8e). A source that gives no answer is listed under "Couldn't check". The page also shows accounts in saved searches that contain the number. "Search the web for it" opens the browser only when clicked.
+Looking a number up sends it to [Wikidata](https://www.wikidata.org/) and [OpenStreetMap](https://wiki.openstreetmap.org/wiki/Overpass_API), which list numbers of organizations, businesses and some public figures. For North American numbers it is also sent to the [FCC list of unwanted calls](https://opendata.fcc.gov/d/vakf-fz8e). A source that gives no answer is listed under "Couldn't check". The page also shows accounts in saved searches that contain the number. "Search Google for it" opens the browser only when clicked.
 
 The country, place, first phone company and kind of number come from data inside the app, see [crates/vidocq-app/data](crates/vidocq-app/data/README.md). They describe where the number started, not where its owner is now. No free public source names the owners of most private numbers, and Vidocq does not guess.
 
@@ -223,6 +223,12 @@ Run the independent offline fixture with an unused report path.
 
 The v3 fixture uses [NANPA](https://www.nanpa.com/numbering/555-line-numbers) and [Ofcom](https://www.ofcom.org.uk/phones-and-broadband/phone-numbers/numbers-for-drama) reserved fictional ranges and malformed input strings. Extensions and a missing bracket, which v2 rejected, are now read. Its scores use a separate denominator from the account discovery benchmark.
 
+## Web search
+
+Looking up a phone number or address also searches the web with [DuckDuckGo](https://duckduckgo.com/). Vidocq opens a Microsoft Edge window, or Google Chrome when Edge is missing, reads the titles, previews and links on the first page of results, and closes the window. This needs no key. The window has an empty temporary profile, which is deleted afterwards. When the search page asks whether a person is there, answer it in the window: Vidocq never answers for you. "Skip the web search" closes the window.
+
+Pages whose preview contains the number or address come first. The others are listed separately because they may be about something else. Pages of people finders, which list where private people live, are left out and counted. Checking a person under People does not search the web.
+
 ## People
 
 A person holds the usernames, single accounts and phone numbers that you say belong together. "Check everything now" looks for each username on all selected sites, looks at each saved account again and looks up each phone number, then shows what changed. An account is compared with its latest real answer, so one failed check does not hide a later change. Vidocq never adds an account to a person by itself.
@@ -231,7 +237,7 @@ A person holds the usernames, single accounts and phone numbers that you say bel
 
 Open Address and type an address the way it is written on a letter. When it fits several places, choose the right one from the list. Units such as "Apt 4" are left out of the lookup, because maps only know buildings.
 
-Looking an address up sends it to the [OpenStreetMap search](https://operations.osmfoundation.org/policies/nominatim/). The building is then looked up in [Wikidata](https://www.wikidata.org/), for its owner, operator and tenants, and in the [GLEIF register](https://www.gleif.org/) of companies. A source that gives no answer is listed under "Couldn't check". The page also shows accounts in saved searches that contain the street and house number. "See it on Google Maps" and "Search the web for it" open the browser only when clicked.
+Looking an address up sends it to the [OpenStreetMap search](https://operations.osmfoundation.org/policies/nominatim/). The building is then looked up in [Wikidata](https://www.wikidata.org/), for its owner, operator and tenants, and in the [GLEIF register](https://www.gleif.org/) of companies. A source that gives no answer is listed under "Couldn't check". The page also shows accounts in saved searches that contain the street and house number. "See it on Google Maps" and "Search Google for it" open the browser only when clicked.
 
 Vidocq names organizations, businesses and public places. It does not name people who live at a private address, and leaves out one-person businesses from the company register because they carry a private person's name. A company can be registered at an address without working there. Map data is © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
 

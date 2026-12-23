@@ -152,7 +152,7 @@ fn push_lookup(out: &mut String, lookup: &LookupSection) {
             escape(lookup.note.trim()).replace('\n', "<br>")
         );
     }
-    *out += "<div class=\"card\"><h3>Who public sources name</h3>";
+    *out += "<div class=\"card\"><h3>What public sources say</h3>";
     for owner in &listing.owners {
         *out += &format!(
             "<p><b>{}</b> {}<br>{} ({})</p>",
@@ -168,7 +168,18 @@ fn push_lookup(out: &mut String, lookup: &LookupSection) {
             escape(mention)
         );
     }
-    if listing.owners.is_empty() && lookup.mentions.is_empty() {
+    for hit in listing.web.iter().filter(|hit| hit.exact) {
+        *out += &format!(
+            "<p><b>{}</b> {}<br>{} (web page)</p>",
+            escape(&hit.title),
+            escape(&hit.text),
+            anchor(&hit.url)
+        );
+    }
+    if listing.owners.is_empty()
+        && lookup.mentions.is_empty()
+        && !listing.web.iter().any(|hit| hit.exact)
+    {
         *out += "<p>Nobody was found.</p>";
     }
     *out += "<p class=\"soft\">A listing can be out of date.</p></div><table>";

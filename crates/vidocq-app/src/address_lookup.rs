@@ -169,6 +169,24 @@ impl Place {
         .any(|wanted| text.windows(wanted.len()).any(|part| part == wanted))
     }
 
+    /// An address that the map doesn't know.
+    pub fn typed(input: &str) -> Self {
+        let (address, _) = split_unit(input);
+        let street = address.split(',').next().unwrap_or_default().trim();
+        let is_number = |word: &str| word.starts_with(|c: char| c.is_ascii_digit());
+        let (number, road) = match (street.split_once(' '), street.rsplit_once(' ')) {
+            (Some((first, rest)), _) if is_number(first) => (first, rest),
+            (_, Some((rest, last))) if is_number(last) => (last, rest),
+            _ => ("", street),
+        };
+        Self {
+            number: number.into(),
+            road: road.into(),
+            address,
+            ..Self::default()
+        }
+    }
+
     fn line(&self) -> String {
         let street = match self.country_code.as_str() {
             _ if self.number.is_empty() => self.road.clone(),
@@ -369,7 +387,7 @@ pub fn again(address: &str) -> Report {
         .position(|place| place.address == address)
         .or((places.len() == 1).then_some(0));
     let Some(mut place) = index.and_then(|index| places.into_iter().nth(index)) else {
-        return Report::unreachable(address, "It doesn't find this address any more".into());
+        return Report::unreachable(address, "It doesn't find this address".into());
     };
     // The map may have corrected a detail. It is still the same saved address.
     place.address = address.into();
@@ -389,7 +407,8 @@ pub fn examine(place: Place) -> Report {
                 .then(|| sources::client().and_then(|client| wikidata(&client, &place.items)))
         });
         let companies = scope.spawn(|| {
-            (!place.number.is_empty())
+            // The country is only known when the map knows the place.
+            (!place.number.is_empty() && !place.country_code.is_empty())
                 .then(|| sources::client().and_then(|client| companies(&client, &place)))
         });
         let ended = || Some(Err("The check stopped unexpectedly".to_owned()));
@@ -665,6 +684,17 @@ mod tests {
         }
         assert!(place("7", "Musterstraße").mentioned_in("Musterstr. 7, Musterstadt"));
         assert!(!place("", "5th Avenue").mentioned_in("5th Avenue"));
+        for input in [
+            "70 Example St, Apt 4, Sampletown",
+            "Example St 70, Sampletown",
+        ] {
+            let typed = Place::typed(input);
+            assert_eq!(
+                (typed.number.as_str(), typed.road.as_str()),
+                ("70", "Example St")
+            );
+            assert!(typed.mentioned_in("at 70 Example Street"));
+        }
     }
 
     #[test]
