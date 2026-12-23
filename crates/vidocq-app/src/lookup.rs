@@ -358,10 +358,7 @@ impl<R: Report> Card<R> {
             ui.weak("Anyone can write a web page. Open it to check.");
         }
         if !others.is_empty() {
-            let title = format!(
-                "{} more pages that may be about something else",
-                others.len()
-            );
+            let title = format!("Other pages, maybe about something else ({})", others.len());
             ui.collapsing(title, |ui| {
                 for hit in &others {
                     show_hit(ui, hit);
