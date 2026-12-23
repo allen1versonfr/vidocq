@@ -31,3 +31,10 @@ jobs:
             dist/Vidocq.exe.sha256
           if-no-files-found: error
           retention-days: 14
+  live:
+    if: github.event_name == 'push'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test -p vidocq-app --locked -- --ignored --nocapture live_search live_sources_know_a_public_building
