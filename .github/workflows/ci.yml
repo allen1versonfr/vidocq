@@ -31,3 +31,8 @@ jobs:
             dist/Vidocq.exe.sha256
           if-no-files-found: error
           retention-days: 14
+  live:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test -p vidocq-app --locked live_sources -- --ignored --nocapture
