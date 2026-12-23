@@ -185,6 +185,8 @@ pub struct Site {
     pub evidence: Vec<String>,
     #[serde(default)]
     pub details: DetailPaths,
+    /// Addresses of the photos on a profile page, for sites whose photos can be saved.
+    pub photos: Option<String>,
     #[serde(skip)]
     username_pattern: Option<Regex>,
 }

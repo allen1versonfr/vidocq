@@ -28,6 +28,7 @@ mod people;
 mod phone;
 mod phone_lookup;
 mod phone_page;
+mod photos;
 mod picture;
 mod platforms;
 mod profile_details;
@@ -117,11 +118,21 @@ struct SearchOutput {
     checks: Vec<Value>,
 }
 
+/// How a search reaches the sites.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum How {
+    Normal,
+    /// Bundled test data instead of real sites.
+    Fixture,
+    /// A browser window, for sites that only answer a real visitor.
+    Window,
+}
+
 fn search(
     engine: Engine,
     request: &SearchRequest,
     cancel: &AtomicBool,
-    fixture: bool,
+    how: How,
     variant_mode: variants::Mode,
     calibration: Option<&reliability::Calibration>,
     live: Live,
@@ -139,13 +150,14 @@ fn search(
     let reply = match engine {
         Engine::Sherlock => {
             let mut input = serde_json::to_value(&query).map_err(|error| error.to_string())?;
-            input["fixture"] = json!(fixture);
+            input["fixture"] = json!(how == How::Fixture);
             input["stream"] = json!(true);
             let budget = Duration::from_secs(
                 30 + u64::from(request.timeout_seconds) * query.usernames.len() as u64,
             );
             worker::run_streaming(input, cancel, budget, &emit)?
         }
+        Engine::Native if how == How::Window => native::search_in_window(&query, cancel, &emit)?,
         Engine::Native => native::search(&query, cancel, &emit)?,
         Engine::Supplemental => native::supplemental_search(&query, cancel, &emit)?,
     };
@@ -242,7 +254,7 @@ fn smoke(report: &Path) -> Result<(), String> {
         Engine::Sherlock,
         &request,
         &stop,
-        true,
+        How::Fixture,
         variants::Mode::Off,
         None,
         &|_| {},
@@ -294,6 +306,7 @@ fn smoke(report: &Path) -> Result<(), String> {
         variants: variants::Mode::Off,
         calibration: None,
         linked_from: None,
+        window: false,
     };
     let combined = investigation::run(&[job], &stop, true, &|_| {})?.output;
     if combined.rows.len() != 1
@@ -314,7 +327,7 @@ fn smoke(report: &Path) -> Result<(), String> {
         Engine::Sherlock,
         &variant_request,
         &stop,
-        true,
+        How::Fixture,
         variants::Mode::Conservative,
         None,
         &|_| {},
@@ -336,7 +349,7 @@ fn smoke(report: &Path) -> Result<(), String> {
         Engine::Sherlock,
         &expanded_request,
         &stop,
-        true,
+        How::Fixture,
         variants::Mode::Expanded,
         None,
         &|_| {},
@@ -567,6 +580,7 @@ impl App {
 
                 calibration: calibration.clone().filter(|_| engine == Engine::Sherlock),
                 linked_from: None,
+                window: false,
             })
             .collect();
         if let Err(error) = self.results.begin(self.db.as_ref()) {
@@ -676,6 +690,26 @@ impl App {
         self.launch(ctx, jobs, person.name, Target::Repeat(last), filed);
     }
 
+    /// Repeats one check in a browser window.
+    fn check_in_window(&mut self, ctx: &egui::Context, platform: String, username: String) {
+        let job = investigation::Job {
+            engine: Engine::Native,
+            request: SearchRequest {
+                usernames: vec![username],
+                platforms: vec![platform],
+                timeout_seconds: self.timeout,
+            },
+            variants: variants::Mode::Off,
+            calibration: None,
+            linked_from: None,
+            window: true,
+        };
+        let record = self.results.record();
+        let target = Target::Existing(record);
+        self.launch(ctx, vec![job], String::new(), target, Filed::default());
+        self.status = "A browser window is opening. If the site asks whether you are a person, answer it there. It closes by itself.".into();
+    }
+
     /// Looks up one account that a matched profile links to.
     fn follow(&mut self, ctx: &egui::Context, lead: leads::Lead) {
         let job = investigation::Job {
@@ -688,6 +722,7 @@ impl App {
             variants: variants::Mode::Off,
             calibration: None,
             linked_from: Some(lead.source),
+            window: false,
         };
         let record = self.results.record();
         self.launch(
@@ -1065,6 +1100,9 @@ impl App {
                     Some(results::Action::Retry) => self.ask_again(ctx, false),
                     Some(results::Action::Repeat) => self.ask_again(ctx, true),
                     Some(results::Action::Follow(lead)) => self.follow(ctx, lead),
+                    Some(results::Action::Window(platform, username)) => {
+                        self.check_in_window(ctx, platform, username);
+                    }
                     Some(results::Action::NewSearch) => self.page = Page::Search,
                     None => {}
                 }

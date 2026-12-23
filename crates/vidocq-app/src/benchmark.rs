@@ -380,7 +380,7 @@ pub(crate) fn run(
                 engine,
                 &case.request,
                 &cancel,
-                false,
+                super::How::Normal,
                 variant_mode,
                 calibration.as_ref(),
                 &|_| {},

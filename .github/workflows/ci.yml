@@ -16,6 +16,8 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      - name: Save photos from a made-up site in a real browser window
+        run: cargo test --package vidocq-app --locked live_window_saves_every_photo_once -- --ignored
       - run: cargo build --workspace --release --locked
       - uses: actions/setup-python@v5
         with:

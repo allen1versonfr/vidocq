@@ -105,6 +105,7 @@
     "request": "https://vsco.co/{}/gallery",
     "profile": "https://vsco.co/{}/gallery",
     "aliases": ["https://vsco.co/{}"],
+    "photos": "(?:https?:)?//(?:im|img|image(?:-[a-z0-9-]+)?)\\.vsco\\.co/[A-Za-z0-9/_.,=%-]+\\.(?:jpg|jpeg|png)",
     "body_limit_kb": 2048
   },
   {
