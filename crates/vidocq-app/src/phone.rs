@@ -1,194 +1,290 @@
-use eframe::egui;
+//! Reading phone numbers the way people write them, and what the number itself says.
+
+use std::{collections::HashMap, io::Read, sync::LazyLock};
+
+use flate2::read::GzDecoder;
+use phonenumber::{Mode, PhoneNumber, Type, country::Id};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use vidocq_benchmark::Counts;
 
-/// Normalize the international-format syntax without inferring a country code.
-fn normalize(input: &str) -> Result<String, &'static str> {
-    let input = input
-        .trim()
-        .strip_prefix('+')
-        .ok_or("Include + and the international country code.")?;
-    let mut digits = String::new();
-    let mut group_start = None;
+pub struct Country {
+    pub region: &'static str,
+    pub code: &'static str,
+    pub name: &'static str,
+}
+
+/// Every country with its calling code, sorted by name.
+pub static COUNTRIES: LazyLock<Vec<Country>> = LazyLock::new(|| {
+    include_str!("../data/phone_countries.txt")
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.splitn(3, '|');
+            Some(Country {
+                region: fields.next()?,
+                code: fields.next()?,
+                name: fields.next()?,
+            })
+        })
+        .collect()
+});
+
+pub fn country(region: &str) -> Option<&'static Country> {
+    COUNTRIES.iter().find(|country| country.region == region)
+}
+
+type Prefixes = HashMap<Box<str>, Box<str>>;
+
+fn unpack(packed: &[u8]) -> Prefixes {
+    let mut text = String::new();
+    GzDecoder::new(packed)
+        .read_to_string(&mut text)
+        .expect("bundled phone data is intact");
+    text.lines()
+        .filter_map(|line| line.split_once('|'))
+        .map(|(prefix, label)| (prefix.into(), label.into()))
+        .collect()
+}
+
+static AREAS: LazyLock<Prefixes> =
+    LazyLock::new(|| unpack(include_bytes!("../data/phone_areas.txt.gz")));
+static CARRIERS: LazyLock<Prefixes> =
+    LazyLock::new(|| unpack(include_bytes!("../data/phone_carriers.txt.gz")));
+
+/// The label of the longest known prefix.
+fn longest(prefixes: &Prefixes, digits: &str) -> Option<String> {
+    (1..=digits.len())
+        .rev()
+        .find_map(|length| prefixes.get(&digits[..length]))
+        .map(ToString::to_string)
+}
+
+/// What a number says about itself. None of it comes from the internet.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Facts {
+    /// Standard form, such as +12025550100.
+    pub number: String,
+    pub international: String,
+    pub national: String,
+    pub extension: Option<String>,
+    /// Two letters, or empty for numbers that belong to no country.
+    pub region: String,
+    pub country: String,
+    pub area: Option<String>,
+    pub carrier: Option<String>,
+    pub kind: String,
+}
+
+fn e164(number: &PhoneNumber) -> String {
+    number.format().mode(Mode::E164).to_string()
+}
+
+fn kind(number: &PhoneNumber) -> &'static str {
+    match number.number_type(&phonenumber::metadata::DATABASE) {
+        Type::FixedLine => "Landline",
+        Type::Mobile => "Mobile phone",
+        Type::FixedLineOrMobile => "Landline or mobile phone",
+        Type::TollFree => "Free to call, used by businesses",
+        Type::PremiumRate => "Expensive to call (premium rate)",
+        Type::SharedCost => "Shared cost, used by businesses",
+        Type::Voip => "Internet phone (VoIP)",
+        Type::PersonalNumber => "Personal number that forwards calls",
+        Type::Pager => "Pager",
+        Type::Uan => "Company number",
+        Type::Voicemail => "Voicemail",
+        _ => "Unknown",
+    }
+}
+
+static EXTENSION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)[\s,;]*(?:;ext=|extension|ext\.?|x|#)\s*(\d{1,7})\s*$").unwrap()
+});
+
+/// Digits with an optional leading +, from text as people write or copy it.
+fn digits(input: &str) -> Result<String, String> {
+    let mut out = String::new();
     for character in input.chars() {
         match character {
-            digit if digit.is_ascii_digit() => digits.push(digit),
-            ' ' | '-' | '.' => {}
-            '(' if group_start.is_none() => group_start = Some(digits.len()),
-            ')' if group_start.is_some_and(|start| digits.len() > start) => group_start = None,
-            _ => {
-                return Err(
-                    "Use digits and ordinary formatting separators. Extensions are unsupported.",
-                );
+            '0'..='9' => out.push(character),
+            // Full-width digits and plus from East Asian keyboards.
+            '\u{ff10}'..='\u{ff19}' => {
+                out.push(char::from(b'0' + (character as u32 - 0xff10) as u8));
             }
+            '+' | '\u{ff0b}' if out.is_empty() => out.push('+'),
+            '-'
+            | '.'
+            | '/'
+            | '('
+            | ')'
+            | '['
+            | ']'
+            | '~'
+            | '\u{2010}'..='\u{2015}'
+            | '\u{2212}' => {}
+            // Invisible characters that come along when copying from websites.
+            '\u{ad}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{feff}' => {}
+            space if space.is_whitespace() => {}
+            ',' | ';' | '&' => return Err("Type one number at a time.".into()),
+            letter if letter.is_alphabetic() => {
+                return Err("That has letters in it. Type only the phone number.".into());
+            }
+            other => return Err(format!("\"{other}\" can't be part of a phone number.")),
         }
     }
-    if group_start.is_some() {
-        return Err("Close the parenthesized digit group.");
-    }
-    if !(2..=15).contains(&digits.len()) || digits.starts_with('0') {
-        return Err("Enter 2–15 digits beginning with a nonzero digit.");
-    }
-    Ok(format!("+{digits}"))
+    Ok(out)
 }
 
-fn parse_number(
-    input: &str,
-    region: Option<phonenumber::country::Id>,
-) -> Result<phonenumber::PhoneNumber, &'static str> {
-    let input = input.trim();
-    let number = if input.starts_with('+') {
-        let international = normalize(input)?;
-        let parsed = phonenumber::parse(None, &international)
-            .map_err(|_| "Unrecognized international numbering format or calling code.")?;
-        if e164(&parsed) != international {
-            return Err("Use the international number without a domestic trunk prefix.");
-        }
-        parsed
+/// Reads a number. `region` is used when it has no country code of its own.
+fn read(input: &str, region: Option<Id>) -> Result<(PhoneNumber, Option<String>), String> {
+    let mut input = input.trim();
+    if let Some(rest) = input
+        .get(..4)
+        .filter(|start| start.eq_ignore_ascii_case("tel:"))
+        .map(|_| &input[4..])
+    {
+        input = rest.trim();
+    }
+    let mut extension = None;
+    if let Some(found) = EXTENSION.captures(input) {
+        extension = Some(found[1].to_owned());
+        input = &input[..found.get(0).unwrap().start()];
+    }
+    // "+44 (0)20 …": the zero is only for calls inside the country.
+    let written = input.replacen("(0)", "", 1);
+    let mut plain = digits(if written.trim_start().starts_with(['+', '0']) {
+        &written
     } else {
-        let region =
-            region.ok_or("Enter + and the country calling code, or select a domestic region.")?;
-        // The leading 1 lets the existing syntax checker preserve domestic leading zeroes.
-        let digits = normalize(&format!("+1{input}"))?;
-        phonenumber::parse(Some(region), &digits[2..])
-            .map_err(|_| "Invalid domestic number for the selected region.")?
+        input
+    })?;
+    if plain.trim_start_matches('+').is_empty() {
+        return Err("Type a phone number first.".into());
+    }
+    let american = region.is_some_and(|region| {
+        country(&format!("{region:?}")).is_some_and(|country| country.code == "1")
+    });
+    if !plain.starts_with('+') {
+        if american && plain.starts_with("011") {
+            plain = format!("+{}", &plain[3..]);
+        } else if let Some(rest) = plain.strip_prefix("00") {
+            plain = format!("+{rest}");
+        }
+    }
+    let count = plain.trim_start_matches('+').len();
+    if count > 17 {
+        return Err("That's too long for one phone number. Type one number at a time.".into());
+    }
+    let valid = |region, text: &str| {
+        phonenumber::parse(region, text)
+            .ok()
+            .filter(|number| number.is_valid())
     };
-    if number.extension().is_some() || !number.is_valid() {
-        return Err("This number does not match the numbering plan's valid patterns.");
-    }
-    Ok(number)
+    let number = if plain.starts_with('+') {
+        valid(None, &plain).ok_or(
+            "No country uses a number like this. Check the digits, and the country code after the +.",
+        )?
+    } else {
+        let region = region.ok_or("Choose a country, or start the number with + and its code.")?;
+        let place = country(&format!("{region:?}"));
+        let code = place.map_or("", |country| country.code);
+        // People also write the country code without the plus.
+        valid(Some(region), &plain)
+            .or_else(|| {
+                plain
+                    .starts_with(code)
+                    .then(|| valid(None, &format!("+{plain}")))
+                    .flatten()
+            })
+            .ok_or_else(|| {
+                format!(
+                    "This isn't a possible number in {}. Check the digits, or choose another country.",
+                    place.map_or("this country", |country| country.name)
+                )
+            })?
+    };
+    Ok((number, extension))
 }
 
-fn e164(number: &phonenumber::PhoneNumber) -> String {
-    number.format().mode(phonenumber::Mode::E164).to_string()
-}
-
-fn same_number(left: &str, right: &str) -> Result<bool, &'static str> {
-    Ok(e164(&parse_number(left, None)?) == e164(&parse_number(right, None)?))
-}
-
-fn number_type(number: &phonenumber::PhoneNumber) -> &'static str {
-    use phonenumber::Type;
-    match number.number_type(&phonenumber::metadata::DATABASE) {
-        Type::FixedLine => "Fixed line",
-        Type::Mobile => "Mobile",
-        Type::FixedLineOrMobile => "Fixed line or mobile",
-        Type::TollFree => "Toll-free",
-        Type::PremiumRate => "Premium rate",
-        Type::SharedCost => "Shared cost",
-        Type::Voip => "VoIP pattern",
-        Type::Unknown => "Unknown",
-        _ => "Other service number",
-    }
-}
-
-#[derive(Default)]
-pub struct PhonePanel {
-    left: String,
-    right: String,
-    domestic_region: String,
-}
-
-impl PhonePanel {
-    pub fn show(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Phone number check");
-        ui.label("Start the number with + and the country code, like +1 202 555 0100. Or type your country below and leave the code out.");
-        ui.horizontal(|ui| {
-            ui.label("Country (two letters, optional)");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.domestic_region)
-                    .hint_text("US, GB, IN…")
-                    .desired_width(120.0),
-            );
-            if ui.button("US").clicked() {
-                self.domestic_region = "US".into();
-            }
-            if ui.button("International").clicked() {
-                self.domestic_region.clear();
-            }
-        });
-        let region = if self.domestic_region.trim().is_empty() {
-            Ok(None)
+pub fn facts(input: &str, region: &str) -> Result<Facts, String> {
+    let (number, extension) = read(input, region.parse().ok())?;
+    let standard = e164(&number);
+    let region = number
+        .country()
+        .id()
+        .map(|id| format!("{id:?}"))
+        .filter(|region| country(region).is_some())
+        .unwrap_or_default();
+    let place = country(&region).map_or("", |country| country.name);
+    let kind = kind(&number);
+    let digits = &standard[1..];
+    Ok(Facts {
+        international: number.format().mode(Mode::International).to_string(),
+        national: number.format().mode(Mode::National).to_string(),
+        area: longest(&AREAS, digits).filter(|area| area != place),
+        carrier: longest(&CARRIERS, digits),
+        country: if place.is_empty() {
+            "No single country".into()
         } else {
-            self.domestic_region
-                .trim()
-                .to_ascii_uppercase()
-                .parse::<phonenumber::country::Id>()
-                .map(Some)
-                .map_err(|_| "Enter a valid two-letter region code, or leave it empty.")
-        };
-        ui.weak("A number can look right and still not be in use.");
-        ui.add_space(8.0);
-        ui.label("Phone number");
-        ui.add(egui::TextEdit::singleline(&mut self.left).hint_text("+1 (202) 555-0100"));
-        let first = show_normalized(ui, &self.left, region);
-        ui.add_space(10.0);
-        ui.label("Another number to compare it with (optional)");
-        ui.add(egui::TextEdit::singleline(&mut self.right).hint_text("+1 202 555 0100"));
-        let second = show_normalized(ui, &self.right, region);
-        if let (Some(left), Some(right)) = (first, second) {
-            ui.separator();
-            ui.strong(if left == right {
-                "Same normalized number."
-            } else {
-                "These are different numbers."
-            });
-        }
-        if ui.button("Clear").clicked() {
-            self.left.clear();
-            self.right.clear();
-        }
-    }
+            place.into()
+        },
+        kind: kind.into(),
+        number: standard,
+        extension,
+        region,
+    })
 }
 
-fn show_normalized(
-    ui: &mut egui::Ui,
-    input: &str,
-    region: Result<Option<phonenumber::country::Id>, &'static str>,
-) -> Option<String> {
-    if input.trim().is_empty() {
-        return None;
+fn same_number(left: &str, right: &str) -> Result<bool, String> {
+    Ok(e164(&read(left, None)?.0) == e164(&read(right, None)?.0))
+}
+
+static WRITTEN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\+?\(?\d[\d\s().\-/\u{2010}-\u{2015}]{5,}\d").unwrap());
+
+impl Facts {
+    /// Ways websites write this number, most common first.
+    pub fn spellings(&self) -> Vec<String> {
+        let digits = |text: &str| -> String { text.chars().filter(char::is_ascii_digit).collect() };
+        let international = self.international.replace(['(', ')'], "");
+        let mut all = vec![
+            self.number.clone(),
+            self.international.clone(),
+            international.replace(['-', '.'], " "),
+            international.replace([' ', '.'], "-"),
+        ];
+        // National spellings are only unmistakable in North America.
+        if self.number.starts_with("+1") && self.number.len() == 12 {
+            let (area, middle, last) = (&self.number[2..5], &self.number[5..8], &self.number[8..]);
+            all.push(format!("+1 ({area}) {middle}-{last}"));
+            all.push(format!("({area}) {middle}-{last}"));
+            all.push(format!("{area}-{middle}-{last}"));
+        }
+        let own = digits(&self.number);
+        let mut seen = Vec::new();
+        all.retain(|text| {
+            let fresh = !seen.contains(text) && own.ends_with(&digits(text));
+            seen.push(text.clone());
+            fresh
+        });
+        all
     }
-    match region.and_then(|region| parse_number(input, region)) {
-        Ok(number) => {
-            let canonical = e164(&number);
-            ui.strong("This looks like a real number");
-            egui::Grid::new(ui.next_auto_id()).show(ui, |ui| {
-                ui.label("Standard form");
-                ui.label(&canonical);
-                ui.end_row();
-                ui.label("From abroad");
-                ui.label(
-                    number
-                        .format()
-                        .mode(phonenumber::Mode::International)
-                        .to_string(),
-                );
-                ui.end_row();
-                ui.label("Inside the country");
-                ui.label(
-                    number
-                        .format()
-                        .mode(phonenumber::Mode::National)
-                        .to_string(),
-                );
-                ui.end_row();
-                ui.label("Country code");
-                ui.label(format!("+{}", number.country().code()));
-                ui.end_row();
-                ui.label("Kind of number");
-                ui.label(number_type(&number));
-                ui.end_row();
-            });
-            if ui.button("Copy number").clicked() {
-                ui.ctx().copy_text(canonical.clone());
-            }
-            Some(canonical)
-        }
-        Err(error) => {
-            ui.label(error);
-            None
-        }
+
+    /// Whether a text contains this number in any usual spelling.
+    pub fn mentioned_in(&self, text: &str) -> bool {
+        let own = &self.number[1..];
+        let national: String = self.national.chars().filter(char::is_ascii_digit).collect();
+        WRITTEN.find_iter(text).any(|found| {
+            let found = found.as_str().replacen("(0)", "", 1);
+            let digits: String = found.chars().filter(char::is_ascii_digit).collect();
+            digits == own
+                || digits.strip_prefix("00") == Some(own)
+                || (national.len() >= 7 && digits == national && !found.starts_with('+'))
+        })
     }
 }
 
@@ -201,14 +297,14 @@ pub fn fixture_report() -> Result<Value, String> {
         ("+1 202 555 0100", "+1 202 555 0101", Some(false)),
         ("+1 202 555 0100", "+1 303 555 0100", Some(false)),
         ("202 555 0100", "+12025550100", None),
-        ("+1 202 555 0100 x2", "+12025550100", None),
-        ("+1 (202 555-0100", "+12025550100", None),
+        ("+1 202 555 0100 x2", "+12025550100", Some(true)),
+        ("+1 (202 555-0100", "+12025550100", Some(true)),
         ("+0 202 555 0100", "+12025550100", None),
         ("+1234567890123456", "+12025550100", None),
         ("+44 20 7946 0958", "+442079460958", Some(true)),
         ("+99912345678", "+99912345678", None),
         ("+44 123", "+44 123", None),
-        ("+44 020 7946 0958", "+44 020 7946 0958", None),
+        ("+44 020 7946 0958", "+44 020 7946 0958", Some(true)),
         ("+800123", "+800123", None),
     ];
     let mut counts = Counts::default();
@@ -237,7 +333,7 @@ pub fn fixture_report() -> Result<Value, String> {
     }
     let scores = counts.scores();
     Ok(json!({
-        "suite": "synthetic-phone-plan-v2",
+        "suite": "synthetic-phone-plan-v3",
         "app_version": env!("CARGO_PKG_VERSION"),
         "cases": fixtures.len(),
         "correct_cases": correct,
@@ -251,77 +347,133 @@ pub fn fixture_report() -> Result<Value, String> {
 mod tests {
     use super::*;
 
+    fn number(input: &str, region: &str) -> Result<String, String> {
+        facts(input, region).map(|facts| facts.number)
+    }
+
     #[test]
     fn synthetic_fixture_matches_and_rejects_as_expected() {
         let report = fixture_report().unwrap();
         assert_eq!(report["cases"], report["correct_cases"]);
         assert_eq!(report["scores"]["precision"], 1.0);
         assert_eq!(report["scores"]["overall_recall"], 1.0);
-        assert_eq!(report["rejected_cases"], 9);
+        assert_eq!(report["rejected_cases"], 6);
     }
 
     #[test]
-    fn explicit_domestic_mode_and_nanp_pattern() {
-        let normalize_for_input = |input: &str, domestic: bool| {
-            parse_number(input, domestic.then_some(phonenumber::country::Id::US))
-                .map(|number| e164(&number))
-        };
-        assert_eq!(
-            normalize_for_input("(202) 555-0100", true),
-            Ok("+12025550100".into())
-        );
-        assert_eq!(
-            normalize_for_input("1 202 555 0100", true),
-            Ok("+12025550100".into())
-        );
-        assert!(normalize_for_input("2025550100", false).is_err());
-        for invalid in [
-            "+10125550100",
-            "+12021550100",
-            "+1202555010",
-            "+120255501001",
-        ] {
-            assert!(normalize_for_input(invalid, false).is_err());
-        }
-        assert_eq!(
-            normalize_for_input("+44 20 7946 0958", false),
-            Ok("+442079460958".into())
-        );
-    }
-
-    #[test]
-    fn international_numbering_plan_rejects_invalid_codes_and_lengths() {
-        for invalid in [
-            "+99912345678",
-            "+44 123",
-            "+44 020 7946 0958",
-            "+800123",
-            "+120255501001",
-        ] {
-            assert!(parse_number(invalid, None).is_err(), "{invalid}");
-        }
-        let fixed = parse_number("020 7946 0958", Some(phonenumber::country::Id::GB)).unwrap();
-        assert_eq!(e164(&fixed), "+442079460958");
-        assert_eq!(number_type(&fixed), "Fixed line");
-        // The UK drama mobile range is deliberately unallocated and rejected by the metadata.
-        assert!(parse_number("07700 900123", Some(phonenumber::country::Id::GB)).is_err());
-    }
-
-    #[test]
-    fn malformed_numbers_do_not_collapse_to_valid_numbers() {
-        for invalid in [
-            "+",
-            "+1",
-            "++12025550100",
-            "+1 () 2025550100",
-            "+1 (2(02))5550100",
-            "+12025550100)",
-            "+1\n2025550100",
+    fn reads_numbers_the_way_people_write_them() {
+        for input in [
+            "202-555-0100",
+            "1-202-555-0100",
+            "12025550100",
+            "(202) 555.0100",
+            "202/555/0100",
+            "tel:+12025550100",
+            "+1\u{2011}202\u{2011}555\u{2011}0100",
+            "\u{202a}+1\u{a0}202 555 0100\u{202c}",
             "+１２０２５５５０１００",
-            "+12025550100#2",
+            "001 202 555 0100",
+            "202 555 0100 ext. 5",
+            "202 555 0100 x5",
         ] {
-            assert!(normalize(invalid).is_err(), "{invalid:?}");
+            assert_eq!(number(input, "US"), Ok("+12025550100".into()), "{input:?}");
         }
-        assert_eq!(normalize("+123456789012345"), Ok("+123456789012345".into()));
+        for (input, region) in [
+            ("+44 (0)20 7946 0958", "US"),
+            ("011 44 20 7946 0958", "US"),
+            ("0044 20 7946 0958", "GB"),
+            ("(020) 7946 0958", "GB"),
+            ("44 20 7946 0958", "GB"),
+        ] {
+            assert_eq!(
+                number(input, region),
+                Ok("+442079460958".into()),
+                "{input:?}"
+            );
+        }
+        assert_eq!(
+            facts("202 555 0100 ext. 5", "US")
+                .unwrap()
+                .extension
+                .as_deref(),
+            Some("5")
+        );
+    }
+
+    #[test]
+    fn wrong_numbers_get_a_reason() {
+        for (input, reason) in [
+            ("", "first"),
+            ("+", "first"),
+            ("alex_smith", "letters"),
+            ("12", "United States"),
+            ("202 555 010", "United States"),
+            ("+99912345678", "No country"),
+            ("+44 123", "No country"),
+            ("+1 202 555 0100, +1 202 555 0101", "one number"),
+            ("202*5550100", "\"*\""),
+        ] {
+            let error = number(input, "US").unwrap_err();
+            assert!(error.contains(reason), "{input:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn says_where_a_number_is_from() {
+        let american = facts("+1 202 555 0100", "US").unwrap();
+        assert_eq!(american.country, "United States");
+        assert_eq!(american.area.as_deref(), Some("Washington D.C."));
+        let british = facts("+44 20 7946 0958", "US").unwrap();
+        assert_eq!(
+            (british.country.as_str(), british.kind.as_str()),
+            ("United Kingdom", "Landline")
+        );
+        assert_eq!(british.area.as_deref(), Some("London"));
+        assert_eq!(facts("+1 416 555 0100", "US").unwrap().country, "Canada");
+        // Reserved by the Australian regulator for fiction.
+        let mobile = facts("+61 491 570 156", "US").unwrap();
+        assert_eq!(
+            (mobile.country.as_str(), mobile.kind.as_str()),
+            ("Australia", "Mobile phone")
+        );
+        assert!(mobile.carrier.is_some());
+        assert!(
+            COUNTRIES
+                .iter()
+                .all(|country| country.region.parse::<Id>().is_ok())
+        );
+    }
+
+    #[test]
+    fn finds_the_number_in_text_without_confusing_others() {
+        let facts = facts("+1 202 555 0100", "US").unwrap();
+        for text in [
+            "Call me: (202) 555-0100!",
+            "https://wa.me/12025550100",
+            "bookings +1.202.555.0100 / mail",
+            "00 1 202 555 0100",
+        ] {
+            assert!(facts.mentioned_in(text), "{text}");
+        }
+        for text in [
+            "202 555 0101",
+            "+44 2025550100",
+            "id 9912025550100",
+            "born 2002",
+        ] {
+            assert!(!facts.mentioned_in(text), "{text}");
+        }
+        let spellings = facts.spellings();
+        for expected in [
+            "+12025550100",
+            "+1-202-555-0100",
+            "+1 202 555 0100",
+            "202-555-0100",
+        ] {
+            assert!(
+                spellings.iter().any(|text| text == expected),
+                "{expected} {spellings:?}"
+            );
+        }
     }
 }

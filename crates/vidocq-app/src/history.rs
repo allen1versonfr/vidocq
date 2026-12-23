@@ -35,6 +35,18 @@ pub struct Case {
     pub notes: String,
 }
 
+/// A phone number that was looked up.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Phone {
+    pub id: i64,
+    /// In the computer's own time zone.
+    pub created: String,
+    pub number: String,
+    pub report: String,
+    pub note: String,
+    pub case: Option<i64>,
+}
+
 /// How a saved search relates to others.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Place {
@@ -98,7 +110,15 @@ pub fn open(path: &Path) -> Result<Connection> {
         "CREATE TABLE IF NOT EXISTS cases (
             id INTEGER PRIMARY KEY, name TEXT NOT NULL, notes TEXT NOT NULL DEFAULT ''
         );
-        CREATE TABLE IF NOT EXISTS proofs (sha256 TEXT PRIMARY KEY, packed BLOB NOT NULL);",
+        CREATE TABLE IF NOT EXISTS proofs (sha256 TEXT PRIMARY KEY, packed BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS phones (
+            id INTEGER PRIMARY KEY,
+            created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            number TEXT NOT NULL UNIQUE,
+            report TEXT NOT NULL,
+            note TEXT NOT NULL DEFAULT '',
+            case_id INTEGER
+        );",
     )?;
     transaction.commit()?;
     Ok(database)
@@ -221,12 +241,68 @@ pub fn update_case(database: &Connection, case: &Case) -> Result<()> {
     Ok(())
 }
 
-/// Removes the folder only; its searches stay in history.
+/// Newest first.
+pub fn phones(database: &Connection) -> Result<Vec<Phone>> {
+    database
+        .prepare(
+            "SELECT id, datetime(created, 'localtime'), number, report, note, case_id
+             FROM phones ORDER BY created DESC, id DESC",
+        )?
+        .query_map([], |row| {
+            Ok(Phone {
+                id: row.get(0)?,
+                created: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                number: row.get(2)?,
+                report: row.get(3)?,
+                note: row.get(4)?,
+                case: row.get(5)?,
+            })
+        })?
+        .collect()
+}
+
+/// Each number is kept once: looking it up again renews what was found and keeps
+/// the note and case.
+pub fn save_phone(database: &Connection, number: &str, report: &str) -> Result<Phone> {
+    database.execute(
+        "INSERT INTO phones(number, report) VALUES (?1, ?2) ON CONFLICT(number)
+         DO UPDATE SET report = excluded.report, created = CURRENT_TIMESTAMP",
+        [number, report],
+    )?;
+    phones(database)?
+        .into_iter()
+        .find(|phone| phone.number == number)
+        .ok_or(rusqlite::Error::QueryReturnedNoRows)
+}
+
+pub fn set_phone_note(database: &Connection, id: i64, note: &str) -> Result<()> {
+    database.execute(
+        "UPDATE phones SET note = ?2 WHERE id = ?1",
+        params![id, note],
+    )?;
+    Ok(())
+}
+
+pub fn set_phone_case(database: &Connection, id: i64, case: Option<i64>) -> Result<()> {
+    database.execute(
+        "UPDATE phones SET case_id = ?2 WHERE id = ?1",
+        params![id, case],
+    )?;
+    Ok(())
+}
+
+pub fn delete_phone(database: &Connection, id: i64) -> Result<()> {
+    database.execute("DELETE FROM phones WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+/// Removes the folder only; its searches and phone numbers stay in history.
 pub fn delete_case(database: &Connection, id: i64) -> Result<()> {
     database.execute(
         "UPDATE searches SET case_id = NULL WHERE case_id = ?1",
         [id],
     )?;
+    database.execute("UPDATE phones SET case_id = NULL WHERE case_id = ?1", [id])?;
     database.execute("DELETE FROM cases WHERE id = ?1", [id])?;
     Ok(())
 }
@@ -350,7 +426,7 @@ fn read_backup(source: &Path) -> std::result::Result<(Connection, Vec<Record>), 
     Ok((database, records))
 }
 
-/// Copies cases, saved answers and links between searches. Older backups have none.
+/// Copies cases, saved answers, phone numbers and links between searches. Older backups have none.
 fn copy_extras(from: &Connection, to: &Connection) -> Result<()> {
     if has_table(from, "cases")? {
         for case in cases(from)? {
@@ -367,6 +443,25 @@ fn copy_extras(from: &Connection, to: &Connection) -> Result<()> {
             to.execute(
                 "INSERT INTO proofs(sha256, packed) VALUES (?1, ?2)",
                 params![row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?],
+            )?;
+        }
+    }
+    if has_table(from, "phones")? {
+        let mut statement =
+            from.prepare("SELECT id, created, number, report, note, case_id FROM phones")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            to.execute(
+                "INSERT INTO phones(id, created, number, report, note, case_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, Option<i64>>(5)?
+                ],
             )?;
         }
     }
@@ -438,7 +533,9 @@ pub fn restore(
         .persist_noclobber(recovery)
         .map_err(|error| error.to_string())?;
     transaction
-        .execute_batch("DELETE FROM searches; DELETE FROM cases; DELETE FROM proofs;")
+        .execute_batch(
+            "DELETE FROM searches; DELETE FROM cases; DELETE FROM proofs; DELETE FROM phones;",
+        )
         .map_err(|error| error.to_string())?;
     insert_records(&transaction, &replacement).map_err(|error| error.to_string())?;
     copy_extras(&origin, &transaction).map_err(|error| error.to_string())?;
@@ -517,6 +614,12 @@ mod tests {
         let case = add_case(&database, "Fictional case").unwrap();
         set_case(&database, second, Some(case)).unwrap();
         set_previous(&database, second, first).unwrap();
+        let phone = save_phone(&database, "+12025550100", "{}").unwrap();
+        set_phone_note(&database, phone.id, "made up").unwrap();
+        set_phone_case(&database, phone.id, Some(case)).unwrap();
+        let again = save_phone(&database, "+12025550100", "[1]").unwrap();
+        assert_eq!((again.id, again.note.as_str()), (phone.id, "made up"));
+        assert_eq!(again.report, "[1]");
 
         let copy = temp.path().join("backup.sqlite");
         backup(&database, &copy).unwrap();
@@ -524,6 +627,8 @@ mod tests {
         assert_eq!(place(&database, second).unwrap().unwrap().previous, None);
         assert_eq!(proof(&database, &sha256).unwrap(), b"answer");
         delete(&database, second).unwrap();
+        delete_phone(&database, phone.id).unwrap();
+        assert!(phones(&database).unwrap().is_empty());
         assert!(proof(&database, &sha256).is_err());
 
         restore(&mut database, &copy, &temp.path().join("recovery.sqlite")).unwrap();
@@ -533,6 +638,7 @@ mod tests {
             (Some(case), Some(first))
         );
         assert_eq!(cases(&database).unwrap()[0].name, "Fictional case");
+        assert_eq!(phones(&database).unwrap()[0].case, Some(case));
         let mut packer = GzEncoder::new(Vec::new(), Compression::default());
         packer.write_all(b"changed").unwrap();
         database
@@ -541,6 +647,7 @@ mod tests {
         assert!(proof(&database, &sha256).unwrap_err().contains("changed"));
         delete_case(&database, case).unwrap();
         assert_eq!(place(&database, second).unwrap().unwrap().case, None);
+        assert_eq!(phones(&database).unwrap()[0].case, None);
     }
 
     #[test]

@@ -22,6 +22,8 @@ mod library;
 mod native;
 mod offline_sources;
 mod phone;
+mod phone_lookup;
+mod phone_page;
 mod picture;
 mod platforms;
 mod profile_details;
@@ -445,7 +447,7 @@ struct App {
     account_evidence: account_evidence::AccountEvidencePanel,
     profile_links: supplied_evidence::ProfileLinkPanel,
     affiliations: supplied_evidence::AffiliationPanel,
-    phone: phone::PhonePanel,
+    phone: phone_page::PhonePage,
     address: address::AddressPanel,
     association: association::AssociationPanel,
     updates: updater::UpdatePanel,
@@ -498,7 +500,7 @@ impl App {
             account_evidence: account_evidence::AccountEvidencePanel::default(),
             profile_links: supplied_evidence::ProfileLinkPanel::default(),
             affiliations: supplied_evidence::AffiliationPanel::default(),
-            phone: phone::PhonePanel::default(),
+            phone: phone_page::PhonePage::default(),
             address: address::AddressPanel::default(),
             association: association::AssociationPanel::default(),
             updates: updater::UpdatePanel::new(
@@ -851,12 +853,7 @@ fn roomy_style(style: &mut egui::Style) {
 const OFFLINE: &str = "No website could be reached. Check your internet connection and try again.";
 
 /// Pages most people never need, with what each is for.
-const ADVANCED: [(Page, &str, &str); 10] = [
-    (
-        Page::Phone,
-        "Phone number check",
-        "Checks if a phone number is written correctly. It can't tell you who owns it.",
-    ),
+const ADVANCED: [(Page, &str, &str); 9] = [
     (
         Page::Address,
         "Address check",
@@ -940,6 +937,7 @@ impl eframe::App for App {
                         for (page, label) in [
                             (Page::Search, "Search"),
                             (Page::Results, "Results"),
+                            (Page::Phone, "Phone number"),
                             (Page::History, "History"),
                             (Page::SiteCheck, "Test all sites"),
                             (Page::Settings, "Settings"),
@@ -1025,7 +1023,11 @@ impl App {
             Page::Affiliations => {
                 egui::ScrollArea::vertical().show(ui, |ui| self.affiliations.show(ui));
             }
-            Page::Phone => self.phone.show(ui),
+            Page::Phone => {
+                if let Some(id) = self.phone.show(ui, self.db.as_ref(), &mut self.status) {
+                    self.open_search(id);
+                }
+            }
             Page::Address => self.address.show(ui),
             Page::Association => {
                 egui::ScrollArea::vertical().show(ui, |ui| self.association.show(ui));
@@ -1044,6 +1046,16 @@ impl App {
         }
     }
 
+    fn open_search(&mut self, id: i64) {
+        let Some(db) = &self.db else {
+            return;
+        };
+        match self.results.open(db, id) {
+            Ok(()) => self.page = Page::Results,
+            Err(error) => self.status = error,
+        }
+    }
+
     fn show_history(&mut self, ui: &mut egui::Ui) {
         // Pending notes belong in reports and backups made from this page.
         if let Err(error) = self.results.flush(self.db.as_ref()) {
@@ -1056,10 +1068,11 @@ impl App {
         };
         let busy = self.task.is_some();
         match self.library.show(ui, db, busy, &mut self.status) {
-            Some(library::Action::Open(id)) => match self.results.open(db, id) {
-                Ok(()) => self.page = Page::Results,
-                Err(error) => self.status = error,
-            },
+            Some(library::Action::Open(id)) => self.open_search(id),
+            Some(library::Action::OpenPhone(id)) => {
+                self.phone.open(db, id);
+                self.page = Page::Phone;
+            }
             Some(library::Action::Deleted(id)) => {
                 if self.results.record() == Some(id) {
                     self.results.detach();
@@ -1067,6 +1080,7 @@ impl App {
             }
             Some(library::Action::Replaced) => {
                 self.results.detach();
+                self.phone.detach();
                 self.case = None;
             }
             Some(library::Action::SearchIn(id)) => {

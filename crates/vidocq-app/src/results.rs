@@ -521,7 +521,7 @@ impl ResultsPanel {
             }
             let title = format!("Vidocq report - {}", self.query);
             let search = [(id, self.query.clone())];
-            if let Some(message) = library::save_report(database, &title, "", &search) {
+            if let Some(message) = library::save_report(database, &title, "", &search, &[]) {
                 *status = message;
             }
         }

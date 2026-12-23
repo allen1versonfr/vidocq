@@ -1,0 +1,1 @@
+Phone number data from [libphonenumber](https://github.com/google/libphonenumber) (Apache License 2.0), as shipped with the `phonenumber` crate, and English country names from Unicode CLDR. Rebuild with `scripts/phone-data.py`.
