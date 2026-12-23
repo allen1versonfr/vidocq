@@ -11,11 +11,31 @@ pub struct SearchRequest {
     pub timeout_seconds: u32,
 }
 
+/// Public, self-described fields returned with a matched profile.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct ProfileDetails {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bio: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub joined: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<Url>,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ProfileMatch {
     pub platform: String,
     pub username: String,
     pub url: Url,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<ProfileDetails>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -52,6 +72,11 @@ pub trait DiscoveryEngine: Send + Sync {
         cancelled: &AtomicBool,
         emit: &mut dyn FnMut(ProfileMatch),
     ) -> Result<(), SearchError>;
+}
+
+/// Whether two URLs are known spellings of the same profile address.
+pub fn same_profile(first: &Url, second: &Url) -> bool {
+    profile_key(first) == profile_key(second)
 }
 
 fn profile_key(url: &Url) -> String {
@@ -142,6 +167,7 @@ mod tests {
                 platform: "Twitter".into(),
                 username: "@Example".into(),
                 url: Url::parse(url).unwrap(),
+                details: None,
             },
             EngineSource {
                 name: engine.into(),

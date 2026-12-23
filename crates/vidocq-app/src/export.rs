@@ -11,11 +11,24 @@ fn csv_cell(value: &str) -> String {
 
 fn csv(rows: &[Value]) -> String {
     let mut output = String::from(
-        "platform,username,url,identity_status,discovery_method,sources,derived_from\r\n",
+        "platform,username,url,identity_status,discovery_method,sources,derived_from,\
+         display_name,bio,location,joined,account_id,links,review_label,review_note,\
+         disputed_by,evidence\r\n",
     );
     for row in rows {
         let profile = &row["profile"];
         let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        let details = &profile["details"];
+        let review = &row["review"];
+        let list = |value: &Value| {
+            value
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
         let fields = [
             text(&profile["platform"]),
             text(&profile["username"]),
@@ -24,17 +37,59 @@ fn csv(rows: &[Value]) -> String {
             text(&row["discovery_method"]),
             row["sources"].to_string(),
             row["derived_from"].to_string(),
+            text(&details["display_name"]),
+            text(&details["bio"]),
+            text(&details["location"]),
+            text(&details["joined"]),
+            text(&details["account_id"]),
+            list(&details["links"]),
+            text(&review["label"]),
+            text(&review["note"]),
+            list(&row["disputed_by"]),
+            row["evidence"].to_string(),
         ];
-        output.push_str(
-            &fields
-                .iter()
-                .map(|field| csv_cell(field))
-                .collect::<Vec<_>>()
-                .join(","),
-        );
-        output.push_str("\r\n");
+        push_line(&mut output, &fields);
     }
     output
+}
+
+fn push_line(output: &mut String, fields: &[String]) {
+    output.push_str(
+        &fields
+            .iter()
+            .map(|field| csv_cell(field))
+            .collect::<Vec<_>>()
+            .join(","),
+    );
+    output.push_str("\r\n");
+}
+
+fn checks_csv(checks: &[Value]) -> String {
+    const COLUMNS: [&str; 8] = [
+        "platform",
+        "username",
+        "outcome",
+        "http_status",
+        "engine",
+        "checked_at",
+        "source_url",
+        "discovery_method",
+    ];
+    let mut output = COLUMNS.join(",") + "\r\n";
+    for check in checks {
+        let fields = COLUMNS.map(|column| match &check[column] {
+            Value::Null => String::new(),
+            Value::String(value) => value.clone(),
+            value => value.to_string(),
+        });
+        push_line(&mut output, &fields);
+    }
+    output
+}
+
+/// Every check with its outcome, including the ones that gave no answer.
+pub fn write_checks(path: &Path, checks: &[Value]) -> std::io::Result<()> {
+    write_file(path, |file| file.write_all(checks_csv(checks).as_bytes()))
 }
 
 pub fn write(path: &Path, rows: &[Value], as_csv: bool) -> std::io::Result<()> {
@@ -86,6 +141,28 @@ mod tests {
         assert!(data.contains("\"[{\"\"name\"\""));
         assert_eq!(csv_cell("a\"b"), "\"a\"\"b\"");
         assert_eq!(csv_cell(" +123"), "\"' +123\"");
+    }
+
+    #[test]
+    fn exports_include_evidence_notes_and_failed_checks() {
+        let rows = vec![json!({
+            "profile":{"platform":"example","username":"fixture","url":"https://example.invalid/a",
+                "details":{"bio":"=cmd","links":["https://example.org/","https://example.net/"]}},
+            "review":{"label":"likely","note":"same photo"},
+            "evidence":[{"engine":"native","checked_at":"2025-01-02T03:04:05Z"}]
+        })];
+        let data = csv(&rows);
+        let mut lines = data.lines();
+        let columns = lines.next().unwrap().split(',').count();
+        assert_eq!(columns, 17);
+        let row = lines.next().unwrap();
+        assert!(row.contains("\"'=cmd\""));
+        assert!(row.contains("\"https://example.org/ https://example.net/\""));
+        assert!(row.contains("\"likely\",\"same photo\""));
+        assert!(row.contains("2025-01-02T03:04:05Z"));
+        let checks = checks_csv(&[json!({"platform":"Example","username":"fixture",
+            "outcome":"blocked","http_status":403,"engine":"native"})]);
+        assert!(checks.contains("\"Example\",\"fixture\",\"blocked\",\"403\",\"native\""));
     }
 
     #[test]

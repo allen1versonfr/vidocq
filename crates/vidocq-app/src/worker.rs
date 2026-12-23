@@ -14,6 +14,16 @@ use std::{
 const HIDDEN: u32 = 0x08000000;
 
 pub fn run(input: Value, cancel: &AtomicBool, limit: Duration) -> Result<Value, String> {
+    run_streaming(input, cancel, limit, &|_, _| {})
+}
+
+/// Runs the worker and passes on each finished check while it is still working.
+pub fn run_streaming(
+    input: Value,
+    cancel: &AtomicBool,
+    limit: Duration,
+    emit: crate::native::Emit,
+) -> Result<Value, String> {
     const IMAGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/worker.exe"));
     if IMAGE.is_empty() {
         return Err("Sherlock is missing from this development build.".into());
@@ -48,7 +58,21 @@ pub fn run(input: Value, cancel: &AtomicBool, limit: Duration) -> Result<Value, 
         }
     });
     let started = Instant::now();
+    let mut passed_on = 0;
     let timed_out = loop {
+        let fresh: Vec<_> = {
+            let events = events.lock().unwrap();
+            events[passed_on..].to_vec()
+        };
+        passed_on += fresh.len();
+        for event in fresh {
+            if let Some(check) = event.get("check") {
+                emit(
+                    check,
+                    event.get("profile").filter(|profile| profile.is_object()),
+                );
+            }
+        }
         let status = child.try_wait();
         if matches!(status, Ok(Some(_))) {
             break false;
