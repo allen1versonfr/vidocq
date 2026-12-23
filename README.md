@@ -10,6 +10,10 @@ Each match shows the public details the profile itself returned, such as a name,
 
 **Couldn't check** lists every site that gave no usable answer and why, for example a login wall or a rate limit. This is different from "not found": an account may still exist there. **Retry these** repeats only the checks that could give a different answer and adds the new answers to the same saved search.
 
+Matches appear while the search is still running. If you cancel, finished checks are kept and the rest are listed as not checked.
+
+When a profile links to an account on a supported site, a **Check** button offers to look it up. Nothing is followed automatically. **Hints** point out what two matches have in common, such as the same website, name or bio, or a link from one to the other. Anyone can copy these, so they are not proof.
+
 Label a match Checked, Likely or Ruled out and add a note. Labels, notes and removals are saved to History automatically. Removed matches are hidden, not erased; use Show removed to put one back.
 
 With Native Rust selected, **Also run Sherlock** runs both engines and combines reports of the same account into one match. If one engine finds an account and the other says it does not exist, the match says so. If one engine cannot run, its checks are listed under Couldn't check.
@@ -43,7 +47,7 @@ The package script builds a standalone executable with the pinned Sherlock worke
 
     python scripts/smoke-windows.py dist/Vidocq.exe
 
-Site checks use up to five seconds to connect and twelve seconds of read inactivity. Smaller search timeout settings take precedence. Blocked and rate-limited sites are recorded without retries. Sherlock checks redirected successes against the original profile request; unrelated destinations and search pages are reported as indeterminate, and login redirects are blocked. Benchmark reports include per-site elapsed times and the transport policy.
+Site checks use up to five seconds to connect and twelve seconds of read inactivity. Smaller search timeout settings take precedence. Sherlock records blocked and rate-limited sites without retries. Sherlock checks redirected successes against the original profile request; unrelated destinations and search pages are reported as indeterminate, and login redirects are blocked. Benchmark reports include per-site elapsed times and the transport policy.
 
 An optional local site calibration file records the results of three independent synthetic control handles checked against the same Sherlock catalog. Sites claiming all three controls are treated as indeterminate when they subsequently claim a profile match. This is a conservative reliability judgment from the controls, so a real match can also be withheld. Choose the calibration JSON file on Search to enable it. Calibration files stay local, and benchmark reports record the calibration digest.
 
@@ -67,11 +71,15 @@ Run a synthetic comparison and use Review synthetic observations to label each o
 
 ## Native engine
 
-Native Rust is the default engine. It checks 16 services without starting a Python worker. Native requests have a twelve-second total timeout cap and a five-second connection cap. Exact account identifiers are checked against public response evidence; a match is evidence of a profile at that identifier, not ownership by a particular person.
+Native Rust is the default engine. It checks 42 services without starting a Python worker. They are listed in `crates/vidocq-app/src/sites.json`; a service with a structured API can usually be added there without writing code. Native requests have a twelve-second total timeout cap and a five-second connection cap. Exact account identifiers are checked against public response evidence; a match is evidence of a profile at that identifier, not ownership by a particular person.
 
-- Public APIs: GitHub, GitLab, Hacker News, Codeberg, Gitea, DEV Community, Wikipedia, and Bluesky (fully qualified handle such as `example.test`).
-- Public profile pages: Instagram, TikTok, Twitch, Spotify (exact profile ID), and VSCO (experimental; authentication walls or weak metadata give unavailable or indeterminate results).
+- Public APIs: GitHub, GitLab, Hacker News, Codeberg, Gitea, DEV Community, Wikipedia, Bluesky (fully qualified handle such as `example.test`), six Mastodon servers, Keybase, Lichess, Chess.com, RubyGems, crates.io, Hugging Face, Codeforces, Gravatar, Scratch, Minecraft, Duolingo, Launchpad, Lobsters, Monkeytype, Codewars, Lemmy (lemmy.world), Mixcloud, Dailymotion and Wattpad.
+- Public profile pages: Instagram, TikTok, YouTube, Twitch, Spotify (exact profile ID), and VSCO (experimental; authentication walls or weak metadata give unavailable or indeterminate results).
 - Official APIs requiring locally configured credentials: X (`VIDOCQ_X_BEARER_TOKEN`), Last.fm (`VIDOCQ_LASTFM_API_KEY`), and Steam (`VIDOCQ_STEAM_API_KEY`). Set these environment variables before launching Vidocq. Missing credentials yield `authentication_required` without making a request. Credentials are never included in the check results.
+
+When a site reports a match, the engine also asks it about a random made-up username. If the site claims that name exists too, its matches are listed under Couldn't check instead. This happens during each search and needs no calibration file.
+
+Each site is asked one question at a time. If a site asks for a pause of up to 20 seconds, the engine waits that long and tries once more. For a longer pause it stops asking that site and shows how long to wait.
 
 Platform support depends on the availability of public evidence and service APIs. The engine does not circumvent login walls or challenges.
 

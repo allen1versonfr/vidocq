@@ -30,12 +30,14 @@ fn timestamp(unix: i64) -> String {
     )
 }
 
+pub fn unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
 pub fn now() -> String {
-    timestamp(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_secs() as i64),
-    )
+    timestamp(unix() as i64)
 }
 
 #[cfg(test)]

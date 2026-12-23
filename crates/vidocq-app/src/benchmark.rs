@@ -383,6 +383,7 @@ pub(crate) fn run(
                 false,
                 variant_mode,
                 calibration.as_ref(),
+                &|_| {},
             ) {
                 Ok(super::SearchOutput {
                     rows,

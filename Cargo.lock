@@ -3300,6 +3300,7 @@ dependencies = [
  "rfd",
  "rusqlite",
  "scraper",
+ "serde",
  "serde_json",
  "sha2",
  "sysinfo",

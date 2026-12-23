@@ -5,331 +5,20 @@ use std::{
     time::{Duration, Instant},
 };
 
-use reqwest::{Url, blocking::Client, redirect::Policy};
+use reqwest::{Url, blocking::Client, header::HeaderMap, redirect::Policy};
 use serde_json::{Value, json};
 use vidocq_core::{ProfileDetails, SearchRequest};
 
-use crate::{clock, profile_details};
+use crate::{
+    clock, profile_details,
+    sites::{self, Kind, Send, Site},
+};
 
 const CONNECT_SECONDS: u64 = 5;
 const REQUEST_SECONDS: u64 = 12;
 const MAX_RESPONSE_BYTES: u64 = 256 * 1024;
-
-#[derive(Clone, Copy)]
-enum Platform {
-    GitHub,
-    GitLab,
-    HackerNews,
-    Instagram,
-    TikTok,
-    Codeberg,
-    Gitea,
-    DevCommunity,
-    Wikipedia,
-    Vsco,
-    Twitch,
-    Spotify,
-    Bluesky,
-    X,
-    LastFm,
-    Steam,
-}
-
-const PLATFORMS: [Platform; 16] = [
-    Platform::GitHub,
-    Platform::GitLab,
-    Platform::HackerNews,
-    Platform::Instagram,
-    Platform::TikTok,
-    Platform::Codeberg,
-    Platform::Gitea,
-    Platform::DevCommunity,
-    Platform::Wikipedia,
-    Platform::Vsco,
-    Platform::Twitch,
-    Platform::Spotify,
-    Platform::Bluesky,
-    Platform::X,
-    Platform::LastFm,
-    Platform::Steam,
-];
-
-const API_PLATFORMS: [Platform; 4] = [
-    Platform::Codeberg,
-    Platform::Gitea,
-    Platform::DevCommunity,
-    Platform::Wikipedia,
-];
-
-impl Platform {
-    fn name(self) -> &'static str {
-        match self {
-            Self::GitHub => "GitHub",
-            Self::GitLab => "GitLab",
-            Self::HackerNews => "Hacker News",
-            Self::Instagram => "Instagram",
-            Self::TikTok => "TikTok",
-            Self::Codeberg => "Codeberg",
-            Self::Gitea => "Gitea",
-            Self::DevCommunity => "DEV Community",
-            Self::Wikipedia => "Wikipedia",
-            Self::Vsco => "VSCO",
-            Self::Twitch => "Twitch",
-            Self::Spotify => "Spotify",
-            Self::Bluesky => "Bluesky",
-            Self::X => "X",
-            Self::LastFm => "Last.fm",
-            Self::Steam => "Steam",
-        }
-    }
-
-    fn endpoint(self, username: &str) -> Url {
-        match self {
-            Self::GitHub => {
-                Url::parse(&format!("https://api.github.com/users/{username}")).unwrap()
-            }
-            Self::GitLab => {
-                Url::parse_with_params("https://gitlab.com/api/v4/users", [("username", username)])
-                    .unwrap()
-            }
-            Self::HackerNews => Url::parse(&format!(
-                "https://hacker-news.firebaseio.com/v0/user/{username}.json"
-            ))
-            .unwrap(),
-            Self::Instagram | Self::TikTok | Self::Vsco | Self::Twitch | Self::Spotify => {
-                Url::parse(&self.profile(username)).unwrap()
-            }
-            Self::Bluesky => Url::parse_with_params(
-                "https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile",
-                [("actor", username)],
-            )
-            .unwrap(),
-            Self::X => {
-                Url::parse(&format!("https://api.x.com/2/users/by/username/{username}")).unwrap()
-            }
-            Self::LastFm => Url::parse_with_params(
-                "https://ws.audioscrobbler.com/2.0/",
-                [
-                    ("method", "user.getinfo"),
-                    ("user", username),
-                    ("format", "json"),
-                ],
-            )
-            .unwrap(),
-            Self::Steam => Url::parse_with_params(
-                "https://api.steampowered.com/ISteamUser/ResolveVanityURL/v1/",
-                [("vanityurl", username), ("url_type", "1")],
-            )
-            .unwrap(),
-            Self::Codeberg => {
-                Url::parse(&format!("https://codeberg.org/api/v1/users/{username}")).unwrap()
-            }
-            Self::Gitea => {
-                Url::parse(&format!("https://gitea.com/api/v1/users/{username}")).unwrap()
-            }
-            Self::DevCommunity => {
-                Url::parse_with_params("https://dev.to/api/users/by_username", [("url", username)])
-                    .unwrap()
-            }
-            Self::Wikipedia => Url::parse_with_params(
-                "https://en.wikipedia.org/w/api.php",
-                [
-                    ("action", "query"),
-                    ("list", "users"),
-                    ("ususers", username),
-                    ("format", "json"),
-                ],
-            )
-            .unwrap(),
-        }
-    }
-
-    fn profile(self, username: &str) -> String {
-        match self {
-            Self::GitHub => format!("https://github.com/{username}"),
-            Self::GitLab => format!("https://gitlab.com/{username}"),
-            Self::HackerNews => format!("https://news.ycombinator.com/user?id={username}"),
-            Self::Instagram => format!("https://www.instagram.com/{username}/"),
-            Self::TikTok => format!("https://www.tiktok.com/@{username}"),
-            Self::Codeberg => format!("https://codeberg.org/{username}"),
-            Self::Gitea => format!("https://gitea.com/{username}"),
-            Self::DevCommunity => format!("https://dev.to/{username}"),
-            Self::Wikipedia => format!("https://en.wikipedia.org/wiki/User:{username}"),
-            Self::Vsco => format!("https://vsco.co/{username}/gallery"),
-            Self::Twitch => format!("https://www.twitch.tv/{username}"),
-            Self::Spotify => format!("https://open.spotify.com/user/{username}"),
-            Self::Bluesky => format!("https://bsky.app/profile/{username}"),
-            Self::X => format!("https://x.com/{username}"),
-            Self::LastFm => format!("https://www.last.fm/user/{username}"),
-            Self::Steam => format!("https://steamcommunity.com/id/{username}"),
-        }
-    }
-
-    fn decode(self, input: &str, body: &Value) -> &'static str {
-        let login = match self {
-            Self::GitHub => {
-                if !body["id"].as_u64().is_some_and(|id| id > 0) {
-                    return "indeterminate";
-                }
-                body["login"].as_str()
-            }
-            Self::GitLab => {
-                let Some(rows) = body.as_array() else {
-                    return "indeterminate";
-                };
-                if rows.is_empty() {
-                    return "not_found";
-                }
-                return if rows.len() == 1
-                    && rows[0]["id"].as_u64().is_some_and(|id| id > 0)
-                    && rows[0]["username"]
-                        .as_str()
-                        .is_some_and(|username| username.eq_ignore_ascii_case(input))
-                {
-                    "match"
-                } else {
-                    "indeterminate"
-                };
-            }
-            Self::HackerNews => {
-                if body.is_null() {
-                    return "not_found";
-                }
-                return if body["id"].as_str() == Some(input) {
-                    "match"
-                } else {
-                    "indeterminate"
-                };
-            }
-            Self::Instagram | Self::TikTok | Self::Vsco | Self::Twitch | Self::Spotify => {
-                return "indeterminate";
-            }
-            Self::Bluesky => {
-                return if body["did"]
-                    .as_str()
-                    .is_some_and(|id| id.starts_with("did:"))
-                    && body["handle"]
-                        .as_str()
-                        .is_some_and(|handle| handle.eq_ignore_ascii_case(input))
-                {
-                    "match"
-                } else {
-                    "indeterminate"
-                };
-            }
-            Self::X => {
-                return if body["data"]["id"]
-                    .as_str()
-                    .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
-                    && body["data"]["username"]
-                        .as_str()
-                        .is_some_and(|handle| handle.eq_ignore_ascii_case(input))
-                {
-                    "match"
-                } else {
-                    "indeterminate"
-                };
-            }
-            Self::LastFm => {
-                return match body["error"].as_u64() {
-                    Some(29) => "rate_limited",
-                    Some(4 | 10 | 26) => "authentication_required",
-                    Some(6)
-                        if body["message"].as_str().is_some_and(|message| {
-                            message.eq_ignore_ascii_case("User not found")
-                        }) =>
-                    {
-                        "not_found"
-                    }
-                    None if body["user"]["name"]
-                        .as_str()
-                        .is_some_and(|name| name.eq_ignore_ascii_case(input))
-                        && body["user"]["url"]
-                            .as_str()
-                            .and_then(|url| Url::parse(url).ok())
-                            .is_some_and(|url| {
-                                matches!(url.host_str(), Some("last.fm" | "www.last.fm"))
-                                    && matches!(url.scheme(), "https" | "http")
-                                    && url.username().is_empty()
-                                    && url.password().is_none()
-                                    && url.port().is_none()
-                                    && url.query().is_none()
-                                    && url.fragment().is_none()
-                                    && url
-                                        .path()
-                                        .trim_end_matches('/')
-                                        .eq_ignore_ascii_case(&format!("/user/{input}"))
-                            }) =>
-                    {
-                        "match"
-                    }
-                    _ => "indeterminate",
-                };
-            }
-            Self::Steam => {
-                return match body["response"]["success"].as_u64() {
-                    Some(1)
-                        if body["response"]["steamid"].as_str().is_some_and(|id| {
-                            id.len() == 17 && id.bytes().all(|b| b.is_ascii_digit())
-                        }) =>
-                    {
-                        "match"
-                    }
-                    Some(42)
-                        if body["response"]["message"]
-                            .as_str()
-                            .is_some_and(|message| message.eq_ignore_ascii_case("No match")) =>
-                    {
-                        "not_found"
-                    }
-                    _ => "indeterminate",
-                };
-            }
-            Self::Codeberg | Self::Gitea | Self::DevCommunity => {
-                let key = if matches!(self, Self::DevCommunity) {
-                    "username"
-                } else {
-                    "login"
-                };
-                return if body["id"].as_u64().is_some_and(|id| id > 0)
-                    && body[key]
-                        .as_str()
-                        .is_some_and(|login| login.eq_ignore_ascii_case(input))
-                {
-                    "match"
-                } else {
-                    "indeterminate"
-                };
-            }
-            Self::Wikipedia => {
-                let Some(users) = body["query"]["users"].as_array() else {
-                    return "indeterminate";
-                };
-                let [user] = users.as_slice() else {
-                    return "indeterminate";
-                };
-                if user.get("invalid").is_some() {
-                    return "unsupported_username";
-                }
-                if user.get("missing").is_some() {
-                    return "not_found";
-                }
-                return if user["userid"].as_u64().is_some_and(|id| id > 0)
-                    && user["name"].as_str() == Some(input)
-                {
-                    "match"
-                } else {
-                    "indeterminate"
-                };
-            }
-        };
-        if login.is_some_and(|login| login.eq_ignore_ascii_case(input)) {
-            "match"
-        } else {
-            "indeterminate"
-        }
-    }
-}
+/// The longest a search waits when a site asks for a pause.
+const MAX_WAIT_SECONDS: u64 = 20;
 
 fn instagram_outcome(username: &str, html: &str) -> &'static str {
     static PROFILE_ID: std::sync::LazyLock<regex::Regex> =
@@ -408,30 +97,50 @@ fn tiktok_outcome(username: &str, html: &str) -> &'static str {
     }
 }
 
-fn public_profile_outcome(platform: Platform, username: &str, html: &str) -> &'static str {
+fn youtube_outcome(username: &str, html: &str) -> &'static str {
+    static HANDLE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#""vanityChannelUrl"\s*:\s*"https?://www\.youtube\.com/@([^"/]+)""#)
+            .unwrap()
+    });
+    let mut handles = HANDLE.captures_iter(html).map(|found| found[1].to_owned());
+    let named = handles
+        .next()
+        .is_some_and(|first| first.eq_ignore_ascii_case(username))
+        && handles.all(|other| other.eq_ignore_ascii_case(username));
+    let document = scraper::Html::parse_document(html);
+    let meta = scraper::Selector::parse("meta[property]").unwrap();
+    let channel = document.select(&meta).any(|item| {
+        item.value().attr("property") == Some("og:url")
+            && item.value().attr("content").is_some_and(|url| {
+                url.strip_prefix("https://www.youtube.com/channel/UC")
+                    .is_some_and(|id| id.len() == 22)
+            })
+    });
+    if named && channel {
+        "match"
+    } else {
+        "indeterminate"
+    }
+}
+
+fn public_profile_outcome(site: &Site, username: &str, html: &str) -> &'static str {
     let document = scraper::Html::parse_document(html);
     let meta = scraper::Selector::parse("meta[property]").unwrap();
     let canonical = scraper::Selector::parse("link[rel=canonical]").unwrap();
-    let expected = Url::parse(&platform.profile(username)).unwrap();
+    let expected = site.addresses(username);
     let same_profile = |value: &str| {
         Url::parse(value).is_ok_and(|url| {
             let path = url.path().trim_end_matches('/');
-            let intended = expected.path().trim_end_matches('/');
             url.scheme() == "https"
-                && url.host_str() == expected.host_str()
                 && url.username().is_empty()
                 && url.password().is_none()
                 && url.port().is_none()
                 && url.query().is_none()
                 && url.fragment().is_none()
-                && match platform {
-                    Platform::Spotify => path == intended,
-                    Platform::Vsco => {
-                        path.eq_ignore_ascii_case(intended)
-                            || path.eq_ignore_ascii_case(&format!("/{username}"))
-                    }
-                    _ => path.eq_ignore_ascii_case(intended),
-                }
+                && expected.iter().any(|expected| {
+                    url.host_str() == expected.host_str()
+                        && site.same_name(path, expected.path().trim_end_matches('/'))
+                })
         })
     };
     let properties = |name: &str| {
@@ -456,12 +165,12 @@ fn public_profile_outcome(platform: Platform, username: &str, html: &str) -> &'s
         && all_match(&properties("og:url"), &same_profile)
         && (canonical_urls.is_empty() || canonical_matches)
         && (names.is_empty() || named)
-        && match platform {
-            Platform::Twitch => named,
-            Platform::Spotify => canonical_matches,
-            Platform::Vsco => named && canonical_matches,
+        && !site.evidence.is_empty()
+        && site.evidence.iter().all(|kind| match kind.as_str() {
+            "username" => named,
+            "canonical" => canonical_matches,
             _ => false,
-        }
+        })
     {
         "match"
     } else {
@@ -469,86 +178,34 @@ fn public_profile_outcome(platform: Platform, username: &str, html: &str) -> &'s
     }
 }
 
-fn platform_valid(platform: Platform, username: &str) -> bool {
-    if !valid(username) {
-        return false;
-    }
-    match platform {
-        Platform::Instagram => {
-            username.len() <= 30 && !username.starts_with('.') && !username.contains('-')
-        }
-        Platform::Bluesky => {
-            username.contains('.')
-                && username.split('.').all(|label| {
-                    !label.is_empty()
-                        && label.len() <= 63
-                        && label.as_bytes()[0].is_ascii_alphanumeric()
-                        && label.as_bytes()[label.len() - 1].is_ascii_alphanumeric()
-                        && label
-                            .bytes()
-                            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-                })
-        }
-        Platform::X | Platform::Twitch => {
-            username.len()
-                <= if matches!(platform, Platform::X) {
-                    15
-                } else {
-                    25
-                }
-                && username
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        }
-        _ => true,
-    }
-}
-
-fn valid(username: &str) -> bool {
-    !matches!(username, "" | "." | "..")
-        && username.len() <= 100
-        && username
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+fn supplemental_sites() -> Vec<&'static Site> {
+    sites::all()
+        .iter()
+        .filter(|site| site.supplemental)
+        .collect()
 }
 
 pub fn health() -> Value {
-    health_catalog(&PLATFORMS)
+    health_catalog(sites::names(sites::all()))
 }
 
 pub fn supplemental_health() -> Value {
-    health_catalog(&API_PLATFORMS)
+    health_catalog(sites::names(supplemental_sites()))
 }
 
-fn health_catalog(platforms: &[Platform]) -> Value {
+fn health_catalog(platforms: Vec<String>) -> Value {
     json!({
-        "platforms": platforms.iter().map(|platform|platform.name()).collect::<Vec<_>>(),
+        "platforms": platforms,
         "network_policy": {
             "connect_timeout_cap_seconds": CONNECT_SECONDS,
             "total_request_timeout_cap_seconds": REQUEST_SECONDS,
-            "automatic_retries": 0,
+            "automatic_retries": 1,
+            "automatic_retry_condition": "site_requested_wait",
+            "requested_wait_cap_seconds": MAX_WAIT_SECONDS,
+            "made_up_username_control": true,
             "follows_redirects": false
         }
     })
-}
-
-fn html_platform(platform: Platform) -> bool {
-    matches!(
-        platform,
-        Platform::Instagram
-            | Platform::TikTok
-            | Platform::Vsco
-            | Platform::Twitch
-            | Platform::Spotify
-    )
-}
-
-fn body_limit(platform: Platform) -> u64 {
-    if html_platform(platform) {
-        2 * 1024 * 1024
-    } else {
-        MAX_RESPONSE_BYTES
-    }
 }
 
 // A challenge or an error page cannot establish profile existence or absence.
@@ -574,12 +231,12 @@ fn challenge_outcome(html: &str) -> Option<&'static str> {
 }
 
 fn decode_response(
-    platform: Platform,
+    site: &'static Site,
     username: &str,
     content_type: Option<&str>,
     bytes: &[u8],
 ) -> &'static str {
-    if bytes.len() as u64 > body_limit(platform) {
+    if bytes.len() as u64 > site.body_limit() {
         return "indeterminate";
     }
     let mime = content_type.map(|value| {
@@ -601,35 +258,33 @@ fn decode_response(
         return outcome;
     }
     if let Some(mime) = mime.as_deref() {
-        let appropriate = if html_platform(platform) {
+        let appropriate = if site.html() {
             matches!(mime, "text/html" | "application/xhtml+xml")
         } else {
-            mime == "application/json" || mime.ends_with("+json")
+            mime == "application/json"
+                || mime.ends_with("+json")
+                || site.media.iter().any(|accepted| accepted == mime)
         };
         if !appropriate {
             return "indeterminate";
         }
     }
-    match platform {
-        Platform::Instagram => std::str::from_utf8(bytes)
-            .map_or("indeterminate", |html| instagram_outcome(username, html)),
-        Platform::TikTok => std::str::from_utf8(bytes)
-            .map_or("indeterminate", |html| tiktok_outcome(username, html)),
-        Platform::Vsco | Platform::Twitch | Platform::Spotify => std::str::from_utf8(bytes)
-            .map_or("indeterminate", |html| {
-                public_profile_outcome(platform, username, html)
-            }),
-        _ => serde_json::from_slice::<Value>(bytes)
-            .map_or("indeterminate", |body| platform.decode(username, &body)),
+    if site.kind == Kind::Json {
+        return serde_json::from_slice::<Value>(bytes)
+            .map_or("indeterminate", |body| site.decode(username, &body));
+    }
+    let Ok(html) = std::str::from_utf8(bytes) else {
+        return "indeterminate";
+    };
+    match site.kind {
+        Kind::Instagram => instagram_outcome(username, html),
+        Kind::Tiktok => tiktok_outcome(username, html),
+        Kind::Youtube => youtube_outcome(username, html),
+        Kind::OpenGraph | Kind::Json => public_profile_outcome(site, username, html),
     }
 }
 
-fn status_outcome(
-    platform: Platform,
-    username: &str,
-    code: u16,
-    headers: &reqwest::header::HeaderMap,
-) -> &'static str {
+fn status_outcome(site: &Site, username: &str, code: u16, headers: &HeaderMap) -> &'static str {
     if headers
         .get("cf-mitigated")
         .is_some_and(|value| value == "challenge")
@@ -637,25 +292,13 @@ fn status_outcome(
         return "blocked";
     }
     match code {
-        404 if matches!(
-            platform,
-            Platform::GitHub
-                | Platform::Instagram
-                | Platform::TikTok
-                | Platform::Codeberg
-                | Platform::Gitea
-                | Platform::DevCommunity
-        ) =>
-        {
-            "not_found"
-        }
-        410 if matches!(platform, Platform::Instagram) => "not_found",
+        _ if site.missing_status.contains(&code) => "not_found",
         300..=399
-            if matches!(platform, Platform::Instagram)
+            if site.kind == Kind::Instagram
                 && headers
                     .get("location")
                     .and_then(|value| value.to_str().ok())
-                    .and_then(|location| platform.endpoint(username).join(location).ok())
+                    .and_then(|location| site.endpoint(username).join(location).ok())
                     .is_some_and(|url| {
                         url.path().starts_with("/accounts/login")
                             || url.path().starts_with("/challenge/")
@@ -671,95 +314,225 @@ fn status_outcome(
         {
             "rate_limited"
         }
-        401 | 403 if matches!(platform, Platform::X | Platform::LastFm | Platform::Steam) => {
-            "authentication_required"
-        }
+        401 | 403 if site.credential.is_some() => "authentication_required",
         401 | 403 | 407 | 451 | 999 => "blocked",
         408 | 500..=599 => "unavailable",
         _ => "indeterminate",
     }
 }
 
-fn matched_details(platform: Platform, bytes: &[u8]) -> Option<ProfileDetails> {
-    if html_platform(platform) {
-        profile_details::from_html(platform.name(), std::str::from_utf8(bytes).ok()?)
+fn matched_details(site: &Site, bytes: &[u8]) -> Option<ProfileDetails> {
+    if site.html() {
+        profile_details::from_html(&site.name, std::str::from_utf8(bytes).ok()?)
     } else {
-        profile_details::from_json(platform.name(), &serde_json::from_slice(bytes).ok()?)
+        profile_details::from_json(site, &serde_json::from_slice(bytes).ok()?)
     }
 }
 
-type Probe = (&'static str, Option<u16>, Option<ProfileDetails>);
+/// How long the site asked us to stay away.
+fn requested_wait(headers: &HeaderMap, now: u64) -> Option<u64> {
+    let number = |name: &str| headers.get(name)?.to_str().ok()?.trim().parse::<u64>().ok();
+    number("retry-after").or_else(|| {
+        // Only an epoch value is unambiguous; some sites send seconds in this header.
+        number("x-ratelimit-reset")
+            .filter(|reset| *reset >= now)
+            .map(|reset| reset - now)
+    })
+}
 
-fn probe(client: &Client, platform: Platform, username: &str) -> Probe {
-    if !platform_valid(platform, username) {
-        return ("unsupported_username", None, None);
+struct Probe {
+    outcome: &'static str,
+    code: Option<u16>,
+    details: Option<ProfileDetails>,
+    /// Seconds the site asked us to wait.
+    wait: Option<u64>,
+}
+
+impl Probe {
+    fn without_response(outcome: &'static str) -> Self {
+        Self {
+            outcome,
+            code: None,
+            details: None,
+            wait: None,
+        }
     }
-    let request = client.get(platform.endpoint(username));
-    // Optional profile fields, kept out of `endpoint` so saved captures stay valid.
-    let request = match platform {
-        Platform::X => request.query(&[("user.fields", "created_at,description,location,url")]),
-        Platform::Wikipedia => request.query(&[("usprop", "registration")]),
-        _ => request,
-    };
-    let credential = match platform {
-        Platform::X => Some("VIDOCQ_X_BEARER_TOKEN"),
-        Platform::LastFm => Some("VIDOCQ_LASTFM_API_KEY"),
-        Platform::Steam => Some("VIDOCQ_STEAM_API_KEY"),
-        _ => None,
-    };
-    let request = if let Some(name) = credential {
-        let Ok(value) = std::env::var(name) else {
-            return ("authentication_required", None, None);
-        };
+}
+
+fn probe(client: &Client, site: &'static Site, username: &str) -> Probe {
+    if !site.valid(username) {
+        return Probe::without_response("unsupported_username");
+    }
+    let mut request = client
+        .get(site.endpoint(username))
+        .query(&site.detail_query);
+    if let Some(credential) = &site.credential {
+        let value = std::env::var(&credential.env).unwrap_or_default();
         if value.trim().is_empty() {
-            return ("authentication_required", None, None);
+            return Probe::without_response("authentication_required");
         }
-        match platform {
-            Platform::X => request.bearer_auth(value),
-            Platform::LastFm => request.query(&[("api_key", value)]),
-            Platform::Steam => request.header("x-webapi-key", value),
-            _ => request,
-        }
-    } else {
-        request
-    };
-    let response = request.send();
-    let response = match response {
+        request = match credential.send {
+            Send::Bearer => request.bearer_auth(value),
+            Send::Query => request.query(&[(&credential.name, value)]),
+            Send::Header => request.header(&credential.name, value),
+        };
+    }
+    let response = match request.send() {
         Ok(response) => response,
-        Err(error) if error.is_timeout() => return ("request_timeout", None, None),
-        Err(_) => return ("network_error", None, None),
+        Err(error) if error.is_timeout() => return Probe::without_response("request_timeout"),
+        Err(_) => return Probe::without_response("network_error"),
     };
     let code = response.status().as_u16();
-    let headers = response.headers();
+    let headers = response.headers().clone();
     let mut details = None;
-    let outcome = if code == 200
-        && !headers
-            .get("cf-mitigated")
-            .is_some_and(|value| value == "challenge")
-    {
+    let challenged = headers
+        .get("cf-mitigated")
+        .is_some_and(|value| value == "challenge");
+    let mut outcome = status_outcome(site, username, code, &headers);
+    if !challenged && (code == 200 || site.explains(code)) {
         let content_type = headers
             .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned);
+            .and_then(|value| value.to_str().ok());
         let mut bytes = Vec::new();
-        match response
-            .take(body_limit(platform) + 1)
-            .read_to_end(&mut bytes)
-        {
-            Ok(_) => {
-                let outcome = decode_response(platform, username, content_type.as_deref(), &bytes);
+        match response.take(site.body_limit() + 1).read_to_end(&mut bytes) {
+            Ok(_) if code == 200 => {
+                outcome = decode_response(site, username, content_type, &bytes);
                 if outcome == "match" {
-                    details = matched_details(platform, &bytes);
+                    details = matched_details(site, &bytes);
                 }
-                outcome
             }
-            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => "request_timeout",
-            Err(_) => "network_error",
+            Ok(_) => {
+                if let Some(stated) = serde_json::from_slice(&bytes)
+                    .ok()
+                    .and_then(|body| site.stated_outcome(code, &body))
+                {
+                    outcome = stated;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+                outcome = "request_timeout";
+            }
+            Err(_) => outcome = "network_error",
         }
-    } else {
-        status_outcome(platform, username, code, headers)
-    };
-    (outcome, Some(code), details)
+    }
+    let wait = matches!(outcome, "rate_limited" | "unavailable")
+        .then(|| requested_wait(&headers, clock::unix()))
+        .flatten();
+    Probe {
+        outcome,
+        code: Some(code),
+        details,
+        wait,
+    }
+}
+
+/// Sleeps in short steps so Cancel stays responsive. Returns false when cancelled.
+fn pause(seconds: u64, cancel: &AtomicBool) -> bool {
+    let until = Instant::now() + Duration::from_secs(seconds);
+    while Instant::now() < until {
+        if cancel.load(Ordering::Relaxed) {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    !cancel.load(Ordering::Relaxed)
+}
+
+/// Checks one site, one request at a time, for the whole search.
+struct Visitor<'a> {
+    site: &'static Site,
+    cancel: &'a AtomicBool,
+    send: &'a dyn Fn(&str) -> Probe,
+    /// Set after the site keeps asking for a pause: no more requests before then.
+    closed_until: Option<Instant>,
+    /// Outcome of asking the site about a made-up username.
+    control: Option<&'static str>,
+}
+
+impl Visitor<'_> {
+    /// Repeats a request once if the site named an acceptable pause.
+    fn ask(&mut self, username: &str) -> Probe {
+        if !self.site.valid(username) {
+            return Probe::without_response("unsupported_username");
+        }
+        if let Some(until) = self.closed_until {
+            let left = until.saturating_duration_since(Instant::now()).as_secs();
+            if left > 0 {
+                return Probe {
+                    wait: Some(left),
+                    ..Probe::without_response("rate_limited")
+                };
+            }
+        }
+        let mut probe = (self.send)(username);
+        if let Some(wait) = probe.wait
+            && wait <= MAX_WAIT_SECONDS
+            && pause(wait, self.cancel)
+        {
+            probe = (self.send)(username);
+        }
+        self.closed_until = probe
+            .wait
+            .and_then(|wait| Instant::now().checked_add(Duration::from_secs(wait)));
+        probe
+    }
+
+    fn check(&mut self, username: &str) -> (Value, Option<Value>) {
+        let site = self.site;
+        let started = Instant::now();
+        let checked_at = clock::now();
+        let mut probe = self.ask(username);
+        let mut check = json!({"platform":site.name,"username":username,
+            "checked_at":checked_at,"source_url":site.endpoint_text(username)});
+        if probe.outcome == "match" {
+            // A site that also claims a made-up name cannot support this match.
+            let control = match self.control {
+                Some(control) => control,
+                None => {
+                    let control = match self.ask(&site.control(&made_up_name())).outcome {
+                        "match" => "failed",
+                        "not_found" => "passed",
+                        _ => "unclear",
+                    };
+                    // An unclear answer may be temporary, so ask again for the next match.
+                    if control != "unclear" {
+                        self.control = Some(control);
+                    }
+                    control
+                }
+            };
+            check["control"] = json!(control);
+            if control == "failed" {
+                probe.outcome = "indeterminate";
+                check["reliability_reason"] = json!("matched_made_up_username");
+            }
+        }
+        check["outcome"] = json!(probe.outcome);
+        check["http_status"] = json!(probe.code);
+        check["elapsed_seconds"] = json!(started.elapsed().as_secs_f64());
+        if let Some(wait) = probe.wait {
+            check["retry_after_seconds"] = json!(wait);
+        }
+        let profile = (probe.outcome == "match").then(|| {
+            json!({"platform":site.name,"username":username,
+                "url":site.profile(username),"details":probe.details})
+        });
+        (check, profile)
+    }
+}
+
+/// A random name that nobody is expected to have registered.
+fn made_up_name() -> String {
+    use std::hash::{BuildHasher, Hasher, RandomState};
+    let mut value = RandomState::new().build_hasher().finish();
+    let mut name = String::from("zq");
+    for _ in 0..12 {
+        name.push(char::from(
+            b"abcdefghijkmnpqrstuvwxyz23456789"[(value % 32) as usize],
+        ));
+        value /= 32;
+    }
+    name
 }
 
 /// Inspect one supplied response artifact. This never requests a remote resource.
@@ -771,10 +544,7 @@ pub(crate) fn review_capture(capture: &Value) -> Result<Value, String> {
             .ok_or_else(|| format!("Missing {name}."))
     };
     let platform_name = field("platform")?;
-    let platform = PLATFORMS
-        .iter()
-        .copied()
-        .find(|platform| platform.name().eq_ignore_ascii_case(platform_name));
+    let platform = sites::find(platform_name);
     let extra = crate::offline_sources::PROVIDERS
         .iter()
         .copied()
@@ -782,7 +552,7 @@ pub(crate) fn review_capture(capture: &Value) -> Result<Value, String> {
     let source = Url::parse(field("source_url")?).map_err(|_| "Invalid response source URL.")?;
     let identifier = if let Some(platform) = platform {
         let username = field("username")?;
-        if !platform_valid(platform, username) || source != platform.endpoint(username) {
+        if !platform.valid(username) || source != platform.endpoint(username) {
             return Err("Source URL must match the exact supported native response endpoint, with credentials removed.".into());
         }
         username
@@ -801,7 +571,7 @@ pub(crate) fn review_capture(capture: &Value) -> Result<Value, String> {
         .ok_or("Missing or invalid HTTP status.")? as u16;
     let content_type = field("content_type")?;
     let body = field("body")?;
-    if body.len() as u64 > platform.map_or(MAX_RESPONSE_BYTES, body_limit) {
+    if body.len() as u64 > platform.map_or(MAX_RESPONSE_BYTES, Site::body_limit) {
         return Err("Response body exceeds the native size limit.".into());
     }
     let mut headers = reqwest::header::HeaderMap::new();
@@ -823,6 +593,13 @@ pub(crate) fn review_capture(capture: &Value) -> Result<Value, String> {
     let outcome = if let Some(platform) = platform {
         if status == 200 && !challenge {
             decode_response(platform, identifier, Some(content_type), body.as_bytes())
+        } else if !challenge
+            && platform.explains(status)
+            && let Some(stated) = serde_json::from_str(body)
+                .ok()
+                .and_then(|body| platform.stated_outcome(status, &body))
+        {
+            stated
         } else {
             status_outcome(platform, identifier, status, &headers)
         }
@@ -858,13 +635,14 @@ pub(crate) fn review_capture(capture: &Value) -> Result<Value, String> {
     )
 }
 
-fn synthetic_capture(platform: Platform, username: &str, content_type: &str, body: &str) -> Value {
-    json!({"platform":platform.name(),"username":username,"source_url":platform.endpoint(username).as_str(),"http_status":200,"content_type":content_type,"body":body})
+fn synthetic_capture(platform: &str, username: &str, content_type: &str, body: &str) -> Value {
+    let source = sites::find(platform).map(|site| site.endpoint_text(username));
+    json!({"platform":platform,"username":username,"source_url":source,"http_status":200,"content_type":content_type,"body":body})
 }
 
 pub(crate) fn sample_capture() -> Value {
     synthetic_capture(
-        Platform::GitHub,
+        "GitHub",
         "fixture-account",
         "application/json",
         r#"{"login":"fixture-account","id":123}"#,
@@ -896,7 +674,7 @@ pub(crate) fn fixture_report() -> Result<Value, String> {
         (
             "missing stable account ID",
             synthetic_capture(
-                Platform::GitHub,
+                "GitHub",
                 user,
                 "application/json",
                 r#"{"login":"fixture-account"}"#,
@@ -906,7 +684,7 @@ pub(crate) fn fixture_report() -> Result<Value, String> {
         (
             "wrong media type",
             synthetic_capture(
-                Platform::GitHub,
+                "GitHub",
                 user,
                 "text/plain",
                 r#"{"login":"fixture-account","id":123}"#,
@@ -916,7 +694,7 @@ pub(crate) fn fixture_report() -> Result<Value, String> {
         (
             "single exact API row",
             synthetic_capture(
-                Platform::GitLab,
+                "GitLab",
                 user,
                 "application/json",
                 r#"[{"username":"fixture-account","id":123}]"#,
@@ -926,7 +704,7 @@ pub(crate) fn fixture_report() -> Result<Value, String> {
         (
             "ambiguous API rows",
             synthetic_capture(
-                Platform::GitLab,
+                "GitLab",
                 user,
                 "application/json",
                 r#"[{"username":"fixture-account","id":123},{"username":"other-fixture","id":999}]"#,
@@ -935,48 +713,38 @@ pub(crate) fn fixture_report() -> Result<Value, String> {
         ),
         (
             "explicit empty API results",
-            synthetic_capture(Platform::GitLab, user, "application/json", "[]"),
+            synthetic_capture("GitLab", user, "application/json", "[]"),
             "not_found",
         ),
         (
             "Twitch profile evidence",
-            synthetic_capture(Platform::Twitch, "fixture_account", "text/html", twitch),
+            synthetic_capture("Twitch", "fixture_account", "text/html", twitch),
             "match",
         ),
         (
             "conflicting Twitch URLs",
-            synthetic_capture(
-                Platform::Twitch,
-                "fixture_account",
-                "text/html",
-                &twitch_conflict,
-            ),
+            synthetic_capture("Twitch", "fixture_account", "text/html", &twitch_conflict),
             "indeterminate",
         ),
         (
             "Spotify canonical evidence",
-            synthetic_capture(Platform::Spotify, user, "text/html", spotify),
+            synthetic_capture("Spotify", user, "text/html", spotify),
             "match",
         ),
         (
             "conflicting canonical links",
-            synthetic_capture(Platform::Spotify, user, "text/html", &spotify_conflict),
+            synthetic_capture("Spotify", user, "text/html", &spotify_conflict),
             "indeterminate",
         ),
         (
             "Instagram structural evidence",
-            synthetic_capture(
-                Platform::Instagram,
-                "fixture_account",
-                "text/html",
-                instagram,
-            ),
+            synthetic_capture("Instagram", "fixture_account", "text/html", instagram),
             "match",
         ),
         (
             "conflicting Instagram metadata",
             synthetic_capture(
-                Platform::Instagram,
+                "Instagram",
                 "fixture_account",
                 "text/html",
                 &instagram_conflict,
@@ -985,24 +753,19 @@ pub(crate) fn fixture_report() -> Result<Value, String> {
         ),
         (
             "TikTok exact payload",
-            synthetic_capture(Platform::TikTok, "fixture_account", "text/html", tiktok),
+            synthetic_capture("TikTok", "fixture_account", "text/html", tiktok),
             "match",
         ),
         (
             "duplicate TikTok payloads",
-            synthetic_capture(
-                Platform::TikTok,
-                "fixture_account",
-                "text/html",
-                &tiktok_duplicate,
-            ),
+            synthetic_capture("TikTok", "fixture_account", "text/html", &tiktok_duplicate),
             "indeterminate",
         ),
         ("challenge status header", challenge, "blocked"),
         (
             "challenge page",
             synthetic_capture(
-                Platform::GitHub,
+                "GitHub",
                 user,
                 "text/html",
                 "<title>Just a moment...</title>",
@@ -1013,7 +776,7 @@ pub(crate) fn fixture_report() -> Result<Value, String> {
         (
             "soft rate limit",
             synthetic_capture(
-                Platform::GitHub,
+                "GitHub",
                 user,
                 "text/html",
                 "<title>Too Many Requests</title>",
@@ -1047,37 +810,44 @@ pub(crate) fn fixture_report() -> Result<Value, String> {
     )
 }
 
-pub fn search(request: &SearchRequest, cancel: &AtomicBool) -> Result<Value, String> {
-    search_catalog(request, cancel, &PLATFORMS)
+/// Receives each check, and the profile when it matched, as soon as it is known.
+pub type Emit<'a> = &'a (dyn Fn(&Value, Option<&Value>) + Sync);
+
+pub fn search(request: &SearchRequest, cancel: &AtomicBool, emit: Emit) -> Result<Value, String> {
+    search_catalog(request, cancel, sites::all().iter().collect(), emit)
 }
 
-pub fn supplemental_search(request: &SearchRequest, cancel: &AtomicBool) -> Result<Value, String> {
-    search_catalog(request, cancel, &API_PLATFORMS)
+pub fn supplemental_search(
+    request: &SearchRequest,
+    cancel: &AtomicBool,
+    emit: Emit,
+) -> Result<Value, String> {
+    search_catalog(request, cancel, supplemental_sites(), emit)
 }
 
 fn search_catalog(
     request: &SearchRequest,
     cancel: &AtomicBool,
-    platforms: &[Platform],
+    catalog: Vec<&'static Site>,
+    emit: Emit,
 ) -> Result<Value, String> {
-    let selected: Vec<_> = platforms
-        .iter()
-        .copied()
-        .filter(|platform| {
-            request.platforms.is_empty()
-                || request
-                    .platforms
-                    .iter()
-                    .any(|requested| requested.eq_ignore_ascii_case(platform.name()))
-        })
-        .collect();
-    if request.platforms.iter().any(|requested| {
-        !selected
+    let requested = |site: &Site| {
+        request
+            .platforms
             .iter()
-            .any(|platform| requested.eq_ignore_ascii_case(platform.name()))
+            .any(|name| name.eq_ignore_ascii_case(&site.name))
+    };
+    if request.platforms.iter().any(|name| {
+        !catalog
+            .iter()
+            .any(|site| name.eq_ignore_ascii_case(&site.name))
     }) {
         return Err("Selected platform is unsupported by this engine.".into());
     }
+    let selected: Vec<_> = catalog
+        .into_iter()
+        .filter(|site| request.platforms.is_empty() || requested(site))
+        .collect();
     let timeout = u64::from(request.timeout_seconds).max(1);
     let client = Client::builder()
         .user_agent(concat!("Vidocq/", env!("CARGO_PKG_VERSION")))
@@ -1087,51 +857,153 @@ fn search_catalog(
         .build()
         .map_err(|error| error.to_string())?;
 
-    let mut profiles = Vec::new();
-    let mut checks = Vec::new();
-    let mut unavailable = 0;
-    for username in &request.usernames {
-        if cancel.load(Ordering::Relaxed) {
-            return Err("Search cancelled.".into());
-        }
-        thread::scope(|scope| {
-            let handles: Vec<_> = selected
-                .iter()
-                .map(|&platform| {
-                    let client = &client;
-                    scope.spawn(move || {
-                        let started = Instant::now();
-                        let checked_at = clock::now();
-                        let result = probe(client, platform, username);
-                        (platform, result, checked_at, started.elapsed())
-                    })
+    // Each site gets its own thread, so a slow site never holds up the others.
+    let results = thread::scope(|scope| {
+        let handles: Vec<_> = selected
+            .into_iter()
+            .map(|site| {
+                let client = &client;
+                scope.spawn(move || {
+                    let send = |username: &str| probe(client, site, username);
+                    let mut visitor = Visitor {
+                        site,
+                        cancel,
+                        send: &send,
+                        closed_until: None,
+                        control: None,
+                    };
+                    let mut found = Vec::new();
+                    for username in &request.usernames {
+                        if cancel.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let result = visitor.check(username);
+                        // A check interrupted by Cancel has not really been answered.
+                        if cancel.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        emit(&result.0, result.1.as_ref());
+                        found.push(result);
+                    }
+                    found
                 })
-                .collect();
-            for handle in handles {
-                let (platform, (outcome, code, details), checked_at, elapsed) =
-                    handle.join().map_err(|_| "Native check failed.")?;
-                checks.push(json!({"platform":platform.name(),"username":username,
-                    "outcome":outcome,"http_status":code,"elapsed_seconds":elapsed.as_secs_f64(),
-                    "checked_at":checked_at,"source_url":platform.endpoint(username).as_str()}));
-                if outcome == "match" {
-                    profiles.push(json!({"platform":platform.name(),"username":username,
-                        "url":platform.profile(username),"details":details}));
-                } else if outcome != "not_found" {
-                    unavailable += 1;
-                }
-            }
-            Ok::<_, &str>(())
-        })?;
-    }
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().map_err(|_| "Native check failed."))
+            .collect::<Result<Vec<_>, _>>()
+    })?;
     if cancel.load(Ordering::Relaxed) {
         return Err("Search cancelled.".into());
     }
+    let (checks, profiles): (Vec<_>, Vec<_>) = results.into_iter().flatten().unzip();
+    let profiles: Vec<_> = profiles.into_iter().flatten().collect();
+    let unavailable = checks
+        .iter()
+        .filter(|check| !matches!(check["outcome"].as_str(), Some("match" | "not_found")))
+        .count();
     Ok(json!({"profiles":profiles,"checks":checks,"unavailable":unavailable}))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+
+    fn site(name: &str) -> &'static Site {
+        sites::find(name).unwrap()
+    }
+
+    fn answer(outcome: &'static str, wait: Option<u64>) -> Probe {
+        Probe {
+            wait,
+            ..Probe::without_response(outcome)
+        }
+    }
+
+    /// Runs checks against scripted answers and returns them with the names asked for.
+    fn visit(names: &[&str], reply: &dyn Fn(usize, &str) -> Probe) -> (Vec<Value>, Vec<String>) {
+        let asked = RefCell::new(Vec::new());
+        let send = |name: &str| {
+            asked.borrow_mut().push(name.to_owned());
+            reply(asked.borrow().len(), name)
+        };
+        let cancel = AtomicBool::new(false);
+        let mut visitor = Visitor {
+            site: site("GitHub"),
+            cancel: &cancel,
+            send: &send,
+            closed_until: None,
+            control: None,
+        };
+        let checks = names.iter().map(|name| visitor.check(name).0).collect();
+        (checks, asked.into_inner())
+    }
+
+    #[test]
+    fn a_site_that_claims_made_up_names_is_not_believed() {
+        let (checks, asked) = visit(&["one", "two"], &|_, _| answer("match", None));
+        assert!(
+            checks
+                .iter()
+                .all(|check| check["outcome"] == "indeterminate"
+                    && check["reliability_reason"] == "matched_made_up_username")
+        );
+        assert_eq!(asked.len(), 3, "the made-up name is asked once");
+
+        let (checks, _) = visit(&["one"], &|_, name| {
+            answer(if name == "one" { "match" } else { "not_found" }, None)
+        });
+        assert_eq!(checks[0]["outcome"], "match");
+        assert_eq!(checks[0]["control"], "passed");
+        let (checks, _) = visit(&["one"], &|_, name| {
+            answer(if name == "one" { "match" } else { "blocked" }, None)
+        });
+        assert_eq!(checks[0]["outcome"], "match");
+        assert_eq!(checks[0]["control"], "unclear");
+        assert_ne!(made_up_name(), made_up_name());
+    }
+
+    #[test]
+    fn requested_pauses_are_honored_once_then_the_site_is_left_alone() {
+        let (checks, asked) = visit(&["one"], &|count, _| {
+            if count == 1 {
+                answer("rate_limited", Some(0))
+            } else {
+                answer("not_found", None)
+            }
+        });
+        assert_eq!(checks[0]["outcome"], "not_found");
+        assert_eq!(asked, ["one", "one"]);
+
+        let (checks, asked) = visit(&["one", "two"], &|_, _| answer("rate_limited", Some(3_000)));
+        assert_eq!(
+            asked,
+            ["one"],
+            "a long pause is reported instead of waited out"
+        );
+        assert_eq!(checks[1]["outcome"], "rate_limited");
+        assert!(checks[1]["retry_after_seconds"].as_u64().unwrap() > 2_900);
+
+        let mut headers = HeaderMap::new();
+        assert_eq!(requested_wait(&headers, 1_000), None);
+        headers.insert("x-ratelimit-reset", "1060".parse().unwrap());
+        assert_eq!(requested_wait(&headers, 1_000), Some(60));
+        headers.insert("retry-after", "5".parse().unwrap());
+        assert_eq!(requested_wait(&headers, 1_000), Some(5));
+    }
+
+    #[test]
+    fn youtube_requires_the_requested_handle() {
+        let page = r#"<meta property="og:url" content="https://www.youtube.com/channel/UCabcdefghijklmnopqrstuv"><script>{"vanityChannelUrl":"http://www.youtube.com/@Fixture"}</script>"#;
+        assert_eq!(youtube_outcome("fixture", page), "match");
+        assert_eq!(youtube_outcome("other", page), "indeterminate");
+        assert_eq!(
+            youtube_outcome("fixture", "<title>Before you continue</title>"),
+            "indeterminate"
+        );
+    }
 
     #[test]
     fn response_fixture_and_source_binding() {
@@ -1151,9 +1023,9 @@ mod tests {
     #[test]
     fn public_profiles_require_exact_structural_evidence() {
         for (platform, url) in [
-            (Platform::Twitch, "https://www.twitch.tv/example"),
-            (Platform::Spotify, "https://open.spotify.com/user/example"),
-            (Platform::Vsco, "https://vsco.co/example/gallery"),
+            (site("Twitch"), "https://www.twitch.tv/example"),
+            (site("Spotify"), "https://open.spotify.com/user/example"),
+            (site("VSCO"), "https://vsco.co/example/gallery"),
         ] {
             let html = format!(
                 r#"<meta property="og:type" content="profile">
@@ -1181,63 +1053,63 @@ mod tests {
     #[test]
     fn new_api_checks_validate_returned_identifiers() {
         assert_eq!(
-            Platform::Bluesky.decode(
+            site("Bluesky").decode(
                 "example.test",
                 &json!({"handle":"example.test", "did":"did:plc:fixture"})
             ),
             "match"
         );
         assert_eq!(
-            Platform::Bluesky.decode(
+            site("Bluesky").decode(
                 "example.test",
                 &json!({"handle":"other.test", "did":"did:plc:fixture"})
             ),
             "indeterminate"
         );
-        assert!(!platform_valid(Platform::Bluesky, "example"));
-        assert!(platform_valid(Platform::Bluesky, "example.test"));
+        assert!(!site("Bluesky").valid("example"));
+        assert!(site("Bluesky").valid("example.test"));
         assert_eq!(
-            Platform::X.decode(
+            site("X").decode(
                 "fixture",
                 &json!({"data":{"username":"fixture","id":"123"}})
             ),
             "match"
         );
         assert_eq!(
-            Platform::X.decode("fixture", &json!({"data":{"username":"other","id":"123"}})),
+            site("X").decode("fixture", &json!({"data":{"username":"other","id":"123"}})),
             "indeterminate"
         );
         assert_eq!(
-            Platform::LastFm.decode("fixture", &json!({"error":10})),
+            site("Last.fm").decode("fixture", &json!({"error":10})),
             "authentication_required"
         );
         assert_eq!(
-            Platform::LastFm.decode("fixture", &json!({"error":29})),
+            site("Last.fm").decode("fixture", &json!({"error":29})),
             "rate_limited"
         );
         assert_eq!(
-            Platform::LastFm.decode(
+            site("Last.fm").decode(
                 "fixture",
                 &json!({"user":{"name":"fixture","url":"https://www.last.fm/user/fixture"}})
             ),
             "match"
         );
         assert_eq!(
-            Platform::Steam.decode(
+            site("Steam").decode(
                 "fixture",
                 &json!({"response":{"success":1,"steamid":"12345678901234567"}})
             ),
             "match"
         );
         assert_eq!(
-            Platform::Steam.decode(
+            site("Steam").decode(
                 "fixture",
                 &json!({"response":{"success":42,"message":"No match"}})
             ),
             "not_found"
         );
         assert_eq!(
-            Platform::Steam.decode(
+            site("Steam").decode(
                 "fixture",
                 &json!({"response":{"success":1,"steamid":"invalid"}})
             ),
@@ -1278,33 +1150,33 @@ mod tests {
     #[test]
     fn only_exact_platform_identities_count() {
         assert_eq!(
-            Platform::GitHub.decode("Example", &json!({"login":"example", "id":7})),
+            site("GitHub").decode("Example", &json!({"login":"example", "id":7})),
             "match"
         );
         assert_eq!(
-            Platform::GitHub.decode("Example", &json!({"login":"different"})),
+            site("GitHub").decode("Example", &json!({"login":"different"})),
             "indeterminate"
         );
-        assert_eq!(Platform::GitLab.decode("Example", &json!([])), "not_found");
+        assert_eq!(site("GitLab").decode("Example", &json!([])), "not_found");
         assert_eq!(
-            Platform::GitLab.decode("Example", &json!([{"username":"example2"}])),
-            "indeterminate"
-        );
-        assert_eq!(
-            Platform::HackerNews.decode("Example", &json!({"id":"example"})),
+            site("GitLab").decode("Example", &json!([{"username":"example2"}])),
             "indeterminate"
         );
         assert_eq!(
-            Platform::HackerNews.decode("Example", &Value::Null),
+            site("Hacker News").decode("Example", &json!({"id":"example"})),
+            "indeterminate"
+        );
+        assert_eq!(
+            site("Hacker News").decode("Example", &Value::Null),
             "not_found"
         );
-        assert!(!valid("example/other"));
-        assert!(!valid(".."));
+        assert!(!site("GitHub").valid("example/other"));
+        assert!(!site("GitHub").valid(".."));
     }
 
     #[test]
     fn supplemental_apis_require_exact_returned_account_identifiers() {
-        for platform in [Platform::Codeberg, Platform::Gitea] {
+        for platform in [site("Codeberg"), site("Gitea")] {
             assert_eq!(
                 platform.decode("Fixture", &json!({"login":"fixture","id":7})),
                 "match"
@@ -1319,36 +1191,36 @@ mod tests {
             );
         }
         assert_eq!(
-            Platform::DevCommunity.decode("Fixture", &json!({"username":"fixture","id":9})),
+            site("DEV Community").decode("Fixture", &json!({"username":"fixture","id":9})),
             "match"
         );
         assert_eq!(
-            Platform::DevCommunity.decode("Fixture", &json!({"username":"other","id":9})),
+            site("DEV Community").decode("Fixture", &json!({"username":"other","id":9})),
             "indeterminate"
         );
         assert_eq!(
-            Platform::Wikipedia.decode(
+            site("Wikipedia").decode(
                 "Fixture",
                 &json!({"query":{"users":[{"name":"Fixture","userid":42}]}})
             ),
             "match"
         );
         assert_eq!(
-            Platform::Wikipedia.decode(
+            site("Wikipedia").decode(
                 "Fixture",
                 &json!({"query":{"users":[{"name":"Fixture","missing":""}]}})
             ),
             "not_found"
         );
         assert_eq!(
-            Platform::Wikipedia.decode(
+            site("Wikipedia").decode(
                 "Fixture",
                 &json!({"query":{"users":[{"name":"Fixture","invalid":""}]}})
             ),
             "unsupported_username"
         );
         assert_eq!(
-            Platform::Wikipedia.decode(
+            site("Wikipedia").decode(
                 "Fixture",
                 &json!({"query":{"users":[{"name":"Other","userid":42}]}})
             ),

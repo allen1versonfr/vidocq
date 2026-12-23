@@ -68,7 +68,7 @@ pub fn verify_catalogs(sherlock_health: &Value) -> Result<(), String> {
         return Err("Default Sherlock platform checkboxes failed validation.".into());
     }
     let native = PlatformPicker::new();
-    if native.selected(Engine::Native).len() != 16 {
+    if native.selected(Engine::Native).len() < 16 {
         return Err("Native platform catalog failed validation.".into());
     }
     if native.selected(Engine::Supplemental).len() != 4 {

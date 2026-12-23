@@ -15,6 +15,7 @@ mod fixture_feedback;
 mod fixture_runner;
 mod history;
 mod investigation;
+mod leads;
 mod native;
 mod offline_sources;
 mod phone;
@@ -22,6 +23,7 @@ mod platforms;
 mod profile_details;
 mod reliability;
 mod results;
+mod sites;
 mod supplied_evidence;
 mod updater;
 mod variants;
@@ -89,6 +91,9 @@ impl Engine {
     }
 }
 
+/// Receives the results of a search piece by piece.
+type Live<'a> = &'a (dyn Fn(SearchOutput) + Sync);
+
 struct SearchOutput {
     rows: Vec<Value>,
     unavailable: u64,
@@ -104,11 +109,19 @@ fn search(
     fixture: bool,
     variant_mode: variants::Mode,
     calibration: Option<&reliability::Calibration>,
+    live: Live,
 ) -> Result<SearchOutput, String> {
     let plan = variants::plan(&request.usernames, variant_mode);
     let mut query = request.clone();
-    query.usernames = plan.usernames;
-    let mut reply = match engine {
+    query.usernames = plan.usernames.clone();
+    let emit = |check: &Value, profile: Option<&Value>| {
+        let profiles: Vec<_> = profile.into_iter().collect();
+        let reply = json!({"profiles":profiles,"checks":[check],"unavailable":0});
+        if let Ok(output) = finish_reply(engine, &plan, calibration, reply) {
+            live(output);
+        }
+    };
+    let reply = match engine {
         Engine::Sherlock => {
             let mut input = serde_json::to_value(&query).map_err(|error| error.to_string())?;
             input["fixture"] = json!(fixture);
@@ -116,11 +129,20 @@ fn search(
             let budget = Duration::from_secs(
                 30 + u64::from(request.timeout_seconds) * query.usernames.len() as u64,
             );
-            worker::run(input, cancel, budget)?
+            worker::run_streaming(input, cancel, budget, &emit)?
         }
-        Engine::Native => native::search(&query, cancel)?,
-        Engine::Supplemental => native::supplemental_search(&query, cancel)?,
+        Engine::Native => native::search(&query, cancel, &emit)?,
+        Engine::Supplemental => native::supplemental_search(&query, cancel, &emit)?,
     };
+    finish_reply(engine, &plan, calibration, reply)
+}
+
+fn finish_reply(
+    engine: Engine,
+    plan: &variants::HandlePlan,
+    calibration: Option<&reliability::Calibration>,
+    mut reply: Value,
+) -> Result<SearchOutput, String> {
     if let Some(calibration) = calibration {
         if engine != Engine::Sherlock {
             return Err("Calibration applies to Sherlock only.".into());
@@ -205,6 +227,7 @@ fn smoke(report: &Path) -> Result<(), String> {
         true,
         variants::Mode::Off,
         None,
+        &|_| {},
     )?;
     if rows.len() != 1
         || rows[0]["profile"]["url"] != "https://www.github.com/vidocqfixture"
@@ -252,8 +275,9 @@ fn smoke(report: &Path) -> Result<(), String> {
         request: request.clone(),
         variants: variants::Mode::Off,
         calibration: None,
+        linked_from: None,
     };
-    let combined = investigation::run(&[job], &stop, true)?.output;
+    let combined = investigation::run(&[job], &stop, true, &|_| {})?.output;
     if combined.rows.len() != 1
         || combined.checks.len() != 1
         || combined.checks[0]["engine"] != "sherlock"
@@ -275,6 +299,7 @@ fn smoke(report: &Path) -> Result<(), String> {
         true,
         variants::Mode::Conservative,
         None,
+        &|_| {},
     )?;
     if !variant.rows.iter().any(|row| {
         row["profile"]["username"] == "samplename42"
@@ -296,6 +321,7 @@ fn smoke(report: &Path) -> Result<(), String> {
         true,
         variants::Mode::Expanded,
         None,
+        &|_| {},
     )?;
     if !expanded.rows.iter().any(|row| {
         row["profile"]["username"] == "Camel-Case"
@@ -352,16 +378,30 @@ enum Page {
     Association,
 }
 
-type SearchResult = Result<investigation::Outcome, String>;
+enum Message {
+    /// Finished checks while the search is still running.
+    Progress(SearchOutput),
+    Done(Result<investigation::Outcome, String>),
+}
+
+/// Where the answers of a task belong.
+#[derive(Clone, Copy, PartialEq)]
+enum Target {
+    NewSearch,
+    /// Adds to a search already on record: a retry or a followed link.
+    Existing(Option<i64>),
+}
 
 struct Task {
     started: Instant,
     engine: String,
     query: String,
-    /// Set for a retry: the saved search that receives the new answers.
-    retry: Option<Option<i64>>,
+    target: Target,
+    jobs: Vec<investigation::Job>,
+    planned: usize,
+    done: usize,
     cancel: Arc<AtomicBool>,
-    message: mpsc::Receiver<SearchResult>,
+    message: mpsc::Receiver<Message>,
     thread: thread::JoinHandle<()>,
 }
 
@@ -502,10 +542,16 @@ impl App {
                 } else {
                     variants::Mode::Conservative
                 },
+
                 calibration: calibration.clone().filter(|_| engine == Engine::Sherlock),
+                linked_from: None,
             })
             .collect();
-        self.launch(ctx, jobs, usernames.join(", "), None);
+        if let Err(error) = self.results.begin(self.db.as_ref()) {
+            self.status = error;
+        }
+        self.page = Page::Results;
+        self.launch(ctx, jobs, usernames.join(", "), Target::NewSearch);
     }
 
     fn engines(&self) -> Vec<Engine> {
@@ -537,10 +583,27 @@ impl App {
                     calibration.as_ref(),
                 );
                 let record = self.results.record();
-                self.launch(ctx, jobs, String::new(), Some(record));
+                self.launch(ctx, jobs, String::new(), Target::Existing(record));
             }
             Err(error) => self.status = error,
         }
+    }
+
+    /// Looks up one account that a matched profile links to.
+    fn follow(&mut self, ctx: &egui::Context, lead: leads::Lead) {
+        let job = investigation::Job {
+            engine: Engine::Native,
+            request: SearchRequest {
+                usernames: vec![lead.username],
+                platforms: vec![lead.platform],
+                timeout_seconds: self.timeout,
+            },
+            variants: variants::Mode::Off,
+            calibration: None,
+            linked_from: Some(lead.source),
+        };
+        let record = self.results.record();
+        self.launch(ctx, vec![job], String::new(), Target::Existing(record));
     }
 
     fn launch(
@@ -548,7 +611,7 @@ impl App {
         ctx: &egui::Context,
         jobs: Vec<investigation::Job>,
         query: String,
-        retry: Option<Option<i64>>,
+        target: Target,
     ) {
         let mut names: Vec<_> = jobs.iter().map(|job| job.engine.name()).collect();
         names.dedup();
@@ -557,15 +620,24 @@ impl App {
         let thread_cancel = Arc::clone(&cancel);
         let (sender, message) = mpsc::channel();
         let repaint = ctx.clone();
+        let planned = jobs.iter().map(investigation::planned_checks).sum();
+        let thread_jobs = jobs.clone();
         let thread = thread::spawn(move || {
-            let _ = sender.send(investigation::run(&jobs, &thread_cancel, false));
+            let result = investigation::run(&thread_jobs, &thread_cancel, false, &|output| {
+                let _ = sender.send(Message::Progress(output));
+                repaint.request_repaint();
+            });
+            let _ = sender.send(Message::Done(result));
             repaint.request_repaint();
         });
         self.task = Some(Task {
             started: Instant::now(),
             engine,
             query,
-            retry,
+            target,
+            jobs,
+            planned,
+            done: 0,
             cancel,
             message,
             thread,
@@ -574,13 +646,23 @@ impl App {
     }
 
     fn receive(&mut self) {
-        let Some(task) = &self.task else {
+        let Some(task) = &mut self.task else {
             return;
         };
-        let result = match task.message.try_recv() {
-            Ok(result) => result,
-            Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => Err("Search task ended unexpectedly.".into()),
+        let result = loop {
+            match task.message.try_recv() {
+                Ok(Message::Progress(output)) => {
+                    task.done += output.checks.len();
+                    if task.target == Target::NewSearch {
+                        self.results.progress(output);
+                    }
+                }
+                Ok(Message::Done(result)) => break result,
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    break Err("Search task ended unexpectedly.".into());
+                }
+            }
         };
         let task = self.task.take().unwrap();
         let _ = task.thread.join();
@@ -596,17 +678,30 @@ impl App {
             Ok(outcome) => outcome,
             Err(error) => {
                 self.status = error;
+                if task.target == Target::NewSearch {
+                    // Keep what was already found, and list the rest as not checked.
+                    match self
+                        .results
+                        .keep_partial(self.db.as_ref(), &task.query, &task.jobs)
+                    {
+                        Ok(true) => self.status.push_str(" Finished checks were kept."),
+                        Ok(false) => {}
+                        Err(error) => self.status.push_str(&format!(" · {error}")),
+                    }
+                }
                 return;
             }
         };
         let (timed_out, unfinished) = (outcome.output.timed_out, outcome.output.unfinished);
-        let shown = match task.retry {
-            Some(record) => self
-                .results
-                .finish_retry(self.db.as_ref(), record, outcome.output),
-            None => self
-                .results
-                .show_new(self.db.as_ref(), &task.query, outcome.output),
+        let shown = match task.target {
+            Target::Existing(record) => {
+                self.results
+                    .finish_retry(self.db.as_ref(), record, outcome.output)
+            }
+            Target::NewSearch => {
+                self.results
+                    .show_new(self.db.as_ref(), &task.query, outcome.output)
+            }
         };
         self.status = self.results.summary();
         if timed_out {
@@ -615,9 +710,6 @@ impl App {
         }
         for problem in outcome.failures.into_iter().chain(shown.err()) {
             self.status.push_str(&format!(" · {problem}"));
-        }
-        if self.page == Page::Search {
-            self.page = Page::Results;
         }
     }
 }
@@ -676,7 +768,9 @@ impl eframe::App for App {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label(format!(
-                        "Searching · {:.1}s",
+                        "Searching · {} of {} checks · {:.1}s",
+                        task.done.min(task.planned),
+                        task.planned,
                         task.started.elapsed().as_secs_f32()
                     ));
                     if ui.button("Cancel").clicked() {
@@ -749,8 +843,10 @@ impl eframe::App for App {
                 }
             }); }
             Page::Results => {
-                if self.results.show(ui, self.task.is_some(), &mut self.status) {
-                    self.retry(ctx);
+                match self.results.show(ui, self.task.is_some(), &mut self.status) {
+                    Some(results::Action::Retry) => self.retry(ctx),
+                    Some(results::Action::Follow(lead)) => self.follow(ctx, lead),
+                    None => {}
                 }
             }
             Page::History => {

@@ -10,7 +10,7 @@ use reqwest::Url;
 use serde_json::{Value, json};
 use vidocq_core::{SearchRequest, same_profile};
 
-use super::{Engine, SearchOutput, reliability::Calibration, search, variants};
+use super::{Engine, Live, SearchOutput, reliability::Calibration, search, variants};
 
 #[derive(Clone)]
 pub struct Job {
@@ -18,6 +18,8 @@ pub struct Job {
     pub request: SearchRequest,
     pub variants: variants::Mode,
     pub calibration: Option<Calibration>,
+    /// The matched profile whose link led to this lookup.
+    pub linked_from: Option<String>,
 }
 
 pub struct Outcome {
@@ -40,15 +42,18 @@ fn platform_key(name: &str) -> String {
     if key == "twitter" { "x".into() } else { key }
 }
 
-fn account_key(value: &Value) -> (String, String) {
+pub fn account_key(value: &Value) -> (String, String) {
     (
         platform_key(text(value, "platform")),
         text(value, "username").to_owned(),
     )
 }
 
-pub fn describe(outcome: &str) -> &'static str {
-    match outcome {
+pub fn describe(check: &Value) -> &'static str {
+    if check.get("reliability_reason").is_some() {
+        return "The site says yes to made-up names too, so its answer means nothing";
+    }
+    match text(check, "outcome") {
         "blocked" => "The site blocked the check or asked for a login",
         "rate_limited" => "The site said to slow down",
         "network_error" => "Could not connect",
@@ -58,7 +63,7 @@ pub fn describe(outcome: &str) -> &'static str {
         "unsupported_username" => "This site does not allow usernames like this",
         "unsupported_method" => "The site refused this kind of check",
         "worker_error" => "The check crashed",
-        "unfinished" => "The search ran out of time first",
+        "unfinished" => "The search stopped before this check",
         "engine_failed" => "The engine could not run",
         _ => "The site's answer was unclear",
     }
@@ -75,6 +80,28 @@ pub fn retryable(check: &Value) -> bool {
             text(check, "outcome"),
             "authentication_required" | "unsupported_username" | "unsupported_method"
         )
+}
+
+pub fn planned_checks(job: &Job) -> usize {
+    variants::plan(&job.request.usernames, job.variants)
+        .usernames
+        .len()
+        * job.request.platforms.len()
+}
+
+/// Tagged placeholders for the checks a stopped search never got to.
+pub fn unfinished_checks(job: &Job, checks: &[Value]) -> Vec<Value> {
+    let engine = job.engine.source().name;
+    let own: Vec<_> = checks
+        .iter()
+        .filter(|check| text(check, "engine") == engine)
+        .cloned()
+        .collect();
+    let mut missing = missing_checks(job, &own, "unfinished");
+    for check in &mut missing {
+        check["engine"] = json!(engine);
+    }
+    missing
 }
 
 /// Placeholder checks for everything the job planned but never reported.
@@ -107,6 +134,7 @@ fn run_job(
     job: &Job,
     cancel: &AtomicBool,
     fixture: bool,
+    live: Live,
 ) -> Result<(SearchOutput, Option<String>), String> {
     let result = search(
         job.engine,
@@ -115,6 +143,10 @@ fn run_job(
         fixture,
         job.variants,
         job.calibration.as_ref(),
+        &|mut output| {
+            annotate(job, &mut output);
+            live(output);
+        },
     );
     let (mut output, failure) = match result {
         Ok(mut output) => {
@@ -135,8 +167,20 @@ fn run_job(
             (output, Some(format!("{}: {error}", job.engine.name())))
         }
     };
+    annotate(job, &mut output);
+    Ok((output, failure))
+}
+
+/// Adds the engine to each check and, to each match, when and how it was found.
+fn annotate(job: &Job, output: &mut SearchOutput) {
     for check in &mut output.checks {
         check["engine"] = json!(job.engine.source().name);
+    }
+    if let Some(source) = &job.linked_from {
+        for item in output.checks.iter_mut().chain(&mut output.rows) {
+            item["discovery_method"] = json!("linked_profile");
+            item["derived_from"] = json!([source]);
+        }
     }
     let matched: BTreeMap<_, _> = output
         .checks
@@ -151,14 +195,18 @@ fn run_job(
         row["evidence"] = json!([{
             "engine":check["engine"], "engine_version":job.engine.version(),
             "checked_at":check["checked_at"], "source_url":check["source_url"],
-            "http_status":check["http_status"]
+            "http_status":check["http_status"], "control":check["control"]
         }]);
     }
-    Ok((output, failure))
 }
 
 /// Engines run side by side; jobs for the same engine run one after another.
-pub fn run(jobs: &[Job], cancel: &AtomicBool, fixture: bool) -> Result<Outcome, String> {
+pub fn run(
+    jobs: &[Job],
+    cancel: &AtomicBool,
+    fixture: bool,
+    live: Live,
+) -> Result<Outcome, String> {
     let engines = [Engine::Native, Engine::Supplemental, Engine::Sherlock];
     let results = thread::scope(|scope| {
         let handles: Vec<_> = engines
@@ -167,7 +215,7 @@ pub fn run(jobs: &[Job], cancel: &AtomicBool, fixture: bool) -> Result<Outcome, 
                 scope.spawn(move || {
                     jobs.iter()
                         .filter(|job| job.engine == engine)
-                        .map(|job| run_job(job, cancel, fixture))
+                        .map(|job| run_job(job, cancel, fixture, live))
                         .collect::<Result<Vec<_>, _>>()
                 })
             })
@@ -209,7 +257,7 @@ pub fn run(jobs: &[Job], cancel: &AtomicBool, fixture: bool) -> Result<Outcome, 
     })
 }
 
-fn same_account(first: &Value, second: &Value) -> bool {
+pub fn same_account(first: &Value, second: &Value) -> bool {
     let (first, second) = (&first["profile"], &second["profile"]);
     account_key(first) == account_key(second)
         || matches!(
@@ -311,6 +359,7 @@ pub fn retry_jobs(
                 },
                 variants: variants::Mode::Off,
                 calibration: calibration.filter(|_| engine == Engine::Sherlock).cloned(),
+                linked_from: None,
             });
         }
     }
@@ -480,12 +529,16 @@ mod tests {
             },
             variants: variants::Mode::Off,
             calibration: None,
+            linked_from: None,
         };
         let cancel = AtomicBool::new(false);
-        let (output, failure) = run_job(&job, &cancel, false).unwrap();
+        let (output, failure) = run_job(&job, &cancel, false, &|_| {}).unwrap();
         assert!(failure.unwrap().starts_with("Native Rust: "));
         assert_eq!(output.checks[0]["outcome"], "engine_failed");
         assert!(retryable(&output.checks[0]));
-        assert!(run(&[job], &cancel, false).is_err());
+        assert_eq!(planned_checks(&job), 1);
+        assert_eq!(unfinished_checks(&job, &[])[0]["outcome"], "unfinished");
+        assert!(unfinished_checks(&job, &output.checks).is_empty());
+        assert!(run(&[job], &cancel, false, &|_| {}).is_err());
     }
 }

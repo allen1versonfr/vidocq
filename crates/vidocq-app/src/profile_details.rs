@@ -4,7 +4,10 @@ use reqwest::Url;
 use serde_json::Value;
 use vidocq_core::ProfileDetails;
 
-use crate::clock;
+use crate::{
+    clock,
+    sites::{JoinedFormat, Site},
+};
 
 const TEXT_LIMIT: usize = 500;
 const LINK_LIMIT: usize = 10;
@@ -54,7 +57,10 @@ fn link(value: &str) -> Option<Url> {
     }
     .ok()?;
     (matches!(url.scheme(), "http" | "https")
-        && url.host_str().is_some_and(|host| host.contains('.'))
+        && url.host_str().is_some_and(|host| {
+            host.rsplit_once('.')
+                .is_some_and(|(_, end)| end.len() > 1 && !end.bytes().all(|b| b.is_ascii_digit()))
+        })
         && url.username().is_empty()
         && url.password().is_none())
     .then_some(url)
@@ -71,8 +77,15 @@ fn account_link(prefix: &str, value: &Value) -> Option<Url> {
 }
 
 fn plain(html: &str) -> Option<String> {
-    let fragment = scraper::Html::parse_fragment(html);
-    text(&fragment.root_element().text().collect::<Vec<_>>().join(" "))
+    // Only block tags separate words; inline tags can split one word or address.
+    let spaced = html.replace("<p", " <p").replace("<br", " <br");
+    let fragment = scraper::Html::parse_fragment(&spaced);
+    let plain_text = fragment.root_element().text().collect::<String>();
+    // Wattpad escapes its markup twice.
+    if plain_text.contains("</") && plain_text.len() < html.len() {
+        return plain(&plain_text);
+    }
+    text(&plain_text)
 }
 
 fn html_links(html: &str) -> Vec<Url> {
@@ -92,10 +105,11 @@ fn joined(value: &Value) -> Option<String> {
     }
 }
 
-fn joined_unix(value: &Value) -> Option<String> {
+fn joined_unix(value: &Value, per_second: i64) -> Option<String> {
     value
         .as_i64()
         .or_else(|| value.as_str()?.parse().ok())
+        .map(|time| time / per_second)
         .filter(|seconds| (1..=32_503_680_000).contains(seconds))
         .map(clock::date)
 }
@@ -111,102 +125,73 @@ fn finish(mut details: ProfileDetails) -> Option<ProfileDetails> {
     (details != ProfileDetails::default()).then_some(details)
 }
 
-/// Fields from a structured API response. `platform` is the native engine's platform name.
-pub fn from_json(platform: &str, body: &Value) -> Option<ProfileDetails> {
-    let links = |values: &[&Value]| {
-        values
-            .iter()
-            .filter_map(|value| value.as_str().and_then(link))
-            .collect::<Vec<_>>()
+/// Every value a path reaches; a `*` step visits each list item.
+fn values<'a>(body: &'a Value, path: &str) -> Vec<&'a Value> {
+    match path.split_once("/*") {
+        None => body.pointer(path).into_iter().collect(),
+        Some((list, rest)) => body
+            .pointer(list)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .flat_map(|item| values(item, rest))
+            .collect(),
+    }
+}
+
+/// Fields from a structured API response, found where the site list says they are.
+pub fn from_json(site: &Site, body: &Value) -> Option<ProfileDetails> {
+    let paths = &site.details;
+    let at = |path: &str| {
+        (!path.is_empty())
+            .then(|| body.pointer(path))
+            .flatten()
+            .unwrap_or(&Value::Null)
     };
-    let details = match platform {
-        "GitHub" => ProfileDetails {
-            account_id: id(&body["id"]),
-            display_name: string(&body["name"]),
-            bio: string(&body["bio"]),
-            location: string(&body["location"]),
-            joined: joined(&body["created_at"]),
-            links: links(&[&body["blog"]])
-                .into_iter()
-                .chain(account_link("https://x.com/", &body["twitter_username"]))
-                .collect(),
-        },
-        "GitLab" => ProfileDetails {
-            account_id: id(&body[0]["id"]),
-            display_name: string(&body[0]["name"]),
-            ..Default::default()
-        },
-        "Hacker News" => {
-            let about = body["about"].as_str().unwrap_or_default();
-            ProfileDetails {
-                bio: plain(about),
-                joined: joined_unix(&body["created"]),
-                links: html_links(about),
-                ..Default::default()
-            }
-        }
-        "Codeberg" | "Gitea" => ProfileDetails {
-            account_id: id(&body["id"]),
-            display_name: string(&body["full_name"]),
-            bio: string(&body["description"]),
-            location: string(&body["location"]),
-            joined: joined(&body["created"]),
-            links: links(&[&body["website"]]),
-        },
-        "DEV Community" => ProfileDetails {
-            account_id: id(&body["id"]),
-            display_name: string(&body["name"]),
-            bio: string(&body["summary"]),
-            location: string(&body["location"]),
-            joined: joined(&body["joined_at"]),
-            links: links(&[&body["website_url"]])
-                .into_iter()
-                .chain(account_link(
-                    "https://github.com/",
-                    &body["github_username"],
-                ))
-                .chain(account_link("https://x.com/", &body["twitter_username"]))
-                .collect(),
-        },
-        "Wikipedia" => {
-            let user = &body["query"]["users"][0];
-            ProfileDetails {
-                account_id: id(&user["userid"]),
-                joined: joined(&user["registration"]),
-                ..Default::default()
-            }
-        }
-        "Bluesky" => ProfileDetails {
-            account_id: id(&body["did"]),
-            display_name: string(&body["displayName"]),
-            bio: string(&body["description"]),
-            joined: joined(&body["createdAt"]),
-            ..Default::default()
-        },
-        "X" => {
-            let user = &body["data"];
-            ProfileDetails {
-                account_id: id(&user["id"]),
-                display_name: string(&user["name"]),
-                bio: string(&user["description"]),
-                location: string(&user["location"]),
-                joined: joined(&user["created_at"]),
-                links: links(&[&user["url"]]),
-            }
-        }
-        "Last.fm" => ProfileDetails {
-            display_name: string(&body["user"]["realname"]),
-            location: string(&body["user"]["country"]).filter(|country| country != "None"),
-            joined: joined_unix(&body["user"]["registered"]["unixtime"]),
-            ..Default::default()
-        },
-        "Steam" => ProfileDetails {
-            account_id: id(&body["response"]["steamid"]),
-            ..Default::default()
-        },
-        _ => return None,
+    let joined_text = |paths: &[String], separator: &str| {
+        let parts: Vec<_> = paths.iter().filter_map(|path| string(at(path))).collect();
+        (!parts.is_empty()).then(|| parts.join(separator))
     };
-    finish(details)
+    let mut links = Vec::new();
+    for value in paths.links.iter().flat_map(|path| values(body, path)) {
+        let Some(value) = value.as_str() else {
+            continue;
+        };
+        if value.contains('<') {
+            links.extend(html_links(value));
+        } else {
+            // Some profiles keep several addresses in one text field.
+            let words: Vec<_> = value.split_whitespace().collect();
+            links.extend(
+                words
+                    .iter()
+                    // In running text only a written-out address is certainly a link.
+                    .filter(|word| words.len() == 1 || word.contains("://"))
+                    .filter_map(|word| link(word)),
+            );
+        }
+    }
+    for (prefix, path) in &paths.handles {
+        links.extend(account_link(prefix, at(path)));
+    }
+    let bio = at(&paths.bio);
+    finish(ProfileDetails {
+        account_id: site.id.as_ref().and_then(|field| id(at(&field.path))),
+        display_name: joined_text(&paths.name, " "),
+        bio: if paths.html {
+            bio.as_str().and_then(plain)
+        } else {
+            string(bio)
+        },
+        // Last.fm writes "None" when no country is set.
+        location: joined_text(&paths.location, ", ").filter(|place| place != "None"),
+        joined: match paths.joined_format {
+            JoinedFormat::Text => joined(at(&paths.joined)),
+            JoinedFormat::Unix => joined_unix(at(&paths.joined), 1),
+            JoinedFormat::UnixMs => joined_unix(at(&paths.joined), 1_000),
+        },
+        links,
+    })
 }
 
 /// Fields from a public profile page.
@@ -222,7 +207,7 @@ pub fn from_html(platform: &str, html: &str) -> Option<ProfileDetails> {
             account_id: id(&user["id"]),
             display_name: string(&user["nickname"]),
             bio: string(&user["signature"]),
-            joined: joined_unix(&user["createTime"]),
+            joined: joined_unix(&user["createTime"], 1),
             links: user["bioLink"]["link"]
                 .as_str()
                 .and_then(link)
@@ -244,12 +229,13 @@ pub fn from_html(platform: &str, html: &str) -> Option<ProfileDetails> {
     let name = match platform {
         "Instagram" => title.split(" (@").next().filter(|name| *name != title),
         "Twitch" => title.strip_suffix(" - Twitch"),
+        "YouTube" => title.strip_suffix(" - YouTube").or(Some(title.as_str())),
         _ => Some(title.as_str()),
     };
     finish(ProfileDetails {
         display_name: name.and_then(text),
         // Instagram and Spotify descriptions are generated page text, not something the user wrote.
-        bio: matches!(platform, "Twitch" | "VSCO")
+        bio: matches!(platform, "Twitch" | "VSCO" | "YouTube")
             .then(|| property("og:description"))
             .flatten()
             .and_then(|value| text(&value)),
@@ -260,12 +246,13 @@ pub fn from_html(platform: &str, html: &str) -> Option<ProfileDetails> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sites::find;
     use serde_json::json;
 
     #[test]
     fn structured_profiles_keep_self_described_fields() {
         let details = from_json(
-            "GitHub",
+            find("GitHub").unwrap(),
             &json!({"id":7,"login":"fixture","name":"Fixture Person","bio":"Line one\nline two",
                 "location":"Nowhere","created_at":"2015-02-03T04:05:06Z","blog":"example.org",
                 "twitter_username":"fixture_x","email":"private@example.org"}),
@@ -285,7 +272,7 @@ mod tests {
         );
 
         let news = from_json(
-            "Hacker News",
+            find("Hacker News").unwrap(),
             &json!({"id":"fixture","created":951782400,
                 "about":"Hi &amp; bye<p><a href=\"https:&#x2F;&#x2F;example.org&#x2F;me\">me</a>"}),
         )
@@ -293,6 +280,43 @@ mod tests {
         assert_eq!(news.bio.as_deref(), Some("Hi & bye me"));
         assert_eq!(news.joined.as_deref(), Some("2000-02-29"));
         assert_eq!(news.links[0].as_str(), "https://example.org/me");
+    }
+
+    #[test]
+    fn listed_paths_reach_lists_and_joined_fields() {
+        let keybase = from_json(
+            find("Keybase").unwrap(),
+            &json!({"them":[{"id":"a1","basics":{"ctime":951782400},"proofs_summary":{"all":[
+                {"service_url":"https://twitter.com/fixture"},{"service_url":"https://github.com/fixture"}]}}]}),
+        )
+        .unwrap();
+        assert_eq!(keybase.links.len(), 2);
+        assert_eq!(keybase.joined.as_deref(), Some("2000-02-29"));
+        let codeforces = from_json(
+            find("Codeforces").unwrap(),
+            &json!({"result":[{"firstName":"Fix","lastName":"Ture","country":"Nowhere"}]}),
+        )
+        .unwrap();
+        assert_eq!(codeforces.display_name.as_deref(), Some("Fix Ture"));
+        assert_eq!(codeforces.location.as_deref(), Some("Nowhere"));
+        let mastodon = from_json(
+            find("Mastodon (fosstodon.org)").unwrap(),
+            &json!({"fields":[{"value":"<a href=\"https://example.org/me\">me</a>"},{"value":"she/her"}]}),
+        )
+        .unwrap();
+        assert_eq!(mastodon.links.len(), 1);
+    }
+
+    #[test]
+    fn markup_does_not_split_words() {
+        assert_eq!(
+            plain("<p>See <span>https://</span><span>example.org</span></p><p>Bye</p>").as_deref(),
+            Some("See https://example.org Bye")
+        );
+        assert_eq!(
+            plain("&lt;b&gt;Hello&lt;/b&gt; there").as_deref(),
+            Some("Hello there")
+        );
     }
 
     #[test]
@@ -306,10 +330,12 @@ mod tests {
             "https://user:pass@example.org",
             "not a link",
             "localhost",
+            "N.A.",
+            "http://192.168.0.1/admin",
         ] {
             assert_eq!(link(unsafe_link), None, "{unsafe_link}");
         }
-        assert!(from_json("GitHub", &json!({"blog":"","name":null})).is_none());
+        assert!(from_json(find("GitHub").unwrap(), &json!({"blog":"","name":null})).is_none());
     }
 
     #[test]
