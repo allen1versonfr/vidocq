@@ -23,3 +23,11 @@ jobs:
       - run: python -m pip install -r workers/sherlock/requirements.txt
       - run: python -B -m unittest discover -s workers/sherlock -v
       - run: pwsh -File scripts/package-windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Vidocq-Windows
+          path: |
+            dist/Vidocq.exe
+            dist/Vidocq.exe.sha256
+          if-no-files-found: error
+          retention-days: 14
