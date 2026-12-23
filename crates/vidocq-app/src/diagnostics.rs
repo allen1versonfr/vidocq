@@ -268,7 +268,6 @@ pub struct Diagnostics {
     pending: Option<mpsc::Receiver<Health>>,
     health_cancel: Arc<AtomicBool>,
     health_thread: Option<thread::JoinHandle<()>>,
-    export_path: String,
     export_status: String,
 }
 
@@ -284,7 +283,6 @@ impl Diagnostics {
             pending: None,
             health_cancel: Arc::new(AtomicBool::new(false)),
             health_thread: None,
-            export_path: String::new(),
             export_status: String::new(),
         }
     }
@@ -347,14 +345,14 @@ impl Diagnostics {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, search_running: bool, database_available: bool) {
-        ui.heading("Diagnostics");
+        ui.heading("App health");
         ui.label(concat!("Vidocq v", env!("CARGO_PKG_VERSION")));
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.separator();
             ui.horizontal(|ui| {
-                ui.heading("Engine health");
+                ui.heading("Are the search tools working?");
                 if ui.add_enabled(self.pending.is_none() && !search_running,
-                    egui::Button::new("Refresh health")).clicked()
+                    egui::Button::new("Check again")).clicked()
                 {
                     self.refresh_health(ui.ctx());
                 }
@@ -387,24 +385,24 @@ impl Diagnostics {
                             ui.label("Ready");
                             ui.label(details["platforms"].as_array().map_or(0, Vec::len).to_string());
                         }
-                        Err(_) => { ui.label("Unavailable"); ui.label("—"); }
+                        Err(_) => { ui.label("Not working"); ui.label("—"); }
                     }
                     ui.label(format!("{duration:.2}s"));
                     ui.end_row();
                 }
             });
-            ui.weak("Health checks validate engine startup and the catalog. Site availability varies.");
+            ui.weak("This checks the tools, not the websites. Use Test all sites for those.");
             ui.label(if database_available { "Local history: connected" } else { "Local history: unavailable" });
 
             ui.add_space(10.0);
             ui.separator();
-            ui.heading("Process resources");
+            ui.heading("How hard your computer is working");
             let usage = self.resources.usage();
             let mb = |bytes| bytes as f64 / (1024.0 * 1024.0);
             egui::Grid::new("resource_usage").spacing([24.0, 6.0]).show(ui, |ui| {
                 ui.strong("CPU");
-                ui.strong("Resident memory");
-                ui.strong("Processes");
+                ui.strong("Memory");
+                ui.strong("Programs running");
                 ui.end_row();
                 if usage.sampled {
                     ui.heading(format!("{:.1}%", usage.cpu_percent));
@@ -415,7 +413,7 @@ impl Diagnostics {
                     ui.label(format!("Peak {:.1} MiB", mb(usage.peak_resident_bytes)));
                     ui.end_row();
                 } else {
-                    ui.label("Sampling…");
+                    ui.label("Measuring…");
                     ui.end_row();
                 }
             });
@@ -425,7 +423,7 @@ impl Diagnostics {
             ui.separator();
             ui.heading("Last search");
             if search_running {
-                ui.label("Search in progress; totals update when it returns.");
+                ui.label("A search is running. The numbers update when it is done.");
             }
             if let Some(scan) = &self.scan {
                 ui.label(format!("{} · {} · {:.1}s", scan.engine, scan.status, scan.elapsed_seconds));
@@ -436,7 +434,7 @@ impl Diagnostics {
                         ("Matches", "match"), ("Profile not found", "not_found"),
                         ("Network errors", "network_error"), ("Request timeouts", "request_timeout"),
                         ("Blocked", "blocked"), ("Rate limited", "rate_limited"),
-                        ("Authentication required", "authentication_required"), ("Unavailable", "unavailable"), ("Unsupported username", "unsupported_username"),
+                        ("Authentication required", "authentication_required"), ("Not working", "unavailable"), ("Unsupported username", "unsupported_username"),
                         ("Unsupported method", "unsupported_method"), ("Indeterminate", "indeterminate"),
                         ("Worker errors", "worker_error"), ("Other", "other"),
                     ] {
@@ -446,11 +444,11 @@ impl Diagnostics {
                     }
                 });
             } else {
-                ui.label("Run a search to populate network outcomes.");
+                ui.label("Run a search first to see numbers here.");
             }
             ui.separator();
             ui.horizontal(|ui| {
-                ui.heading("Latest local benchmark");
+                ui.heading("Latest accuracy test");
                 if ui.button("Reload report").clicked() { self.benchmark_loaded = false; }
             });
             if !self.benchmark_loaded {
@@ -469,16 +467,18 @@ impl Diagnostics {
                     benchmark.peak_memory.map_or("—".into(), |bytes| format!("{:.1} MiB", mb(bytes))),
                     benchmark.peak_cpu.map_or("—".into(), |percent| format!("{percent:.1}%"))));
             } else {
-                ui.label("No benchmark report found in the local folder.");
+                ui.label("No accuracy test found.");
             }
             ui.separator();
-            ui.heading("Diagnostic export");
-            ui.label("Export aggregate health and resource statistics to a new local JSON file.");
-            ui.text_edit_singleline(&mut self.export_path);
-            if ui.add_enabled(!self.export_path.trim().is_empty(), egui::Button::new("Export redacted diagnostics")).clicked() {
+            ui.heading("Report for a developer");
+            ui.label("Something wrong with the app? Save this report and send it along. It contains no names, links or search results.");
+            if ui.button("Save report").clicked()
+                && let Some(path) = super::dialogs::save("Raw data", "json", "Vidocq app report")
+            {
                 let diagnostic = self.redacted_report(database_available);
-                self.export_status = crate::export::write_json(Path::new(self.export_path.trim()), &diagnostic)
-                    .map(|_| "Diagnostic report exported.".into()).unwrap_or_else(|error| error.to_string());
+                self.export_status = path
+                    .and_then(|path| crate::export::write_json(&path, &diagnostic).map_err(|error| error.to_string()))
+                    .map_or_else(|error| error, |()| "Report saved.".into());
             }
             ui.weak(&self.export_status);
         });

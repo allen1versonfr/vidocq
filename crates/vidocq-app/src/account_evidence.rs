@@ -131,19 +131,20 @@ pub struct AccountEvidencePanel {
 
 impl AccountEvidencePanel {
     pub fn show(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Account evidence");
-        ui.label("Review dated observations for a supplied authorized account. Sources and conflicting observations are retained for manual review.");
-        ui.label("Observation JSON file");
+        ui.heading("Account records");
+        ui.label("Open a records file, then type an account's link to see everything written down about it, in date order.");
+        ui.label("Your records file (JSON)");
         ui.horizontal(|ui| {
             if ui
-                .add(egui::TextEdit::singleline(&mut self.path).desired_width(420.0))
+                .add(egui::TextEdit::singleline(&mut self.path).desired_width(380.0))
                 .changed()
+                | super::dialogs::choose(ui, &mut self.path, "JSON", "json")
             {
                 self.observations.clear();
                 self.searched = false;
                 self.status.clear();
             }
-            if ui.button("Load observations").clicked() {
+            if ui.button("Open it").clicked() {
                 self.observations.clear();
                 self.searched = false;
                 match load(Path::new(self.path.trim())) {
@@ -156,14 +157,14 @@ impl AccountEvidencePanel {
             }
         });
         ui.weak(&self.status);
-        ui.label("Account URL");
+        ui.label("Link to the account");
         if ui.text_edit_singleline(&mut self.account).changed() {
             self.searched = false;
         }
         if ui
             .add_enabled(
                 !self.observations.is_empty() && web_url(&self.account).is_ok(),
-                egui::Button::new("View timeline"),
+                egui::Button::new("Show records"),
             )
             .clicked()
         {
@@ -179,7 +180,7 @@ impl AccountEvidencePanel {
                         conflict_count(&rows)
                     ));
                     if rows.is_empty() {
-                        ui.weak("No observations for this account URL.");
+                        ui.weak("Nothing in this file about that account.");
                     }
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         for row in rows {
@@ -188,7 +189,7 @@ impl AccountEvidencePanel {
                                 ui.label(&row.status);
                             });
                             ui.label(&row.source);
-                            if ui.button("Copy source URL").clicked() {
+                            if ui.button("Copy source link").clicked() {
                                 ui.ctx().copy_text(row.source.clone());
                             }
                             ui.separator();

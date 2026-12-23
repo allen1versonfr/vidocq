@@ -4,9 +4,11 @@ mod account_evidence;
 mod address;
 mod association;
 mod benchmark;
+mod changes;
 mod clock;
 mod dashboard;
 mod diagnostics;
+mod dialogs;
 mod directory;
 mod document_check;
 mod evaluation;
@@ -16,13 +18,17 @@ mod fixture_runner;
 mod history;
 mod investigation;
 mod leads;
+mod library;
 mod native;
 mod offline_sources;
 mod phone;
+mod picture;
 mod platforms;
 mod profile_details;
 mod reliability;
+mod report;
 mod results;
+mod site_check;
 mod sites;
 mod supplied_evidence;
 mod updater;
@@ -137,6 +143,17 @@ fn search(
     finish_reply(engine, &plan, calibration, reply)
 }
 
+/// The searched names a spelling variant was made from.
+fn seeds<'a>(
+    plan: &'a variants::HandlePlan,
+    account: &Value,
+) -> Option<&'a std::collections::BTreeSet<String>> {
+    let platform = account["platform"].as_str().unwrap_or_default();
+    let username = account["username"].as_str().unwrap_or_default();
+    plan.variants
+        .get(&sites::short_name(platform, username).to_ascii_lowercase())
+}
+
 fn finish_reply(
     engine: Engine,
     plan: &variants::HandlePlan,
@@ -169,11 +186,7 @@ fn finish_reply(
         return Err("Invalid engine check diagnostics.".into());
     };
     for row in &mut rows {
-        let username = row["profile"]["username"]
-            .as_str()
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if let Some(seeds) = plan.variants.get(&username) {
+        if let Some(seeds) = seeds(plan, &row["profile"]) {
             row["discovery_method"] = json!("handle_variant");
             row["derived_from"] = json!(seeds);
         } else {
@@ -181,11 +194,7 @@ fn finish_reply(
         }
     }
     for check in &mut checks {
-        let username = check["username"]
-            .as_str()
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if let Some(seeds) = plan.variants.get(&username) {
+        if let Some(seeds) = seeds(plan, check) {
             check["discovery_method"] = json!("handle_variant");
             check["derived_from"] = json!(seeds);
         } else {
@@ -365,6 +374,7 @@ enum Page {
     Search,
     Results,
     History,
+    SiteCheck,
     Benchmarks,
     TestRunner,
     Settings,
@@ -388,6 +398,8 @@ enum Message {
 #[derive(Clone, Copy, PartialEq)]
 enum Target {
     NewSearch,
+    /// Runs an earlier search again, to compare.
+    Repeat(Option<i64>),
     /// Adds to a search already on record: a retry or a followed link.
     Existing(Option<i64>),
 }
@@ -397,6 +409,7 @@ struct Task {
     engine: String,
     query: String,
     target: Target,
+    case: Option<i64>,
     jobs: Vec<investigation::Job>,
     planned: usize,
     done: usize,
@@ -420,9 +433,12 @@ struct App {
     results: results::ResultsPanel,
     db: Option<Connection>,
     status: String,
-    backup_path: String,
-    restore_path: String,
-    restore_confirmed: bool,
+    /// What is wrong with the search form, shown next to its button.
+    problem: String,
+    /// New searches are filed here.
+    case: Option<i64>,
+    library: library::LibraryPanel,
+    site_check: site_check::SiteCheckPanel,
     dashboard: dashboard::Dashboard,
     fixture_runner: fixture_runner::FixturePanel,
     directory: directory::DirectoryPanel,
@@ -472,9 +488,10 @@ impl App {
             results: results::ResultsPanel::default(),
             db: db.ok(),
             status,
-            backup_path: String::new(),
-            restore_path: String::new(),
-            restore_confirmed: false,
+            problem: String::new(),
+            case: None,
+            library: library::LibraryPanel::default(),
+            site_check: site_check::SiteCheckPanel::default(),
             dashboard: dashboard::Dashboard::new(report_folder.clone()),
             fixture_runner: fixture_runner::FixturePanel::default(),
             directory: directory::DirectoryPanel::default(),
@@ -490,36 +507,26 @@ impl App {
     }
 
     fn start(&mut self, ctx: &egui::Context) {
-        let mut usernames: Vec<_> = self
-            .names
-            .split([',', '\n'])
-            .map(normalize_username)
-            .filter(|name| !name.is_empty())
-            .map(str::to_owned)
-            .collect();
-        usernames.sort();
-        usernames.dedup();
-        if usernames.is_empty()
-            || usernames.len() > 20
-            || usernames
-                .iter()
-                .any(|name| name.len() > 100 || name.chars().any(char::is_control))
-        {
-            self.status = "Enter 1–20 valid usernames of up to 100 bytes each.".into();
-            return;
-        }
+        self.problem.clear();
+        let usernames = match read_names(&self.names) {
+            Ok(usernames) => usernames,
+            Err(problem) => {
+                self.problem = problem;
+                return;
+            }
+        };
         let engines = self.engines();
         if engines
             .iter()
             .any(|&engine| self.platforms.selected(engine).is_empty())
         {
-            self.status = "Select at least one supported platform for each engine.".into();
+            self.problem = "Tick at least one site under More options.".into();
             return;
         }
         let calibration = match self.calibration(&engines) {
             Ok(calibration) => calibration,
             Err(error) => {
-                self.status = error;
+                self.problem = error;
                 return;
             }
         };
@@ -551,7 +558,13 @@ impl App {
             self.status = error;
         }
         self.page = Page::Results;
-        self.launch(ctx, jobs, usernames.join(", "), Target::NewSearch);
+        self.launch(
+            ctx,
+            jobs,
+            usernames.join(", "),
+            Target::NewSearch,
+            self.case,
+        );
     }
 
     fn engines(&self) -> Vec<Engine> {
@@ -570,23 +583,35 @@ impl App {
         reliability::Calibration::load(Path::new(path)).map(Some)
     }
 
-    fn retry(&mut self, ctx: &egui::Context) {
-        let engines: Vec<_> = investigation::retry_jobs(self.results.checks(), self.timeout, None)
+    /// Asks again: only what gave no answer, or everything in order to compare.
+    fn ask_again(&mut self, ctx: &egui::Context, everything: bool) {
+        let build = if everything {
+            investigation::repeat_jobs
+        } else {
+            investigation::retry_jobs
+        };
+        let engines: Vec<_> = build(self.results.checks(), self.timeout, None)
             .iter()
             .map(|job| job.engine)
             .collect();
-        match self.calibration(&engines) {
-            Ok(calibration) => {
-                let jobs = investigation::retry_jobs(
-                    self.results.checks(),
-                    self.timeout,
-                    calibration.as_ref(),
-                );
-                let record = self.results.record();
-                self.launch(ctx, jobs, String::new(), Target::Existing(record));
+        let calibration = match self.calibration(&engines) {
+            Ok(calibration) => calibration,
+            Err(error) => {
+                self.status = error;
+                return;
             }
-            Err(error) => self.status = error,
+        };
+        let jobs = build(self.results.checks(), self.timeout, calibration.as_ref());
+        let (record, case) = (self.results.record(), self.results.case());
+        let query = self.results.query().to_owned();
+        if !everything {
+            self.launch(ctx, jobs, query, Target::Existing(record), case);
+            return;
         }
+        if let Err(error) = self.results.begin(self.db.as_ref()) {
+            self.status = error;
+        }
+        self.launch(ctx, jobs, query, Target::Repeat(record), case);
     }
 
     /// Looks up one account that a matched profile links to.
@@ -603,7 +628,13 @@ impl App {
             linked_from: Some(lead.source),
         };
         let record = self.results.record();
-        self.launch(ctx, vec![job], String::new(), Target::Existing(record));
+        self.launch(
+            ctx,
+            vec![job],
+            String::new(),
+            Target::Existing(record),
+            None,
+        );
     }
 
     fn launch(
@@ -612,6 +643,7 @@ impl App {
         jobs: Vec<investigation::Job>,
         query: String,
         target: Target,
+        case: Option<i64>,
     ) {
         let mut names: Vec<_> = jobs.iter().map(|job| job.engine.name()).collect();
         names.dedup();
@@ -635,6 +667,7 @@ impl App {
             engine,
             query,
             target,
+            case,
             jobs,
             planned,
             done: 0,
@@ -653,7 +686,7 @@ impl App {
             match task.message.try_recv() {
                 Ok(Message::Progress(output)) => {
                     task.done += output.checks.len();
-                    if task.target == Target::NewSearch {
+                    if !matches!(task.target, Target::Existing(_)) {
                         self.results.progress(output);
                     }
                 }
@@ -678,12 +711,14 @@ impl App {
             Ok(outcome) => outcome,
             Err(error) => {
                 self.status = error;
-                if task.target == Target::NewSearch {
+                if !matches!(task.target, Target::Existing(_)) {
                     // Keep what was already found, and list the rest as not checked.
-                    match self
-                        .results
-                        .keep_partial(self.db.as_ref(), &task.query, &task.jobs)
-                    {
+                    match self.results.keep_partial(
+                        self.db.as_ref(),
+                        &task.query,
+                        &task.jobs,
+                        task.case,
+                    ) {
                         Ok(true) => self.status.push_str(" Finished checks were kept."),
                         Ok(false) => {}
                         Err(error) => self.status.push_str(&format!(" · {error}")),
@@ -698,21 +733,173 @@ impl App {
                 self.results
                     .finish_retry(self.db.as_ref(), record, outcome.output)
             }
-            Target::NewSearch => {
+            Target::NewSearch | Target::Repeat(_) => {
+                let repeats = match task.target {
+                    Target::Repeat(record) => record,
+                    _ => None,
+                };
+                let database = self.db.as_ref();
                 self.results
-                    .show_new(self.db.as_ref(), &task.query, outcome.output)
+                    .show_new(database, &task.query, outcome.output, repeats, task.case)
             }
         };
         self.status = self.results.summary();
         if timed_out {
-            self.status
-                .push_str(&format!(" · Timed out with {unfinished} unfinished checks"));
+            self.status.push_str(&format!(
+                " · Ran out of time, {unfinished} sites were not asked"
+            ));
+        }
+        if self.results.offline() {
+            self.status = OFFLINE.into();
         }
         for problem in outcome.failures.into_iter().chain(shown.err()) {
             self.status.push_str(&format!(" · {problem}"));
         }
     }
 }
+
+/// Names from the search box. A pasted profile link counts as the name in it.
+fn read_names(input: &str) -> Result<Vec<String>, String> {
+    let mut names = Vec::new();
+    for part in input
+        .split([',', ';', '\n'])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+    {
+        let address = if part.contains("://") {
+            reqwest::Url::parse(part).ok()
+        } else if part.contains('/') {
+            reqwest::Url::parse(&format!("https://{part}")).ok()
+        } else {
+            None
+        };
+        let account = address.as_ref().and_then(|url| {
+            let mut url = url.clone();
+            url.set_fragment(None);
+            sites::recognize(&url).or_else(|| {
+                url.set_query(None);
+                sites::recognize(&url)
+            })
+        });
+        let name = match &account {
+            Some((site, name)) => sites::short_name(&site.name, name),
+            None if part.contains('/') => {
+                return Err(format!(
+                    "\"{part}\" is a web address Vidocq doesn't know. Type just the username."
+                ));
+            }
+            None => normalize_username(part),
+        };
+        if name.contains(char::is_whitespace) {
+            return Err(format!(
+                "\"{name}\" has a space in it. Usernames have no spaces. \
+                 Looking for more than one? Put each on its own line."
+            ));
+        }
+        if name.len() > 100 || name.chars().any(char::is_control) {
+            return Err("One of these usernames is too long.".into());
+        }
+        if !name.is_empty() {
+            names.push(name.to_owned());
+        }
+    }
+    names.sort();
+    names.dedup();
+    match names.len() {
+        0 => Err("Type a username first.".into()),
+        1..=20 => Ok(names),
+        count => Err(format!(
+            "That's {count} usernames. Vidocq can do 20 at a time."
+        )),
+    }
+}
+
+fn good_color(ui: &egui::Ui) -> egui::Color32 {
+    if ui.visuals().dark_mode {
+        egui::Color32::from_rgb(120, 205, 130)
+    } else {
+        egui::Color32::from_rgb(20, 115, 45)
+    }
+}
+
+fn caution_color(ui: &egui::Ui) -> egui::Color32 {
+    if ui.visuals().dark_mode {
+        egui::Color32::from_rgb(235, 180, 90)
+    } else {
+        egui::Color32::from_rgb(150, 85, 0)
+    }
+}
+
+fn roomy_style(style: &mut egui::Style) {
+    for (kind, size) in [
+        (egui::TextStyle::Body, 15.0),
+        (egui::TextStyle::Button, 15.0),
+        (egui::TextStyle::Heading, 23.0),
+        (egui::TextStyle::Small, 13.0),
+    ] {
+        style
+            .text_styles
+            .insert(kind, egui::FontId::proportional(size));
+    }
+    style.spacing.item_spacing = egui::vec2(9.0, 7.0);
+    style.spacing.button_padding = egui::vec2(9.0, 4.0);
+}
+
+const OFFLINE: &str = "No website could be reached. Check your internet connection and try again.";
+
+/// Pages most people never need, with what each is for.
+const ADVANCED: [(Page, &str, &str); 10] = [
+    (
+        Page::Phone,
+        "Phone number check",
+        "Checks if a phone number is written correctly. It can't tell you who owns it.",
+    ),
+    (
+        Page::Address,
+        "Address check",
+        "Checks if an address is complete, and if two addresses are the same.",
+    ),
+    (
+        Page::ProfileLinks,
+        "BeReal and Venmo links",
+        "Checks if a BeReal or Venmo link someone gave you looks right.",
+    ),
+    (
+        Page::Directory,
+        "Business records",
+        "Looks up a business in a records file you already have.",
+    ),
+    (
+        Page::AccountEvidence,
+        "Account records",
+        "Shows dated records about one account from a file you already have.",
+    ),
+    (
+        Page::Association,
+        "Compare two accounts",
+        "Compares two accounts using an evidence file you already have.",
+    ),
+    (
+        Page::Affiliations,
+        "Schools and groups",
+        "Keeps track of papers people gave you about a school or group.",
+    ),
+    (
+        Page::Diagnostics,
+        "App health",
+        "Shows if the app itself is running well.",
+    ),
+    (
+        Page::Benchmarks,
+        "Accuracy scores",
+        "For developers: scores from accuracy tests.",
+    ),
+    (
+        Page::TestRunner,
+        "Offline tests",
+        "For developers: tests that use made-up data.",
+    ),
+];
 
 impl Drop for App {
     fn drop(&mut self) {
@@ -741,39 +928,43 @@ impl eframe::App for App {
         });
         egui::SidePanel::left("navigation")
             .resizable(false)
-            .default_width(144.0)
+            .exact_width(196.0)
             .show(ctx, |ui| {
-                ui.add_space(9.0);
-                for (page, label) in [
-                    (Page::Search, "Search"),
-                    (Page::Results, "Results"),
-                    (Page::History, "History"),
-                    (Page::Benchmarks, "Benchmarks"),
-                    (Page::TestRunner, "Test runner"),
-                    (Page::Settings, "Settings"),
-                    (Page::Diagnostics, "Diagnostics"),
-                    (Page::Directory, "Business directory"),
-                    (Page::AccountEvidence, "Account evidence"),
-                    (Page::ProfileLinks, "Profile links"),
-                    (Page::Affiliations, "Affiliations"),
-                    (Page::Phone, "Phone validation"),
-                    (Page::Address, "Street address"),
-                    (Page::Association, "Association review"),
-                ] {
-                    ui.selectable_value(&mut self.page, page, label);
-                }
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.add_space(9.0);
+                        for (page, label) in [
+                            (Page::Search, "Search"),
+                            (Page::Results, "Results"),
+                            (Page::History, "History"),
+                            (Page::SiteCheck, "Test all sites"),
+                            (Page::Settings, "Settings"),
+                        ] {
+                            ui.selectable_value(&mut self.page, page, label);
+                        }
+                        ui.add_space(9.0);
+                        let inside = ADVANCED.iter().any(|(page, ..)| *page == self.page);
+                        egui::CollapsingHeader::new("Advanced")
+                            .open(inside.then_some(true))
+                            .show(ui, |ui| {
+                                for (page, label, _) in ADVANCED {
+                                    ui.selectable_value(&mut self.page, page, label);
+                                }
+                            });
+                    });
             });
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
             if let Some(task) = &self.task {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label(format!(
-                        "Searching · {} of {} checks · {:.1}s",
+                        "Searching. {} of {} checks done, {:.0} seconds",
                         task.done.min(task.planned),
                         task.planned,
                         task.started.elapsed().as_secs_f32()
                     ));
-                    if ui.button("Cancel").clicked() {
+                    if ui.button("Stop").clicked() {
                         task.cancel.store(true, Ordering::Relaxed);
                     }
                 });
@@ -782,142 +973,48 @@ impl eframe::App for App {
                 ui.label(&self.status);
             }
         });
-        egui::CentralPanel::default().show(ctx, |ui| match self.page {
-            Page::Search => { egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                ui.heading("Username search");
-                ui.label("Usernames");
-                ui.add(
-                    egui::TextEdit::multiline(&mut self.names)
-                        .hint_text("One username per line")
-                        .desired_width(410.0),
-                );
-                ui.label("Discovery engine");
-                egui::ComboBox::from_id_salt("discovery_engine")
-                    .selected_text(self.engine.name())
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.engine, Engine::Native, "Native Rust");
-                        ui.selectable_value(&mut self.engine, Engine::Sherlock, "Sherlock");
-                        ui.selectable_value(&mut self.engine, Engine::Supplemental, "Supplemental API (experimental)");
-                    });
-                if self.engine == Engine::Native {
-                    ui.checkbox(&mut self.also_sherlock, "Also run Sherlock and combine the results");
-                }
-                ui.checkbox(
-                    &mut self.include_variants,
-                    "Check suggested username variants",
-                );
-                if self.include_variants {
-                    ui.checkbox(&mut self.expanded_variants, "Expanded candidates (experimental)");
-                    if self.expanded_variants && self.engine != Engine::Sherlock {
-                        ui.checkbox(&mut self.typo_variants, "Single-edit candidates (experimental)");
-                    } else if self.engine == Engine::Sherlock {
-                        self.typo_variants = false;
-                    }
-                    ui.weak(if self.expanded_variants && self.typo_variants {
-                        "Up to twenty-four candidates; includes omissions and adjacent swaps. Additional unrelated leads are likely."
-                    } else if self.expanded_variants {
-                        "Up to fourteen candidates; broader coverage can produce additional unrelated leads."
-                    } else {
-                        "Up to four high-priority structural candidates."
-                    });
-                }
-                let engines = self.engines();
-                if engines.contains(&Engine::Sherlock) {
-                    ui.label("Optional local site calibration file");
-                    ui.add(egui::TextEdit::singleline(&mut self.calibration_path).hint_text("Calibration JSON path"));
-                }
-                for &engine in &engines {
-                    if engines.len() > 1 {
-                        ui.strong(engine.name());
-                    }
-                    ui.push_id(engine.name(), |ui| self.platforms.show(ui, engine));
-                }
-                if ui
-                    .add_enabled(
-                        self.task.is_none() && engines.iter().all(|&engine| !self.platforms.selected(engine).is_empty()),
-                        egui::Button::new("Search"),
-                    )
-                    .clicked()
-                {
-                    self.start(ctx);
-                }
-            }); }
+        egui::CentralPanel::default().show(ctx, |ui| {
+            if let Some((_, _, purpose)) = ADVANCED.iter().find(|(page, ..)| *page == self.page) {
+                ui.label(egui::RichText::new(*purpose).strong());
+                ui.separator();
+            }
+            self.show_page(ctx, ui);
+        });
+    }
+}
+
+impl App {
+    fn show_page(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        match self.page {
+            Page::Search => self.show_search(ctx, ui),
             Page::Results => {
-                match self.results.show(ui, self.task.is_some(), &mut self.status) {
-                    Some(results::Action::Retry) => self.retry(ctx),
+                let busy = self.task.is_some();
+                match self
+                    .results
+                    .show(ui, self.db.as_ref(), busy, &mut self.status)
+                {
+                    Some(results::Action::Retry) => self.ask_again(ctx, false),
+                    Some(results::Action::Repeat) => self.ask_again(ctx, true),
                     Some(results::Action::Follow(lead)) => self.follow(ctx, lead),
+                    Some(results::Action::NewSearch) => self.page = Page::Search,
                     None => {}
                 }
             }
-            Page::History => {
-                ui.heading("Search history");
-                ui.weak("Stored locally · Times are UTC");
-                if let Some(db) = &mut self.db {
-                    ui.collapsing("Backup and restore", |ui| {
-                        ui.label("New backup or recovery file path");
-                        if ui.text_edit_singleline(&mut self.backup_path).changed() {
-                            self.restore_confirmed = false;
-                        }
-                        if ui.add_enabled(!self.backup_path.trim().is_empty(), egui::Button::new("Create backup")).clicked() {
-                            self.status = history::backup(db, Path::new(self.backup_path.trim()))
-                                .map(|_| "History backup created.".into())
-                                .unwrap_or_else(|error| error);
-                        }
-                        ui.label("Existing backup to restore");
-                        if ui.text_edit_singleline(&mut self.restore_path).changed() {
-                            self.restore_confirmed = false;
-                        }
-                        ui.weak("Restoring replaces saved searches after writing the current searches to the new recovery file above.");
-                        ui.checkbox(&mut self.restore_confirmed, "I want to restore this backup and save a recovery copy.");
-                        if ui.add_enabled(self.task.is_none() && self.restore_confirmed && !self.backup_path.trim().is_empty() && !self.restore_path.trim().is_empty(), egui::Button::new("Restore history")).clicked() {
-                            self.restore_confirmed = false;
-                            // Save pending notes first so they reach the recovery copy.
-                            let _ = self.results.flush(Some(db));
-                            self.status = history::restore(db, Path::new(self.restore_path.trim()), Path::new(self.backup_path.trim()))
-                                .inspect(|_| self.results.detach())
-                                .map(|count| format!("Restored {count} saved searches. Recovery copy created."))
-                                .unwrap_or_else(|error| error);
-                        }
-                    });
-                    match history::summaries(db) {
-                        Ok(records) => {
-                            if records.is_empty() {
-                                ui.label("No saved searches.");
-                            }
-                            egui::ScrollArea::vertical().show(ui, |ui| {
-                                for history::Summary { id, created, usernames } in records {
-                                    ui.horizontal(|ui| {
-                                        if ui.link(format!("{created}  ·  {usernames}")).clicked() {
-                                            match self.results.open(db, id) {
-                                                Ok(()) => self.page = Page::Results,
-                                                Err(error) => self.status = error,
-                                            }
-                                        }
-                                        if ui.small_button("Delete").clicked() {
-                                            match history::delete(db, id) {
-                                                Ok(()) if self.results.record() == Some(id) => self.results.detach(),
-                                                Ok(()) => {}
-                                                Err(error) => self.status = error.to_string(),
-                                            }
-                                        }
-                                    });
-                                }
-                            });
-                        }
-                        Err(error) => {
-                            ui.label(error.to_string());
-                        }
-                    }
-                } else {
-                    ui.label("Local history is unavailable.");
-                }
+            Page::History => self.show_history(ui),
+            Page::SiteCheck => {
+                let broken = self.site_check.show(ui);
+                self.platforms.untick(&broken);
             }
             Page::Benchmarks => self.dashboard.show(ui),
-            Page::TestRunner => { egui::ScrollArea::vertical().show(ui, |ui| self.fixture_runner.show(ui)); }
+            Page::TestRunner => {
+                egui::ScrollArea::vertical().show(ui, |ui| self.fixture_runner.show(ui));
+            }
             Page::Directory => self.directory.show(ui),
             Page::AccountEvidence => self.account_evidence.show(ui),
             Page::ProfileLinks => self.profile_links.show(ui),
-            Page::Affiliations => { egui::ScrollArea::vertical().show(ui, |ui| self.affiliations.show(ui)); }
+            Page::Affiliations => {
+                egui::ScrollArea::vertical().show(ui, |ui| self.affiliations.show(ui));
+            }
             Page::Phone => self.phone.show(ui),
             Page::Address => self.address.show(ui),
             Page::Association => {
@@ -926,14 +1023,170 @@ impl eframe::App for App {
             Page::Settings => {
                 ui.heading("Settings");
                 ui.add(
-                    egui::Slider::new(&mut self.timeout, 2..=60).text("Request timeout (seconds)"),
+                    egui::Slider::new(&mut self.timeout, 2..=60)
+                        .text("seconds to wait for a slow website"),
                 );
                 self.updates.show(ui, self.task.is_some());
             }
             Page::Diagnostics => self
                 .diagnostics
                 .show(ui, self.task.is_some(), self.db.is_some()),
+        }
+    }
+
+    fn show_history(&mut self, ui: &mut egui::Ui) {
+        // Pending notes belong in reports and backups made from this page.
+        if let Err(error) = self.results.flush(self.db.as_ref()) {
+            self.status = error;
+        }
+        let Some(db) = &mut self.db else {
+            ui.heading("History");
+            ui.label("Your history could not be opened, so searches are not being saved.");
+            return;
+        };
+        let busy = self.task.is_some();
+        match self.library.show(ui, db, busy, &mut self.status) {
+            Some(library::Action::Open(id)) => match self.results.open(db, id) {
+                Ok(()) => self.page = Page::Results,
+                Err(error) => self.status = error,
+            },
+            Some(library::Action::Deleted(id)) => {
+                if self.results.record() == Some(id) {
+                    self.results.detach();
+                }
+            }
+            Some(library::Action::Replaced) => {
+                self.results.detach();
+                self.case = None;
+            }
+            Some(library::Action::SearchIn(id)) => {
+                self.case = Some(id);
+                self.page = Page::Search;
+            }
+            None => {}
+        }
+    }
+
+    fn show_search(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.heading("Who are you looking for?");
+                ui.label("Type a username. Vidocq asks lots of websites if someone there uses it.");
+                let field = ui.add(
+                    egui::TextEdit::multiline(&mut self.names)
+                        .hint_text("For example: alex_smith99")
+                        .font(egui::FontId::proportional(18.0))
+                        .desired_rows(2)
+                        .desired_width(460.0)
+                        .return_key(egui::KeyboardShortcut::new(
+                            egui::Modifiers::SHIFT,
+                            egui::Key::Enter,
+                        )),
+                );
+                let enter = field.has_focus()
+                    && ui.input(|input| {
+                        input.key_pressed(egui::Key::Enter) && !input.modifiers.shift
+                    });
+                let ready = self.task.is_none();
+                let button = egui::Button::new(egui::RichText::new("Search").size(18.0).strong())
+                    .min_size(egui::vec2(130.0, 36.0));
+                let clicked = ui.add_enabled(ready, button).clicked();
+                if !ready {
+                    ui.label("A search is running. Wait for it to finish, or press Stop below.");
+                }
+                if !self.problem.is_empty() {
+                    ui.colored_label(ui.visuals().error_fg_color, &self.problem);
+                }
+                ui.label(
+                    "You can also paste a profile link. For several people, press Shift+Enter \
+                     and put each name on its own line.",
+                );
+                self.show_case_choice(ui);
+                ui.add_space(8.0);
+                ui.collapsing("More options", |ui| self.show_options(ui));
+                if ready && (clicked || enter) {
+                    self.start(ctx);
+                }
+            });
+    }
+
+    fn show_case_choice(&mut self, ui: &mut egui::Ui) {
+        let Some(Ok(cases)) = self.db.as_ref().map(history::cases) else {
+            return;
+        };
+        if !cases.iter().any(|case| Some(case.id) == self.case) {
+            self.case = None;
+        }
+        if !cases.is_empty() {
+            ui.horizontal(|ui| {
+                ui.label("Save in case:");
+                if let Some(case) = library::case_menu(ui, &cases, self.case) {
+                    self.case = case;
+                }
+            });
+        }
+    }
+
+    fn show_options(&mut self, ui: &mut egui::Ui) {
+        ui.label("The normal settings are fine for most searches.");
+        ui.checkbox(
+            &mut self.include_variants,
+            "Also try similar spellings (alex_smith, alex.smith…)",
+        );
+        if self.include_variants {
+            ui.indent("variants", |ui| {
+                ui.checkbox(
+                    &mut self.expanded_variants,
+                    "Try more spellings (finds more, but also more wrong people)",
+                );
+                if self.engine == Engine::Sherlock {
+                    self.typo_variants = false;
+                } else if self.expanded_variants {
+                    ui.checkbox(
+                        &mut self.typo_variants,
+                        "Try typing mistakes too (expect many wrong people)",
+                    );
+                }
+            });
+        }
+        ui.horizontal(|ui| {
+            ui.label("Search with:");
+            egui::ComboBox::from_id_salt("discovery_engine")
+                .selected_text(results::engine_label(&self.engine.source().name))
+                .show_ui(ui, |ui| {
+                    for (engine, label) in [
+                        (Engine::Native, "Vidocq (recommended)"),
+                        (Engine::Sherlock, "Sherlock (another search tool, slower)"),
+                        (
+                            Engine::Supplemental,
+                            "Vidocq extra lookup (experimental, 4 sites)",
+                        ),
+                    ] {
+                        ui.selectable_value(&mut self.engine, engine, label);
+                    }
+                });
         });
+        if self.engine == Engine::Native {
+            ui.checkbox(
+                &mut self.also_sherlock,
+                "Also run Sherlock (slower, but asks other sites too)",
+            );
+        }
+        let engines = self.engines();
+        for &engine in &engines {
+            if engines.len() > 1 {
+                ui.strong(results::engine_label(&engine.source().name));
+            }
+            ui.push_id(engine.name(), |ui| self.platforms.show(ui, engine));
+        }
+        if engines.contains(&Engine::Sherlock) {
+            ui.label("Sherlock test file (optional, for experts)");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.calibration_path)
+                    .hint_text("Path to a calibration JSON file"),
+            );
+        }
     }
 }
 
@@ -1107,8 +1360,8 @@ fn main() -> eframe::Result {
     };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([960.0, 630.0])
-            .with_min_inner_size([720.0, 470.0]),
+            .with_inner_size([1040.0, 720.0])
+            .with_min_inner_size([760.0, 520.0]),
         ..Default::default()
     };
     eframe::run_native(
@@ -1116,7 +1369,35 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |creation| {
             creation.egui_ctx.set_visuals(egui::Visuals::dark());
+            creation.egui_ctx.all_styles_mut(roomy_style);
             Ok(Box::new(App::new(report_folder)))
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_names;
+
+    #[test]
+    fn the_search_box_accepts_what_people_paste() {
+        assert_eq!(
+            read_names(" @alex, sam;alex\n\nhttps://www.instagram.com/kim/?hl=en ").unwrap(),
+            ["alex", "kim", "sam"]
+        );
+        assert_eq!(read_names("github.com/octocat").unwrap(), ["octocat"]);
+        assert_eq!(
+            read_names("https://bsky.app/profile/fixture.bsky.social").unwrap(),
+            ["fixture"]
+        );
+        for (input, problem) in [
+            ("  ", "Type a username"),
+            ("Alex Smith", "space"),
+            ("https://example.org/alex", "web address"),
+        ] {
+            assert!(read_names(input).unwrap_err().contains(problem), "{input}");
+        }
+        let many: Vec<_> = (0..21).map(|n| format!("name{n}")).collect();
+        assert!(read_names(&many.join(",")).unwrap_err().contains("21"));
+    }
 }

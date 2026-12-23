@@ -620,7 +620,7 @@ impl FixturePanel {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Offline test runner");
+        ui.heading("Offline tests");
         ui.weak("Local JSON files and synthetic tests · no network requests");
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {

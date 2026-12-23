@@ -91,10 +91,10 @@ pub struct PhonePanel {
 
 impl PhonePanel {
     pub fn show(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Phone number validation");
-        ui.label("Enter a number with its country calling code, or choose a region for domestic numbers. Validation uses embedded international numbering-plan metadata.");
+        ui.heading("Phone number check");
+        ui.label("Start the number with + and the country code, like +1 202 555 0100. Or type your country below and leave the code out.");
         ui.horizontal(|ui| {
-            ui.label("Domestic region (optional ISO code)");
+            ui.label("Country (two letters, optional)");
             ui.add(
                 egui::TextEdit::singleline(&mut self.domestic_region)
                     .hint_text("US, GB, IN…")
@@ -117,13 +117,13 @@ impl PhonePanel {
                 .map(Some)
                 .map_err(|_| "Enter a valid two-letter region code, or leave it empty.")
         };
-        ui.weak("Numbering-plan classification is based on number patterns. Assignment, reachability and ownership require independent evidence.");
+        ui.weak("A number can look right and still not be in use.");
         ui.add_space(8.0);
-        ui.label("First supplied number");
+        ui.label("Phone number");
         ui.add(egui::TextEdit::singleline(&mut self.left).hint_text("+1 (202) 555-0100"));
         let first = show_normalized(ui, &self.left, region);
         ui.add_space(10.0);
-        ui.label("Second supplied number (optional)");
+        ui.label("Another number to compare it with (optional)");
         ui.add(egui::TextEdit::singleline(&mut self.right).hint_text("+1 202 555 0100"));
         let second = show_normalized(ui, &self.right, region);
         if let (Some(left), Some(right)) = (first, second) {
@@ -131,10 +131,10 @@ impl PhonePanel {
             ui.strong(if left == right {
                 "Same normalized number."
             } else {
-                "Different normalized numbers."
+                "These are different numbers."
             });
         }
-        if ui.button("Clear numbers").clicked() {
+        if ui.button("Clear").clicked() {
             self.left.clear();
             self.right.clear();
         }
@@ -152,12 +152,12 @@ fn show_normalized(
     match region.and_then(|region| parse_number(input, region)) {
         Ok(number) => {
             let canonical = e164(&number);
-            ui.strong("Valid numbering-plan pattern");
+            ui.strong("This looks like a real number");
             egui::Grid::new(ui.next_auto_id()).show(ui, |ui| {
-                ui.label("E.164");
+                ui.label("Standard form");
                 ui.label(&canonical);
                 ui.end_row();
-                ui.label("International");
+                ui.label("From abroad");
                 ui.label(
                     number
                         .format()
@@ -165,7 +165,7 @@ fn show_normalized(
                         .to_string(),
                 );
                 ui.end_row();
-                ui.label("National");
+                ui.label("Inside the country");
                 ui.label(
                     number
                         .format()
@@ -173,14 +173,14 @@ fn show_normalized(
                         .to_string(),
                 );
                 ui.end_row();
-                ui.label("Calling code");
+                ui.label("Country code");
                 ui.label(format!("+{}", number.country().code()));
                 ui.end_row();
-                ui.label("Number type (pattern)");
+                ui.label("Kind of number");
                 ui.label(number_type(&number));
                 ui.end_row();
             });
-            if ui.button("Copy E.164 number").clicked() {
+            if ui.button("Copy number").clicked() {
                 ui.ctx().copy_text(canonical.clone());
             }
             Some(canonical)

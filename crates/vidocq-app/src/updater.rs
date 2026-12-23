@@ -540,8 +540,8 @@ impl UpdatePanel {
 
     pub fn show(&mut self, ui: &mut egui::Ui, search_running: bool) {
         ui.separator();
-        ui.heading("Updates and recovery");
-        ui.label(concat!("Installed version v", env!("CARGO_PKG_VERSION")));
+        ui.heading("Updates");
+        ui.label(concat!("You have version ", env!("CARGO_PKG_VERSION")));
         let available = self.pending.is_none() && !search_running;
         if !self.scanned_backups {
             self.scanned_backups = true;
@@ -595,12 +595,15 @@ impl UpdatePanel {
             }
         }
         ui.separator();
-        ui.heading("Roll back");
+        ui.heading("Go back to an older version");
         if let Some(backup) = self.offline.first()
             && ui
                 .add_enabled(
                     available,
-                    egui::Button::new(format!("Restore local {}", backup.tag)),
+                    egui::Button::new(format!(
+                        "Go back to {} (already on this computer)",
+                        backup.tag
+                    )),
                 )
                 .clicked()
         {
@@ -610,16 +613,16 @@ impl UpdatePanel {
             && ui
                 .add_enabled(
                     available,
-                    egui::Button::new(format!("Download previous {}", release.tag)),
+                    egui::Button::new(format!("Download and go back to {}", release.tag)),
                 )
                 .clicked()
         {
             self.confirm = Some(InstallSource::Online(release.clone()));
         }
         if self.offline.is_empty() && self.previous.is_none() {
-            ui.weak("Check GitHub for available rollback releases.");
+            ui.weak("Press Check for updates to see which older version you can go back to.");
         }
-        ui.weak("Updates and rollback verify the executable and preserve a backup beside the installation.");
+        ui.weak("Vidocq checks that every download is genuine and keeps a copy of your current version.");
         if let Some(candidate) = &self.confirm {
             let tag = match candidate {
                 InstallSource::Online(release) => &release.tag,

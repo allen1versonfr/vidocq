@@ -1,25 +1,28 @@
 [
   {
     "name": "GitHub",
+    "known": "github",
     "request": "https://api.github.com/users/{}",
     "profile": "https://github.com/{}",
     "missing_status": [404],
     "identity": "/login",
     "id": {"path": "/id", "format": "number"},
-    "details": {"name": ["/name"], "bio": "/bio", "location": ["/location"], "joined": "/created_at", "links": ["/blog"], "handles": {"https://x.com/": "/twitter_username"}}
+    "details": {"picture": "/avatar_url", "name": ["/name"], "bio": "/bio", "location": ["/location"], "joined": "/created_at", "links": ["/blog"], "handles": {"https://x.com/": "/twitter_username"}}
   },
   {
     "name": "GitLab",
+    "known": "gitlab-bot",
     "request": "https://gitlab.com/api/v4/users?username={}",
     "profile": "https://gitlab.com/{}",
     "rules": [{"when": [{"path": "", "empty": true}], "outcome": "not_found"}],
     "single": "",
     "identity": "/0/username",
     "id": {"path": "/0/id", "format": "number"},
-    "details": {"name": ["/0/name"]}
+    "details": {"picture": "/0/avatar_url", "name": ["/0/name"]}
   },
   {
     "name": "Hacker News",
+    "known": "whoishiring",
     "body_limit_kb": 4096,
     "request": "https://hacker-news.firebaseio.com/v0/user/{}.json",
     "profile": "https://news.ycombinator.com/user?id={}",
@@ -30,6 +33,7 @@
   },
   {
     "name": "Instagram",
+    "known": "instagram",
     "kind": "instagram",
     "request": "https://www.instagram.com/{}/",
     "profile": "https://www.instagram.com/{}/",
@@ -39,6 +43,7 @@
   },
   {
     "name": "TikTok",
+    "known": "tiktok",
     "kind": "tiktok",
     "request": "https://www.tiktok.com/@{}",
     "profile": "https://www.tiktok.com/@{}",
@@ -47,36 +52,40 @@
   },
   {
     "name": "Codeberg",
+    "known": "Codeberg",
     "supplemental": true,
     "request": "https://codeberg.org/api/v1/users/{}",
     "profile": "https://codeberg.org/{}",
     "missing_status": [404],
     "identity": "/login",
     "id": {"path": "/id", "format": "number"},
-    "details": {"name": ["/full_name"], "bio": "/description", "location": ["/location"], "joined": "/created", "links": ["/website"]}
+    "details": {"picture": "/avatar_url", "name": ["/full_name"], "bio": "/description", "location": ["/location"], "joined": "/created", "links": ["/website"]}
   },
   {
     "name": "Gitea",
+    "known": "gitea",
     "supplemental": true,
     "request": "https://gitea.com/api/v1/users/{}",
     "profile": "https://gitea.com/{}",
     "missing_status": [404],
     "identity": "/login",
     "id": {"path": "/id", "format": "number"},
-    "details": {"name": ["/full_name"], "bio": "/description", "location": ["/location"], "joined": "/created", "links": ["/website"]}
+    "details": {"picture": "/avatar_url", "name": ["/full_name"], "bio": "/description", "location": ["/location"], "joined": "/created", "links": ["/website"]}
   },
   {
     "name": "DEV Community",
+    "known": "ben",
     "supplemental": true,
     "request": "https://dev.to/api/users/by_username?url={}",
     "profile": "https://dev.to/{}",
     "missing_status": [404],
     "identity": "/username",
     "id": {"path": "/id", "format": "number"},
-    "details": {"name": ["/name"], "bio": "/summary", "location": ["/location"], "joined": "/joined_at", "links": ["/website_url"], "handles": {"https://github.com/": "/github_username", "https://x.com/": "/twitter_username"}}
+    "details": {"picture": "/profile_image", "name": ["/name"], "bio": "/summary", "location": ["/location"], "joined": "/joined_at", "links": ["/website_url"], "handles": {"https://github.com/": "/github_username", "https://x.com/": "/twitter_username"}}
   },
   {
     "name": "Wikipedia",
+    "known": "ClueBot_NG",
     "supplemental": true,
     "request": "https://en.wikipedia.org/w/api.php?action=query&list=users&ususers={}&format=json",
     "detail_query": [["usprop", "registration"]],
@@ -90,6 +99,7 @@
   },
   {
     "name": "VSCO",
+    "known": "vsco",
     "kind": "open_graph",
     "evidence": ["username", "canonical"],
     "request": "https://vsco.co/{}/gallery",
@@ -99,6 +109,7 @@
   },
   {
     "name": "Twitch",
+    "known": "twitch",
     "kind": "open_graph",
     "evidence": ["username"],
     "request": "https://www.twitch.tv/{}",
@@ -108,6 +119,7 @@
   },
   {
     "name": "Spotify",
+    "known": "spotify",
     "missing_status": [404],
     "kind": "open_graph",
     "evidence": ["canonical"],
@@ -118,17 +130,19 @@
   },
   {
     "name": "Bluesky",
+    "known": "bsky.app",
     "request": "https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile?actor={}",
     "profile": "https://bsky.app/profile/{}",
     "username": "^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$",
-    "control_suffix": ".bsky.social",
+    "default_suffix": ".bsky.social",
     "rules": [{"status": 400, "when": [{"path": "/message", "contains": "profile not found"}], "outcome": "not_found"}],
     "identity": "/handle",
     "id": {"path": "/did", "format": "did"},
-    "details": {"name": ["/displayName"], "bio": "/description", "joined": "/createdAt"}
+    "details": {"picture": "/avatar", "name": ["/displayName"], "bio": "/description", "joined": "/createdAt"}
   },
   {
     "name": "X",
+    "known": "X",
     "request": "https://api.x.com/2/users/by/username/{}",
     "detail_query": [["user.fields", "created_at,description,location,url"]],
     "profile": "https://x.com/{}",
@@ -141,6 +155,7 @@
   },
   {
     "name": "Last.fm",
+    "known": "RJ",
     "request": "https://ws.audioscrobbler.com/2.0/?method=user.getinfo&user={}&format=json",
     "profile": "https://www.last.fm/user/{}",
     "credential": {"env": "VIDOCQ_LASTFM_API_KEY", "send": "query", "name": "api_key"},
@@ -151,6 +166,7 @@
   },
   {
     "name": "Steam",
+    "known": "valve",
     "request": "https://api.steampowered.com/ISteamUser/ResolveVanityURL/v1/?vanityurl={}&url_type=1",
     "profile": "https://steamcommunity.com/id/{}",
     "credential": {"env": "VIDOCQ_STEAM_API_KEY", "send": "header", "name": "x-webapi-key"},
@@ -160,6 +176,7 @@
   },
   {
     "name": "Mastodon (mastodon.social)",
+    "known": "Mastodon",
     "request": "https://mastodon.social/api/v1/accounts/lookup?acct={}",
     "profile": "https://mastodon.social/@{}",
     "aliases": ["https://mastodon.social/users/{}"],
@@ -167,10 +184,11 @@
     "missing_status": [404],
     "identity": "/username",
     "id": {"path": "/id", "format": "digits"},
-    "details": {"name": ["/display_name"], "bio": "/note", "html": true, "joined": "/created_at", "links": ["/fields/*/value"]}
+    "details": {"picture": "/avatar", "name": ["/display_name"], "bio": "/note", "html": true, "joined": "/created_at", "links": ["/fields/*/value"]}
   },
   {
     "name": "Mastodon (mastodon.online)",
+    "known": "mastodon",
     "request": "https://mastodon.online/api/v1/accounts/lookup?acct={}",
     "profile": "https://mastodon.online/@{}",
     "aliases": ["https://mastodon.online/users/{}"],
@@ -178,10 +196,11 @@
     "missing_status": [404],
     "identity": "/username",
     "id": {"path": "/id", "format": "digits"},
-    "details": {"name": ["/display_name"], "bio": "/note", "html": true, "joined": "/created_at", "links": ["/fields/*/value"]}
+    "details": {"picture": "/avatar", "name": ["/display_name"], "bio": "/note", "html": true, "joined": "/created_at", "links": ["/fields/*/value"]}
   },
   {
     "name": "Mastodon (mstdn.social)",
+    "known": "mstdn",
     "request": "https://mstdn.social/api/v1/accounts/lookup?acct={}",
     "profile": "https://mstdn.social/@{}",
     "aliases": ["https://mstdn.social/users/{}"],
@@ -189,10 +208,11 @@
     "missing_status": [404],
     "identity": "/username",
     "id": {"path": "/id", "format": "digits"},
-    "details": {"name": ["/display_name"], "bio": "/note", "html": true, "joined": "/created_at", "links": ["/fields/*/value"]}
+    "details": {"picture": "/avatar", "name": ["/display_name"], "bio": "/note", "html": true, "joined": "/created_at", "links": ["/fields/*/value"]}
   },
   {
     "name": "Mastodon (fosstodon.org)",
+    "known": "fosstodon",
     "request": "https://fosstodon.org/api/v1/accounts/lookup?acct={}",
     "profile": "https://fosstodon.org/@{}",
     "aliases": ["https://fosstodon.org/users/{}"],
@@ -200,10 +220,11 @@
     "missing_status": [404],
     "identity": "/username",
     "id": {"path": "/id", "format": "digits"},
-    "details": {"name": ["/display_name"], "bio": "/note", "html": true, "joined": "/created_at", "links": ["/fields/*/value"]}
+    "details": {"picture": "/avatar", "name": ["/display_name"], "bio": "/note", "html": true, "joined": "/created_at", "links": ["/fields/*/value"]}
   },
   {
     "name": "Mastodon (hachyderm.io)",
+    "known": "hachyderm",
     "request": "https://hachyderm.io/api/v1/accounts/lookup?acct={}",
     "profile": "https://hachyderm.io/@{}",
     "aliases": ["https://hachyderm.io/users/{}"],
@@ -211,10 +232,11 @@
     "missing_status": [404],
     "identity": "/username",
     "id": {"path": "/id", "format": "digits"},
-    "details": {"name": ["/display_name"], "bio": "/note", "html": true, "joined": "/created_at", "links": ["/fields/*/value"]}
+    "details": {"picture": "/avatar", "name": ["/display_name"], "bio": "/note", "html": true, "joined": "/created_at", "links": ["/fields/*/value"]}
   },
   {
     "name": "Mastodon (infosec.exchange)",
+    "known": "admin",
     "request": "https://infosec.exchange/api/v1/accounts/lookup?acct={}",
     "profile": "https://infosec.exchange/@{}",
     "aliases": ["https://infosec.exchange/users/{}"],
@@ -222,10 +244,11 @@
     "missing_status": [404],
     "identity": "/username",
     "id": {"path": "/id", "format": "digits"},
-    "details": {"name": ["/display_name"], "bio": "/note", "html": true, "joined": "/created_at", "links": ["/fields/*/value"]}
+    "details": {"picture": "/avatar", "name": ["/display_name"], "bio": "/note", "html": true, "joined": "/created_at", "links": ["/fields/*/value"]}
   },
   {
     "name": "YouTube",
+    "known": "youtube",
     "kind": "youtube",
     "request": "https://www.youtube.com/@{}",
     "profile": "https://www.youtube.com/@{}",
@@ -234,6 +257,7 @@
   },
   {
     "name": "Keybase",
+    "known": "max",
     "request": "https://keybase.io/_/api/1.0/user/lookup.json?usernames={}&fields=basics,profile,proofs_summary",
     "profile": "https://keybase.io/{}",
     "username": "^[A-Za-z0-9_]{1,25}$",
@@ -241,10 +265,11 @@
     "single": "/them",
     "identity": "/them/0/basics/username",
     "id": {"path": "/them/0/id", "format": "text"},
-    "details": {"name": ["/them/0/profile/full_name"], "bio": "/them/0/profile/bio", "location": ["/them/0/profile/location"], "joined": "/them/0/basics/ctime", "joined_format": "unix", "links": ["/them/0/proofs_summary/all/*/service_url"]}
+    "details": {"picture": "/them/0/pictures/primary/url", "name": ["/them/0/profile/full_name"], "bio": "/them/0/profile/bio", "location": ["/them/0/profile/location"], "joined": "/them/0/basics/ctime", "joined_format": "unix", "links": ["/them/0/proofs_summary/all/*/service_url"]}
   },
   {
     "name": "Lichess",
+    "known": "lichess",
     "request": "https://lichess.org/api/user/{}",
     "profile": "https://lichess.org/@/{}",
     "username": "^[A-Za-z0-9_-]{2,30}$",
@@ -255,15 +280,17 @@
   },
   {
     "name": "Chess.com",
+    "known": "chesscom",
     "request": "https://api.chess.com/pub/player/{}",
     "profile": "https://www.chess.com/member/{}",
     "missing_status": [404],
     "identity": "/username",
     "id": {"path": "/player_id", "format": "number"},
-    "details": {"name": ["/name"], "location": ["/location"], "joined": "/joined", "joined_format": "unix", "links": ["/streaming_platforms/*/channel_url"]}
+    "details": {"picture": "/avatar", "name": ["/name"], "location": ["/location"], "joined": "/joined", "joined_format": "unix", "links": ["/streaming_platforms/*/channel_url"]}
   },
   {
     "name": "RubyGems",
+    "known": "rails",
     "request": "https://rubygems.org/api/v1/profiles/{}.json",
     "profile": "https://rubygems.org/profiles/{}",
     "missing_status": [404],
@@ -272,52 +299,58 @@
   },
   {
     "name": "crates.io",
+    "known": "rust-lang-owner",
     "request": "https://crates.io/api/v1/users/{}",
     "profile": "https://crates.io/users/{}",
     "missing_status": [404],
     "identity": "/user/login",
     "id": {"path": "/user/id", "format": "number"},
-    "details": {"name": ["/user/name"], "links": ["/user/url"], "joined": "/user/created_at"}
+    "details": {"picture": "/user/avatar", "name": ["/user/name"], "links": ["/user/url"], "joined": "/user/created_at"}
   },
   {
     "name": "Hugging Face",
+    "known": "julien-c",
     "request": "https://huggingface.co/api/users/{}/overview",
     "profile": "https://huggingface.co/{}",
     "missing_status": [404],
     "identity": "/user",
     "id": {"path": "/_id", "format": "text"},
-    "details": {"name": ["/fullname"], "bio": "/details", "joined": "/createdAt"}
+    "details": {"picture": "/avatarUrl", "name": ["/fullname"], "bio": "/details", "joined": "/createdAt"}
   },
   {
     "name": "Codeforces",
+    "known": "MikeMirzayanov",
     "request": "https://codeforces.com/api/user.info?handles={}",
     "profile": "https://codeforces.com/profile/{}",
     "rules": [{"status": 400, "when": [{"path": "/comment", "contains": "not found"}], "outcome": "not_found"}],
     "single": "/result",
     "identity": "/result/0/handle",
-    "details": {"name": ["/result/0/firstName", "/result/0/lastName"], "location": ["/result/0/city", "/result/0/country"], "joined": "/result/0/registrationTimeSeconds", "joined_format": "unix"}
+    "details": {"picture": "/result/0/titlePhoto", "name": ["/result/0/firstName", "/result/0/lastName"], "location": ["/result/0/city", "/result/0/country"], "joined": "/result/0/registrationTimeSeconds", "joined_format": "unix"}
   },
   {
     "name": "Gravatar",
+    "known": "gravatar",
     "request": "https://gravatar.com/{}.json",
     "profile": "https://gravatar.com/{}",
     "missing_status": [404],
     "single": "/entry",
     "identity": "/entry/0/preferredUsername",
-    "details": {"name": ["/entry/0/displayName"], "bio": "/entry/0/aboutMe", "location": ["/entry/0/currentLocation"], "links": ["/entry/0/accounts/*/url", "/entry/0/urls/*/value"]}
+    "details": {"picture": "/entry/0/thumbnailUrl", "name": ["/entry/0/displayName"], "bio": "/entry/0/aboutMe", "location": ["/entry/0/currentLocation"], "links": ["/entry/0/accounts/*/url", "/entry/0/urls/*/value"]}
   },
   {
     "name": "Scratch",
+    "known": "ScratchTeam",
     "request": "https://api.scratch.mit.edu/users/{}",
     "profile": "https://scratch.mit.edu/users/{}/",
     "username": "^[A-Za-z0-9_-]{2,20}$",
     "missing_status": [404],
     "identity": "/username",
     "id": {"path": "/id", "format": "number"},
-    "details": {"bio": "/profile/bio", "location": ["/profile/country"], "joined": "/history/joined"}
+    "details": {"picture": "/profile/images/90x90", "bio": "/profile/bio", "location": ["/profile/country"], "joined": "/history/joined"}
   },
   {
     "name": "Minecraft",
+    "known": "MHF_Steve",
     "request": "https://api.mojang.com/users/profiles/minecraft/{}",
     "profile": "https://namemc.com/profile/{}",
     "username": "^[A-Za-z0-9_]{1,25}$",
@@ -327,6 +360,7 @@
   },
   {
     "name": "Duolingo",
+    "known": "duolingo",
     "request": "https://www.duolingo.com/2017-06-30/users?username={}&fields=users%7Busername,name,id,bio,creationDate%7D",
     "profile": "https://www.duolingo.com/profile/{}",
     "rules": [{"when": [{"path": "/users", "empty": true}], "outcome": "not_found"}],
@@ -337,6 +371,7 @@
   },
   {
     "name": "Launchpad",
+    "known": "launchpad",
     "request": "https://api.launchpad.net/1.0/~{}",
     "profile": "https://launchpad.net/~{}",
     "missing_status": [404],
@@ -345,6 +380,7 @@
   },
   {
     "name": "Lobsters",
+    "known": "inactive-user",
     "request": "https://lobste.rs/~{}.json",
     "profile": "https://lobste.rs/~{}",
     "aliases": ["https://lobste.rs/u/{}"],
@@ -354,6 +390,7 @@
   },
   {
     "name": "Monkeytype",
+    "known": "monkeytype",
     "request": "https://api.monkeytype.com/users/{}/profile",
     "profile": "https://monkeytype.com/profile/{}",
     "missing_status": [404],
@@ -363,6 +400,7 @@
   },
   {
     "name": "Codewars",
+    "known": "codewars",
     "request": "https://www.codewars.com/api/v1/users/{}",
     "profile": "https://www.codewars.com/users/{}",
     "missing_status": [404],
@@ -372,25 +410,28 @@
   },
   {
     "name": "Lemmy (lemmy.world)",
+    "known": "LemmyWorld",
     "request": "https://lemmy.world/api/v3/user?username={}",
     "profile": "https://lemmy.world/u/{}",
     "username": "^[A-Za-z0-9_]+$",
     "missing_status": [404],
     "identity": "/person_view/person/name",
     "id": {"path": "/person_view/person/id", "format": "number"},
-    "details": {"name": ["/person_view/person/display_name"], "bio": "/person_view/person/bio", "joined": "/person_view/person/published"}
+    "details": {"picture": "/person_view/person/avatar", "name": ["/person_view/person/display_name"], "bio": "/person_view/person/bio", "joined": "/person_view/person/published"}
   },
   {
     "name": "Mixcloud",
+    "known": "mixcloud",
     "request": "https://api.mixcloud.com/{}/",
     "profile": "https://www.mixcloud.com/{}/",
     "media": ["text/javascript"],
     "missing_status": [404],
     "identity": "/username",
-    "details": {"name": ["/name"], "bio": "/biog", "location": ["/city", "/country"], "joined": "/created_time"}
+    "details": {"picture": "/pictures/large", "name": ["/name"], "bio": "/biog", "location": ["/city", "/country"], "joined": "/created_time"}
   },
   {
     "name": "Dailymotion",
+    "known": "dailymotion",
     "request": "https://api.dailymotion.com/user/{}?fields=id,username,screenname,description,created_time,url",
     "profile": "https://www.dailymotion.com/{}",
     "missing_status": [404],
@@ -400,11 +441,12 @@
   },
   {
     "name": "Wattpad",
+    "known": "Wattpad",
     "request": "https://www.wattpad.com/api/v3/users/{}",
     "profile": "https://www.wattpad.com/user/{}",
     "rules": [{"status": 400, "when": [{"path": "/error_code", "equals": [1014]}], "outcome": "not_found"}],
     "missing_status": [404],
     "identity": "/username",
-    "details": {"name": ["/name"], "bio": "/description", "html": true, "location": ["/location"], "joined": "/createDate", "links": ["/website"]}
+    "details": {"picture": "/avatar", "name": ["/name"], "bio": "/description", "html": true, "location": ["/location"], "joined": "/createDate", "links": ["/website"]}
   }
 ]

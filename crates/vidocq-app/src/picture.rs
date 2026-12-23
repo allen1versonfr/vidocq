@@ -1,0 +1,154 @@
+//! Compares profile pictures by their overall look. It recognises copies of one image,
+//! never the people in it.
+
+use std::io::{Cursor, Read};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use image::{DynamicImage, ImageReader, Limits, Rgba, RgbaImage, imageops};
+use reqwest::{Url, blocking::Client};
+use vidocq_core::Picture;
+
+const MAX_BYTES: u64 = 3 * 1024 * 1024;
+const SMALL_SIDE: u32 = 64;
+/// Bits out of 128 that resizing and recompressing may change.
+const SAME_WITHIN: u32 = 10;
+/// How far the average color may drift, per channel.
+const COLOR_WITHIN: u8 = 14;
+
+pub fn fetch(client: &Client, url: Url) -> Option<Picture> {
+    let response = client.get(url.clone()).send().ok()?;
+    if response.status().as_u16() != 200 {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    response.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return None;
+    }
+    let (hash, small) = summarize(&bytes)?;
+    Some(Picture { url, hash, small })
+}
+
+/// The look fingerprint and a small copy. Blank pictures have no usable look.
+fn summarize(bytes: &[u8]) -> Option<(String, String)> {
+    let mut reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(5_000);
+    limits.max_image_height = Some(5_000);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    let picture = reader.decode().ok()?.to_rgba8();
+    // Sites fill transparent areas differently, so settle on white.
+    let mut flat = RgbaImage::from_pixel(picture.width(), picture.height(), Rgba([255; 4]));
+    imageops::overlay(&mut flat, &picture, 0, 0);
+    let flat = DynamicImage::ImageRgba8(flat);
+
+    let gray = flat
+        .resize_exact(9, 9, imageops::FilterType::Triangle)
+        .to_luma8();
+    let (low, high) = gray
+        .pixels()
+        .fold((u8::MAX, u8::MIN), |(low, high), pixel| {
+            (low.min(pixel[0]), high.max(pixel[0]))
+        });
+    if high - low < 12 {
+        return None;
+    }
+    let mut look = 0u128;
+    for y in 0..8 {
+        for x in 0..8 {
+            let here = gray.get_pixel(x, y)[0];
+            look = look << 1 | u128::from(here > gray.get_pixel(x + 1, y)[0]);
+            look = look << 1 | u128::from(here > gray.get_pixel(x, y + 1)[0]);
+        }
+    }
+    let mut small = Cursor::new(Vec::new());
+    flat.resize_to_fill(SMALL_SIDE, SMALL_SIDE, imageops::FilterType::Triangle)
+        .to_rgb8()
+        .write_to(&mut small, image::ImageFormat::Jpeg)
+        .ok()?;
+    let average = flat
+        .resize_exact(1, 1, imageops::FilterType::Triangle)
+        .to_rgb8();
+    let [red, green, blue] = average.get_pixel(0, 0).0;
+    let look = format!("{look:032x}{red:02x}{green:02x}{blue:02x}");
+    Some((look, STANDARD.encode(small.into_inner())))
+}
+
+pub fn same_look(first: &str, second: &str) -> bool {
+    let parts = |look: &str| {
+        let shape = u128::from_str_radix(look.get(..32)?, 16).ok()?;
+        let color = u32::from_str_radix(look.get(32..)?, 16).ok()?;
+        Some((shape, color.to_be_bytes()))
+    };
+    match (parts(first), parts(second)) {
+        (Some((first, tint)), Some((second, other_tint))) => {
+            (first ^ second).count_ones() <= SAME_WITHIN
+                && tint
+                    .iter()
+                    .zip(other_tint)
+                    .all(|(a, b)| a.abs_diff(b) <= COLOR_WITHIN)
+        }
+        _ => false,
+    }
+}
+
+/// Pixels of a stored small copy, for showing it on screen.
+pub fn pixels(small: &str) -> Option<([usize; 2], Vec<u8>)> {
+    let bytes = STANDARD.decode(small).ok()?;
+    let picture = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg).ok()?;
+    let size = [picture.width() as usize, picture.height() as usize];
+    (size[0] <= 256 && size[1] <= 256).then(|| (size, picture.to_rgba8().into_raw()))
+}
+
+#[cfg(test)]
+pub fn sample(seed: u32) -> (String, String) {
+    summarize(&drawing(seed, 200, image::ImageFormat::Png)).unwrap()
+}
+
+#[cfg(test)]
+fn drawing(seed: u32, side: u32, format: image::ImageFormat) -> Vec<u8> {
+    let picture = image::RgbImage::from_fn(side, side, |x, y| {
+        let (column, row) = (x * 6 / side, y * 6 / side);
+        let value = (column * 37 + row * 91 + seed * (column * row + 13)) * 57 % 256;
+        image::Rgb([value as u8, (value * 3 % 256) as u8, 90])
+    });
+    let mut bytes = Cursor::new(Vec::new());
+    picture.write_to(&mut bytes, format).unwrap();
+    bytes.into_inner()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copies_match_after_resizing_and_different_pictures_do_not() {
+        let look = |bytes: &[u8]| summarize(bytes).unwrap().0;
+        let original = look(&drawing(1, 400, image::ImageFormat::Png));
+        let copy = look(&drawing(1, 96, image::ImageFormat::Jpeg));
+        assert!(same_look(&original, &copy));
+        for seed in 2..8 {
+            assert!(!same_look(
+                &original,
+                &look(&drawing(seed, 200, image::ImageFormat::Png))
+            ));
+        }
+        assert!(!same_look("", ""));
+    }
+
+    #[test]
+    fn blank_and_broken_pictures_are_ignored() {
+        let mut blank = Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(50, 50, image::Rgb([200, 200, 200]))
+            .write_to(&mut blank, image::ImageFormat::Png)
+            .unwrap();
+        assert!(summarize(&blank.into_inner()).is_none());
+        assert!(summarize(b"not a picture").is_none());
+        let (_, small) = sample(1);
+        assert_eq!(pixels(&small).unwrap().0, [64, 64]);
+        assert!(pixels("AAAA").is_none());
+    }
+}

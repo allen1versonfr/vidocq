@@ -31,22 +31,3 @@ jobs:
             dist/Vidocq.exe.sha256
           if-no-files-found: error
           retention-days: 14
-      - name: Temporary live check before releasing
-        shell: python
-        run: |
-          import collections, hashlib, json, pathlib, subprocess
-          root = pathlib.Path("live-check"); root.mkdir()
-          data = json.dumps([{"id": "public-organisation", "inputs": {"seed_accounts": [{"platform": "fixture", "username": "github"}]},
-                              "ground_truth": {"confirmed": [], "uncertain": [], "false_positives": []}}]).encode()
-          (root / "truth.json").write_bytes(data)
-          (root / "truth.sha256").write_text(hashlib.sha256(data).hexdigest())
-          for mode in ("benchmark-native", "benchmark"):
-              report = root / f"{mode}.json"
-              code = subprocess.run(["dist/Vidocq.exe", mode, root / "truth.json", root / "truth.sha256", report], timeout=600).returncode
-              if not report.exists():
-                  print(mode, "failed", code, [p.read_text() for p in root.glob("*.error.txt")]); continue
-              case = json.loads(report.read_text())["cases"][0]
-              print(mode, code, case["status"], dict(collections.Counter(c["outcome"] for c in case["checks"])))
-              for c in case["checks"]:
-                  if mode == "benchmark-native" or c["outcome"] == "match":
-                      print("  ", c["platform"].encode("ascii", "replace").decode(), c["outcome"], c["http_status"], c.get("control"), c.get("checked_at"))

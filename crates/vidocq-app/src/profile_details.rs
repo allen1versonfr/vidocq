@@ -125,6 +125,39 @@ fn finish(mut details: ProfileDetails) -> Option<ProfileDetails> {
     (details != ProfileDetails::default()).then_some(details)
 }
 
+/// The address of the profile picture, unless it is a site's stand-in image.
+pub fn picture(site: &Site, body: &str) -> Option<Url> {
+    let address = if site.html() {
+        let tiktok = regex::Regex::new(r#""avatarLarger":("[^"]+")"#).unwrap();
+        match tiktok.captures(body) {
+            Some(found) if site.name == "TikTok" => serde_json::from_str(&found[1]).ok()?,
+            _ => {
+                let selector = scraper::Selector::parse(r#"meta[property="og:image"]"#).unwrap();
+                scraper::Html::parse_document(body)
+                    .select(&selector)
+                    .next()?
+                    .value()
+                    .attr("content")?
+                    .to_owned()
+            }
+        }
+    } else if site.details.picture.is_empty() {
+        return None;
+    } else {
+        serde_json::from_str::<Value>(body)
+            .ok()?
+            .pointer(&site.details.picture)?
+            .as_str()?
+            .to_owned()
+    };
+    let url = link(&address)?;
+    let path = url.path().to_lowercase();
+    let stand_in = ["missing", "default", "no-title", "no-avatar", "noavatar"]
+        .iter()
+        .any(|word| path.contains(word));
+    (url.scheme() == "https" && !stand_in).then_some(url)
+}
+
 /// Every value a path reaches; a `*` step visits each list item.
 fn values<'a>(body: &'a Value, path: &str) -> Vec<&'a Value> {
     match path.split_once("/*") {

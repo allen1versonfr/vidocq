@@ -99,12 +99,13 @@ pub struct DirectoryPanel {
 
 impl DirectoryPanel {
     pub fn show(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Business directory");
-        ui.label("Compare a business name and location with supplied public business records. The file stays on this device.");
-        ui.label("Directory JSON file");
+        ui.heading("Business records");
+        ui.label("Type a business name and place to find it in your records file. The file stays on this computer.");
+        ui.label("Your records file (JSON)");
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.path).desired_width(420.0));
-            if ui.button("Load directory").clicked() {
+            ui.add(egui::TextEdit::singleline(&mut self.path).desired_width(380.0));
+            super::dialogs::choose(ui, &mut self.path, "JSON", "json");
+            if ui.button("Open it").clicked() {
                 self.records.clear();
                 self.searched = false;
                 match load(Path::new(self.path.trim())) {
@@ -133,7 +134,7 @@ impl DirectoryPanel {
                     && [&self.name, &self.city, &self.region]
                         .iter()
                         .all(|field| !normalize(field).is_empty()),
-                egui::Button::new("Compare records"),
+                egui::Button::new("Look it up"),
             )
             .clicked()
         {
@@ -154,7 +155,7 @@ impl DirectoryPanel {
                         record.name, record.city, record.region
                     ));
                     ui.label(&record.source);
-                    if ui.button("Copy source URL").clicked() {
+                    if ui.button("Copy source link").clicked() {
                         ui.ctx().copy_text(record.source.clone());
                     }
                     ui.separator();

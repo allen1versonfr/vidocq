@@ -36,6 +36,27 @@ pub struct ProfileMatch {
     pub url: Url,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<ProfileDetails>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<Picture>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<Proof>,
+}
+
+/// A profile picture reduced to a small copy and a fingerprint of its overall look.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Picture {
+    pub url: Url,
+    pub hash: String,
+    /// Base64 JPEG.
+    pub small: String,
+}
+
+/// Exactly what the site answered when the match was found.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Proof {
+    pub sha256: String,
+    pub media_type: String,
+    pub body: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -168,6 +189,8 @@ mod tests {
                 username: "@Example".into(),
                 url: Url::parse(url).unwrap(),
                 details: None,
+                picture: None,
+                proof: None,
             },
             EngineSource {
                 name: engine.into(),
