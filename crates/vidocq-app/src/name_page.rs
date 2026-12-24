@@ -6,7 +6,9 @@ use eframe::egui;
 use reqwest::Url;
 
 use crate::{
-    lookup, sites,
+    lookup,
+    search_box::{self, Glance},
+    sites,
     web::{self, Hit},
 };
 
@@ -115,7 +117,7 @@ impl Answer {
                 .map(|(site, name)| (site.name.clone(), name));
             let key = match &account {
                 Some((site, name)) => format!("{site} {}", name.to_lowercase()),
-                None => hit.url.trim_end_matches('/').to_owned(),
+                None => web::page_key(&hit.url),
             };
             if !self.seen.insert(key) {
                 continue;
@@ -156,13 +158,41 @@ impl NamePage {
             Ok(person) => {
                 let repaint = ctx.clone();
                 let queries = person.queries();
-                self.search = Some(web::start_all(queries, move || repaint.request_repaint()));
+                self.search = Some(web::start(web::questions(&queries), move || {
+                    repaint.request_repaint()
+                }));
                 self.answer = Some(Answer {
                     person,
                     ..Answer::default()
                 });
             }
             Err(problem) => self.problem = problem,
+        }
+    }
+
+    /// Looks up a name that was typed into the search box, such as "Jane Doe, Boston".
+    pub fn open(&mut self, ctx: &egui::Context, text: &str) {
+        let (name, detail) = search_box::split_person(text);
+        (self.name, self.detail) = (name.to_owned(), detail.to_owned());
+        self.start(ctx);
+    }
+
+    pub fn glance(&self) -> Glance {
+        let matches = self
+            .answer
+            .as_ref()
+            .map_or(0, |answer| answer.matches.len());
+        let busy = self.search.is_some();
+        let text = match search_box::count(matches, "possible match", "possible matches") {
+            _ if !self.problem.is_empty() => self.problem.clone(),
+            Some(text) => format!("{text} on the web."),
+            None if busy => String::new(),
+            None => "No page was found with this name.".into(),
+        };
+        Glance {
+            title: format!("Real name: {}", self.name),
+            text,
+            busy,
         }
     }
 
@@ -174,19 +204,23 @@ impl NamePage {
                     self.needs_person = true;
                     continue;
                 }
-                Ok(web::Step::Part(found)) => {
+                Ok(web::Step::Part(engine, found)) => {
                     self.needs_person = false;
-                    answer.add(found);
+                    match found {
+                        Ok(found) => answer.add(found),
+                        Err(reason) => {
+                            answer.problem = Some(format!("{}: {reason}", engine.name()));
+                        }
+                    }
                     continue;
                 }
-                Ok(web::Step::Done(found)) => found,
+                Ok(web::Step::Done(done)) => done,
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => Err("The search stopped unexpectedly".into()),
             };
             self.search = None;
-            match done {
-                Ok(found) => answer.add(found),
-                Err(problem) => answer.problem = Some(problem),
+            if let Err(problem) = done {
+                answer.problem = Some(problem);
             }
         }
     }

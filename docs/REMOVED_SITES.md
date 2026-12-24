@@ -1,6 +1,6 @@
 # Sherlock sites that were removed
 
-Since v0.37.0 Vidocq no longer asks Sherlock about 155 sites, by the owner's decision. Sherlock 0.16.2 lists 481; 19 more are marked as adult and were always left out, so 307 remain.
+Since v0.37.0 Vidocq no longer asks Sherlock about 155 sites, by the owner's decision. Sherlock 0.16.2 lists 481. That left 307, plus 19 marked as adult that were always left out before v0.44.0 and are asked now, so 326 in all.
 
 The list is in [workers/sherlock/removed.json](../workers/sherlock/removed.json). To bring a site back, take its name out of that file and build again. Vidocq's own Rust engine is not affected: it still checks Archive.org, Reddit and Spotify. Older saved searches keep their results from removed sites.
 

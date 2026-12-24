@@ -11,7 +11,9 @@ use crate::{
     clock,
     history::Kind,
     lookup::{self, Card},
+    search_box::Glance,
     sources::Listing,
+    web::Hit,
 };
 
 impl lookup::Report for Report {
@@ -43,6 +45,17 @@ impl lookup::Report for Report {
 
     fn mentioned_in(&self, text: &str) -> bool {
         self.place.mentioned_in(text)
+    }
+
+    fn shown_on(&self, hit: &Hit) -> bool {
+        self.place.shown_in(&format!("{} {}", hit.title, hit.text))
+            || self.place.shown_in(&hit.url.replace("%20", " "))
+    }
+
+    /// Other towns have streets with the same name.
+    fn comes_first(&self, hit: &Hit) -> bool {
+        self.place
+            .in_town(&format!("{} {} {}", hit.title, hit.text, hit.url))
     }
 
     fn rows(&self) -> Vec<(&'static str, String)> {
@@ -81,6 +94,10 @@ fn warning(place: &Place) -> Option<&'static str> {
         Some("The map doesn't know this address. Check the spelling, and add the city and country.")
     } else if place.number.is_empty() {
         Some("The map doesn't know a house number here, only the street or place.")
+    } else if place.unmapped {
+        Some(
+            "The map knows this street, but not this house number. Everything below was looked up with the number you typed.",
+        )
     } else {
         None
     }
@@ -89,8 +106,6 @@ fn warning(place: &Place) -> Option<&'static str> {
 enum Step {
     /// The typed address fits several places.
     Choose(Vec<Place>),
-    /// Nothing to look up, with the reason.
-    Problem(String),
     Found(Box<Place>),
     Done(Box<Report>),
 }
@@ -121,6 +136,24 @@ impl AddressPage {
         self.running = Some(receiver);
     }
 
+    /// Looks up an address that was typed into the search box, and files it in a case.
+    pub fn find(&mut self, ctx: &egui::Context, address: String, case: Option<i64>) {
+        self.input = address;
+        self.look_up(ctx);
+        self.card.file_in = case;
+    }
+
+    pub fn glance(&self) -> Glance {
+        let mut glance = self.card.glance(&self.input, self.busy());
+        if !self.choices.is_empty() {
+            glance.text = format!(
+                "The map knows {} places like this. Open it and pick the right one.",
+                self.choices.len()
+            );
+        }
+        glance
+    }
+
     fn look_up(&mut self, ctx: &egui::Context) {
         self.choices.clear();
         self.unit = None;
@@ -140,9 +173,14 @@ impl AddressPage {
         }
         self.unit = address_lookup::split_unit(&input).1;
         self.run(ctx, move |send| match address_lookup::find(&input) {
-            Err(reason) => send(Step::Problem(format!(
-                "The map couldn't be asked. {reason}. Check your internet connection and try again."
-            ))),
+            // The web search can still find it.
+            Err(reason) => {
+                let place = Place::typed(&input);
+                let mut report = Report::unreachable(&place.address, reason);
+                report.place = place.clone();
+                send(Step::Found(Box::new(place)));
+                send(Step::Done(Box::new(report)));
+            }
             Ok(places) if places.len() > 1 => send(Step::Choose(places)),
             Ok(places) => {
                 let place = places.into_iter().next();
@@ -157,8 +195,9 @@ impl AddressPage {
             return;
         };
         let address = report.place.address.clone();
+        let queries = report.place.queries(self.unit.as_deref());
         self.card.begin(database, report);
-        self.card.search_web(ctx, &address);
+        self.card.search_web(ctx, &queries);
         self.run(ctx, move |send| {
             send(Step::Done(Box::new(address_lookup::again(&address))));
         });
@@ -170,9 +209,8 @@ impl AddressPage {
         while let Some(receiver) = &self.running {
             match receiver.try_recv() {
                 Ok(Step::Choose(places)) => self.choices = places,
-                Ok(Step::Problem(problem)) => self.card.problem = problem,
                 Ok(Step::Found(place)) => {
-                    let query = place.address.clone();
+                    let queries = place.queries(self.unit.as_deref());
                     let report = Report {
                         listing: Listing {
                             owners: place.names.clone(),
@@ -182,7 +220,7 @@ impl AddressPage {
                         checked_at: clock::now(),
                     };
                     self.card.begin(database, report);
-                    self.card.search_web(ctx, &query);
+                    self.card.search_web(ctx, &queries);
                 }
                 Ok(Step::Done(report)) => {
                     self.card.report = Some(*report);
@@ -255,7 +293,7 @@ impl AddressPage {
                 if self.card.report.is_some() {
                     self.show_report(ui, database, status, &mut open);
                 } else if self.choices.is_empty() {
-                    ui.label("Looking it up sends the address to OpenStreetMap and the DuckDuckGo web search, and the building to Wikidata and the GLEIF company register. Nobody there is told.");
+                    ui.label("Looking it up sends the address to OpenStreetMap and the search engines DuckDuckGo and Bing, and the building to Wikidata and the GLEIF company register. Nobody there is told.");
                 }
                 ui.add_space(12.0);
                 if let (Some(id), Some(database)) =
@@ -275,7 +313,7 @@ impl AddressPage {
         }
         ui.strong("Which one do you mean?");
         let mut chosen = None;
-        for (index, place) in self.choices.iter().take(10).enumerate() {
+        for (index, place) in self.choices.iter().enumerate() {
             let area = if place.region.is_empty() || place.country_code == "us" {
                 String::new()
             } else {
@@ -315,7 +353,7 @@ impl AddressPage {
         });
         if let Some(unit) = &self.unit {
             ui.label(format!(
-                "This is about the whole building. Maps don't know \"{unit}\"."
+                "Maps only know the whole building. The web search also looks for \"{unit}\"."
             ));
         }
         if let Some(warning) = warning(&place) {

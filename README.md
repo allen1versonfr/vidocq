@@ -18,6 +18,7 @@ Each match shows what the profile says about itself, such as a picture, name, bi
 - **Same person as another account here?** shows a strong sign, a weak sign or no signs for each match, with the reasons. Only two accounts that link to each other count as strong, because that takes access to both. The same picture, website, name or bio, or a link in one direction, is weak: anyone can copy or link those. No sign is proof. Pictures are compared as images, resized copies included. Vidocq does not recognise faces.
 - **How these accounts connect** lists which account led to which.
 - **This profile mentions** offers what a profile names: accounts on supported sites (links, but also "ig: name" or @name in the bio), other @names, websites and email addresses. One click opens the right lookup. Nothing is followed automatically.
+- **On the web** lists pages that show the username, such as forums and comments, found by the search engines. They are saved with the search.
 - **Labels and notes** save by themselves. **Hide** keeps a match out of the list, reports and exports without erasing it.
 - **Search again and compare** runs the same search again, keeps your notes and lists new, gone and changed accounts. An account is only called gone when the site says so, never because a check failed.
 - **Save proof** saves exactly what the site answered when the account was found. Vidocq keeps its SHA-256 fingerprint and refuses to save a copy that no longer matches it. The report lists the fingerprint too, so keep a report somewhere else if you may need to show later that nothing was changed.
@@ -74,7 +75,7 @@ The package script builds a standalone executable with the pinned Sherlock worke
 
     python scripts/smoke-windows.py dist/Vidocq.exe
 
-Sherlock is asked about 307 sites. 155 others were removed because they answered wrongly or are rarely useful, see [docs/REMOVED_SITES.md](docs/REMOVED_SITES.md).
+Sherlock is asked about 326 sites, adult ones included. 155 others were removed because they answered wrongly or are rarely useful, see [docs/REMOVED_SITES.md](docs/REMOVED_SITES.md).
 
 Site checks use up to five seconds to connect and twelve seconds of read inactivity. Smaller search timeout settings take precedence. Sherlock records blocked and rate-limited sites without retries. Sherlock checks redirected successes against the original profile request; unrelated destinations and search pages are reported as indeterminate, and login redirects are blocked. Benchmark reports include per-site elapsed times and the transport policy.
 
@@ -223,6 +224,10 @@ Open BeReal and Venmo links under More tools to validate the syntax of a supplie
 
 Open Schools and groups under More tools to record college/university or sorority information from voluntarily supplied evidence. Enter an organization, relationship, dated source reference and reviewer assessment. Records can be removed or explicitly saved as local JSON to a new path. Check a supplied affiliation claim compares the organization and role against the records and highlights conflicting reviewer assessments. Assessment is user-provided. The app does not query membership listings or identify an individual's affiliations.
 
+## The search box
+
+The box on the Search page takes anything: a username, profile link, real name, phone number, email, address, website, VIN or Bitcoin address. Under the box Vidocq says what it takes the text for. If that is wrong, choose the right kind from the list next to it, which is also the way to look up a license plate. A phone number, address and so on opens on its own page. When there are several things to look up, the Results page lists them with a line about each and **See everything**. An email is also searched as a username and as a website. Only for big mailbox companies such as Gmail the website is not looked up, because it says nothing about the person. Names like alex.me are looked up both as a website and as a username. Several usernames can be searched at once, but only one of each other kind.
+
 ## Phone numbers
 
 Open Phone number and type a number the way it is usually written. Spaces, dashes, brackets, `00`, `011`, `tel:` links and extensions are accepted. Choose the country when the number has no country code.
@@ -239,7 +244,7 @@ The v3 fixture uses [NANPA](https://www.nanpa.com/numbering/555-line-numbers) an
 
 ## Web search
 
-Looking up a phone number or address also searches the web with [DuckDuckGo](https://duckduckgo.com/). Vidocq opens a Microsoft Edge window, or Google Chrome when Edge is missing or doesn't start, reads the titles, previews and links on the first page of results, and closes the window. This needs no key. The window has an empty temporary profile, which is deleted afterwards. When the search page asks whether a person is there, answer it in the window: Vidocq never answers for you. "Skip the web search" closes the window. If you close the window yourself, that search stops, and **Try again** opens a new one. A number or address you open from the list of earlier lookups shows the saved answer, including what couldn't be checked back then; nothing is asked until you press **Try again**.
+Looking up a phone number or address also searches the web with [DuckDuckGo](https://duckduckgo.com/) and [Bing](https://www.bing.com/), and so does a username search (with fewer questions for each name when there are more than three). Each is asked in several spellings, such as "1428 S Main St" and "1428 South Main Street", and pages found twice are listed once. Pages that clearly show what you looked up come first, the rest are under "Other pages". Google and Brave turn automatic visitors away, so they are not asked. Vidocq opens a Microsoft Edge window, or Google Chrome when Edge is missing or doesn't start, reads the titles, previews and links of the results, and closes the window after up to about a minute. This needs no key. The window has an empty temporary profile, which is deleted afterwards. When the search page asks whether a person is there, answer it in the window: Vidocq never answers for you. An engine that asks this waits until the other one is done. "Skip the rest of the web search" closes the window and keeps what was found. If you close the window yourself, that search stops, and **Try again** opens a new one. A number or address you open from the list of earlier lookups shows the saved answer, including what couldn't be checked back then; nothing is asked until you press **Try again**.
 
 Pages whose preview contains the number or address come first. The others are listed separately because they may be about something else. Pages of people finders are listed too, with a note that they are often out of date. Checking a person under People does not search the web.
 
@@ -255,11 +260,11 @@ Paste a link to see copies that the [Wayback Machine](https://web.archive.org/) 
 
 ## Real name
 
-Type a first and last name, and a city, job or school if you know it. Vidocq searches DuckDuckGo twice in a browser window: once everywhere, and once only on sites where people use their real name, such as LinkedIn and Facebook. Pages that also mention the city or job come first. A button searches for the username of a profile on other sites. Many people share a name, so these are possible matches and never proof. Nothing the search finds is left out. People-finder sites have a section of their own, because they are often out of date and mix up people. The list is not saved.
+Type a first and last name, and a city, job or school if you know it. Vidocq asks DuckDuckGo and Bing two questions each in a browser window: one about the whole web, and one only on sites where people use their real name, such as LinkedIn and Facebook. Pages that also mention the city or job come first. A button searches for the username of a profile on other sites. Many people share a name, so these are possible matches and never proof. Nothing the search finds is left out. People-finder sites have a section of their own, because they are often out of date and mix up people. The list is not saved.
 
 ## Email
 
-Tells whether an address belongs to a website that gives out throwaway addresses, using a list inside the app, see [crates/vidocq-app/data](crates/vidocq-app/data/README.md). Nothing is sent. An address that is not on the list can still be fake. A button searches for the part before the @ as a username.
+Searches the web for pages that show the address, see Web search. Also tells whether it belongs to a website that gives out throwaway addresses, using a list inside the app, see [crates/vidocq-app/data](crates/vidocq-app/data/README.md). The web pages are not saved. An address that is not on the list can still be fake. A button searches for the part before the @ as a username.
 
 ## Website
 

@@ -17,6 +17,7 @@ use super::{
     investigation,
     leads::{self, Sign, Ties, Trail},
     library, people, photos, picture, sites,
+    username_web::UsernameWeb,
 };
 
 const LABELS: [(&str, &str); 4] = [
@@ -106,6 +107,8 @@ enum Running {
 
 #[derive(Default)]
 pub struct ResultsPanel {
+    /// Web pages that name the username.
+    web: UsernameWeb,
     record: Option<i64>,
     rows: Vec<Value>,
     checks: Vec<Value>,
@@ -285,8 +288,27 @@ impl ResultsPanel {
         self.place = history::Place::default();
         self.changes.clear();
         self.running = Running::OnScreen;
+        self.web.forget_unsaved();
         self.stale = true;
         previous
+    }
+
+    /// Also looks for pages with these usernames. Goes with the search that `begin` started.
+    pub fn search_web(
+        &mut self,
+        ctx: &egui::Context,
+        database: Option<&Connection>,
+        usernames: &[String],
+    ) {
+        self.web.start(ctx, database, usernames);
+    }
+
+    pub fn poll_web(&mut self, database: Option<&Connection>) -> Result<(), String> {
+        self.web.poll(database)
+    }
+
+    pub fn searching_web(&self) -> bool {
+        self.web.busy()
     }
 
     pub fn progress(&mut self, output: SearchOutput) {
@@ -384,6 +406,7 @@ impl ResultsPanel {
             )
             .map_err(|error| error.to_string())?;
             self.record = Some(id);
+            self.web.attach(Some(database), id)?;
             let linked = history::set_case(database, id, filed.case)
                 .and_then(|()| history::set_person(database, id, filed.person))
                 .and_then(|()| match repeats {
@@ -453,6 +476,7 @@ impl ResultsPanel {
     pub fn detach(&mut self) {
         self.record = None;
         self.edited = None;
+        self.web.detach();
     }
 
     pub fn flush(&mut self, database: Option<&Connection>) -> Result<(), String> {
@@ -583,6 +607,9 @@ impl ResultsPanel {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                if let Err(problem) = self.web.show(ui, database, self.record) {
+                    *status = problem;
+                }
                 self.show_changes(ui);
                 self.show_connections(ui);
                 match self.show_matches(ui, database, busy, status) {

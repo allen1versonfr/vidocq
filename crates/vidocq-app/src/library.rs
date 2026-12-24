@@ -8,7 +8,7 @@ use rusqlite::Connection;
 use crate::{
     changes, clock, dialogs, export,
     history::{self, Case, Kind, Lookup, Summary},
-    lookup, report, results,
+    lookup, report, results, username_web,
 };
 
 pub enum Action {
@@ -47,6 +47,7 @@ fn section(database: &Connection, id: i64, title: &str) -> Result<report::Sectio
         rows,
         checks,
         changes,
+        web: username_web::saved(database, id)?,
     })
 }
 

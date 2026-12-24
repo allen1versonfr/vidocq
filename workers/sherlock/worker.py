@@ -33,7 +33,7 @@ def execute(request, emit=None):
     catalog = {
         site.name: site.information
         for site in SitesInformation(str(catalog_path), honor_exclusions=False)
-        if not site.is_nsfw and site.name not in REMOVED
+        if site.name not in REMOVED
     }
     if request.get("health"):
         return {
