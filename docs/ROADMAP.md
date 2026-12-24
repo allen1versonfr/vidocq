@@ -1,5 +1,7 @@
 # Vidocq capability roadmap
 
+Which of Sherlock's sites are worth moving to the Rust engine is listed in [SHERLOCK_SITES.md](SHERLOCK_SITES.md). The sites that were removed are in [REMOVED_SITES.md](REMOVED_SITES.md). Ideas from OSINT Framework and WhatsMyName are ranked in [OSINT_FRAMEWORK.md](OSINT_FRAMEWORK.md).
+
 The original rebuild plan places additional discovery features in Phase 12, Controlled Capability Expansion, beginning after the core application and benchmark are stable.
 
 | Capability | Current state | Planned work |

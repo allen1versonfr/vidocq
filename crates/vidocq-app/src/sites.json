@@ -449,5 +449,145 @@
     "missing_status": [404],
     "identity": "/username",
     "details": {"picture": "/avatar", "name": ["/name"], "bio": "/description", "html": true, "location": ["/location"], "joined": "/createDate", "links": ["/website"]}
+  },
+  {
+    "name": "Kick",
+    "known": "xqc",
+    "request": "https://kick.com/api/v2/channels/{}",
+    "profile": "https://kick.com/{}",
+    "missing_status": [404],
+    "identity": "/slug",
+    "id": {"path": "/user_id", "format": "number"},
+    "details": {"picture": "/user/profile_pic", "name": ["/user/username"], "bio": "/user/bio", "handles": {"https://x.com/": "/user/twitter", "https://www.instagram.com/": "/user/instagram", "https://www.tiktok.com/@": "/user/tiktok"}}
+  },
+  {
+    "name": "Substack",
+    "known": "astralcodexten",
+    "body_limit_kb": 1024,
+    "request": "https://substack.com/api/v1/user/{}/public_profile",
+    "profile": "https://substack.com/@{}",
+    "missing_status": [404],
+    "identity": "/handle",
+    "id": {"path": "/id", "format": "number"},
+    "details": {"picture": "/photo_url", "name": ["/name"], "bio": "/bio", "joined": "/profile_set_up_at", "links": ["/publicationUsers/*/publication/custom_domain", "/userLinks/*/value"]}
+  },
+  {
+    "name": "Archive.org",
+    "known": "brewster",
+    "lowercase": true,
+    "request": "https://archive.org/metadata/@{}/metadata",
+    "profile": "https://archive.org/details/@{}",
+    "rules": [{"when": [{"path": "/error", "contains": "couldn't locate item"}], "outcome": "not_found"}],
+    "require": [{"path": "/result/mediatype", "equals": ["account"]}],
+    "identity": "/result/identifier",
+    "details": {"bio": "/result/description", "joined": "/result/publicdate"}
+  },
+  {
+    "name": "Telegram",
+    "known": "durov",
+    "kind": "telegram",
+    "request": "https://t.me/{}",
+    "profile": "https://t.me/{}",
+    "aliases": ["https://telegram.me/{}"],
+    "username": "^[A-Za-z][A-Za-z0-9_]{3,31}$"
+  },
+  {
+    "name": "Pinterest",
+    "known": "pinterest",
+    "kind": "open_graph",
+    "evidence": ["canonical"],
+    "request": "https://www.pinterest.com/{}/",
+    "profile": "https://www.pinterest.com/{}/",
+    "missing_text": "[\\\"username\\\",\\\"{}\\\"]]\":{\"fetching\":false,\"error\":{\"message\":\"404 - ",
+    "body_limit_kb": 6144
+  },
+  {
+    "name": "Linktree",
+    "known": "linktree",
+    "kind": "open_graph",
+    "evidence": ["username"],
+    "request": "https://linktr.ee/{}",
+    "profile": "https://linktr.ee/{}",
+    "missing_status": [404],
+    "body_limit_kb": 2048
+  },
+  {
+    "name": "Venmo",
+    "known": "venmo",
+    "kind": "open_graph",
+    "page_type": ["summary_large_image", "profile"],
+    "evidence": ["title"],
+    "request": "https://account.venmo.com/u/{}",
+    "profile": "https://account.venmo.com/u/{}",
+    "aliases": ["https://venmo.com/u/{}"],
+    "missing_status": [404],
+    "body_limit_kb": 2048
+  },
+  {
+    "name": "Reddit",
+    "known": "spez",
+    "window": true,
+    "request": "https://www.reddit.com/user/{}/about.json",
+    "detail_query": [["raw_json", "1"]],
+    "profile": "https://www.reddit.com/user/{}/",
+    "aliases": ["https://www.reddit.com/u/{}/", "https://old.reddit.com/user/{}/"],
+    "missing_status": [404],
+    "refused_status": [403, 429],
+    "identity": "/data/name",
+    "require": [{"path": "/kind", "equals": ["t2"]}],
+    "details": {"picture": "/data/icon_img", "name": ["/data/subreddit/title"], "bio": "/data/subreddit/public_description", "joined": "/data/created_utc", "joined_format": "unix"}
+  },
+  {
+    "name": "Snapchat",
+    "known": "teamsnapchat",
+    "kind": "open_graph",
+    "page_type": ["website", "profile"],
+    "evidence": ["canonical"],
+    "request": "https://www.snapchat.com/@{}",
+    "profile": "https://www.snapchat.com/@{}",
+    "aliases": ["https://www.snapchat.com/add/{}"],
+    "missing_status": [404],
+    "body_limit_kb": 2048
+  },
+  {
+    "name": "Letterboxd",
+    "known": "dave",
+    "kind": "feed",
+    "request": "https://letterboxd.com/{}/rss/",
+    "profile": "https://letterboxd.com/{}/",
+    "missing_status": [404],
+    "body_limit_kb": 2048
+  },
+  {
+    "name": "LinkedIn",
+    "known": "williamhgates",
+    "kind": "open_graph",
+    "evidence": ["canonical"],
+    "request": "https://www.linkedin.com/in/{}",
+    "profile": "https://www.linkedin.com/in/{}",
+    "missing_status": [404],
+    "refused_status": [429],
+    "body_limit_kb": 4096
+  },
+  {
+    "name": "Medium",
+    "known": "ev",
+    "kind": "feed",
+    "request": "https://medium.com/feed/@{}",
+    "profile": "https://medium.com/@{}",
+    "missing_status": [404, 410],
+    "body_limit_kb": 4096
+  },
+  {
+    "name": "Threads",
+    "known": "zuck",
+    "kind": "open_graph",
+    "page_type": ["profile", "article"],
+    "evidence": ["canonical", "title"],
+    "request": "https://www.threads.com/@{}",
+    "profile": "https://www.threads.com/@{}",
+    "aliases": ["https://www.threads.net/@{}"],
+    "username": "^[A-Za-z0-9_][A-Za-z0-9_.]{0,29}$",
+    "body_limit_kb": 4096
   }
 ]

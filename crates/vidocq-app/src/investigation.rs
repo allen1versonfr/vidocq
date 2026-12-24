@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::atomic::AtomicBool,
+    sync::{LazyLock, atomic::AtomicBool},
     thread,
 };
 
@@ -73,6 +73,17 @@ pub fn describe(check: &Value) -> &'static str {
     }
 }
 
+/// Sites that Sherlock is no longer asked about. Older searches can still mention them.
+static REMOVED: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../workers/sherlock/removed.json"))
+        .expect("bundled list of removed sites")
+});
+
+fn removed(check: &Value) -> bool {
+    text(check, "engine") == Engine::Sherlock.source().name
+        && REMOVED.contains(text(check, "platform"))
+}
+
 pub fn unanswered(check: &Value) -> bool {
     !matches!(text(check, "outcome"), "match" | "not_found")
 }
@@ -85,12 +96,13 @@ pub fn window_helps(check: &Value) -> bool {
             "blocked" | "indeterminate" | "window_failed"
         )
         && check.get("reliability_reason").is_none()
-        && crate::sites::find(text(check, "platform")).is_some_and(|site| site.html())
+        && crate::sites::find(text(check, "platform")).is_some_and(|site| site.windowed())
 }
 
 /// Whether asking again could give a different answer.
 pub fn retryable(check: &Value) -> bool {
     unanswered(check)
+        && !removed(check)
         && !matches!(
             text(check, "outcome"),
             "authentication_required" | "unsupported_username" | "unsupported_method"
@@ -406,7 +418,7 @@ fn jobs_for(
         let name = engine.source().name;
         let mut by_username = BTreeMap::<&str, BTreeSet<&str>>::new();
         for check in checks {
-            if text(check, "engine") == name && wanted(check) {
+            if text(check, "engine") == name && wanted(check) && !removed(check) {
                 by_username
                     .entry(text(check, "username"))
                     .or_default()
@@ -542,6 +554,7 @@ mod tests {
             check("native", "GitHub", "b", "blocked"),
             check("native", "GitLab", "b", "not_found"),
             check("native", "Steam", "a", "authentication_required"),
+            check("sherlock", "GitLab", "a", "unfinished"),
             check("sherlock", "Reddit", "a", "unfinished"),
         ];
         let jobs = retry_jobs(&checks, 5, None);
@@ -549,7 +562,12 @@ mod tests {
         assert_eq!(jobs[0].request.usernames, ["a", "b"]);
         assert_eq!(jobs[0].request.platforms, ["GitHub"]);
         assert!(jobs[1].engine == Engine::Sherlock);
-        assert_eq!(jobs[1].request.platforms, ["Reddit"]);
+        assert_eq!(jobs[1].request.platforms, ["GitLab"]);
+        // Sherlock's check of Reddit was removed, Vidocq's own was not.
+        let sherlock = [check("sherlock", "Reddit", "a", "match")];
+        assert!(repeat_jobs(&sherlock, 5, None).is_empty());
+        let native = [check("native", "Reddit", "a", "match")];
+        assert_eq!(repeat_jobs(&native, 5, None).len(), 1);
     }
 
     #[test]

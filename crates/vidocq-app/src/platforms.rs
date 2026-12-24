@@ -13,6 +13,8 @@ use serde_json::Value;
 
 use super::Engine;
 
+const SHERLOCK_DEFAULTS: [&str; 2] = ["GitHub", "Instagram"];
+
 fn catalog(value: &Value) -> Result<Vec<String>, String> {
     let mut names: Vec<_> = value["platforms"]
         .as_array()
@@ -63,7 +65,7 @@ impl Selection {
 }
 
 pub fn verify_catalogs(sherlock_health: &Value) -> Result<(), String> {
-    let sherlock = Selection::with_defaults(catalog(sherlock_health)?, &["GitHub", "Reddit"]);
+    let sherlock = Selection::with_defaults(catalog(sherlock_health)?, &SHERLOCK_DEFAULTS);
     if sherlock.selected().len() != 2 {
         return Err("Default Sherlock platform checkboxes failed validation.".into());
     }
@@ -176,7 +178,7 @@ impl PlatformPicker {
                 }
                 match result {
                     Ok(platforms) => {
-                        self.sherlock = Selection::with_defaults(platforms, &["GitHub", "Reddit"]);
+                        self.sherlock = Selection::with_defaults(platforms, &SHERLOCK_DEFAULTS);
                         self.loaded = true;
                     }
                     Err(error) => self.error = error,
