@@ -47,6 +47,8 @@ pub struct Found {
 pub enum Step {
     /// The search page asks whether a person is there.
     NeedsPerson,
+    /// What one of several searches found, while the next one starts.
+    Part(Found),
     Done(Result<Found, String>),
 }
 
@@ -63,15 +65,22 @@ impl Drop for Search {
 }
 
 pub fn start(query: &str, repaint: impl Fn() + Send + 'static) -> Search {
+    start_all(vec![query.to_owned()], repaint)
+}
+
+/// Searches one after another in the same window.
+pub fn start_all(queries: Vec<String>, repaint: impl Fn() + Send + 'static) -> Search {
     let (sender, steps) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
-    let (query, stop) = (query.to_owned(), Arc::clone(&cancel));
+    let stop = Arc::clone(&cancel);
     thread::spawn(move || {
         let tell = |step| {
             let _ = sender.send(step);
             repaint();
         };
-        let found = search(&query, &stop, &|| tell(Step::NeedsPerson));
+        let found = search_all(&queries, &stop, &|| tell(Step::NeedsPerson), &|hits| {
+            tell(Step::Part(leave_out_people_finders(hits)));
+        });
         tell(Step::Done(found.map(leave_out_people_finders)));
     });
     Search { steps, cancel }
@@ -555,10 +564,37 @@ fn read_hits(value: &Value) -> Vec<Hit> {
         .collect()
 }
 
-fn search(query: &str, cancel: &AtomicBool, needs_person: &dyn Fn()) -> Result<Vec<Hit>, String> {
-    let url = reqwest::Url::parse_with_params("https://duckduckgo.com/", [("q", query)])
-        .map_err(|error| error.to_string())?;
-    let mut window = Window::open(url.as_str(), cancel)?;
+fn search_page(query: &str) -> Result<String, String> {
+    reqwest::Url::parse_with_params("https://duckduckgo.com/", [("q", query)])
+        .map(String::from)
+        .map_err(|error| error.to_string())
+}
+
+/// Hands out every answer but the last through `part`, and returns the last one.
+fn search_all(
+    queries: &[String],
+    cancel: &AtomicBool,
+    needs_person: &dyn Fn(),
+    part: &dyn Fn(Vec<Hit>),
+) -> Result<Vec<Hit>, String> {
+    let (first, others) = queries
+        .split_first()
+        .ok_or("There is nothing to search for")?;
+    let mut window = Window::open(&search_page(first)?, cancel)?;
+    let mut hits = read_results(&mut window, cancel, needs_person)?;
+    for query in others {
+        part(hits);
+        window.go(&search_page(query)?)?;
+        hits = read_results(&mut window, cancel, needs_person)?;
+    }
+    Ok(hits)
+}
+
+fn read_results(
+    window: &mut Window,
+    cancel: &AtomicBool,
+    needs_person: &dyn Fn(),
+) -> Result<Vec<Hit>, String> {
     let mut end = Instant::now() + Duration::from_secs(25);
     let (mut ready_since, mut asked, mut before) = (None, false, 0);
     while Instant::now() < end {
@@ -630,7 +666,8 @@ mod tests {
     #[ignore = "opens a browser and searches the real web for a public business"]
     fn live_search_finds_a_public_business() {
         let cancel = AtomicBool::new(false);
-        let hits = search("+1 212-254-2246", &cancel, &|| println!("needs a person")).unwrap();
+        let query = ["+1 212-254-2246".to_owned()];
+        let hits = search_all(&query, &cancel, &|| println!("needs a person"), &|_| {}).unwrap();
         println!("{hits:#?}");
         assert!(hits.iter().any(|hit| hit.title.contains("Katz")));
     }

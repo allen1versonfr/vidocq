@@ -1,10 +1,15 @@
 //! The "Photo" page: what a photo file says about where, when and with what it was taken.
 //! The file is only read on this computer.
 
-use std::{fs::File, io::BufReader, path::Path};
+use std::{
+    fs::File,
+    io::BufReader,
+    path::{Path, PathBuf},
+};
 
 use eframe::egui;
 use exif::{DateTime, Exif, In, Reader, Tag, Value};
+use image::{DynamicImage, ImageDecoder, ImageReader};
 
 use crate::{clock, dialogs};
 
@@ -135,8 +140,39 @@ fn open(path: &Path) -> Result<Facts, String> {
     }
 }
 
+/// Search pages make pictures smaller than this themselves.
+const COPY_SIDE: u32 = 1_600;
+
+/// Pages that take a picture with Ctrl+V.
+const SEARCHES: [(&str, &str); 3] = [
+    ("Google", "https://www.google.com/?olud"),
+    ("TinEye", "https://tineye.com/"),
+    ("Yandex", "https://yandex.com/images/"),
+];
+
+/// The picture itself, upright and without the hidden details of the file.
+fn copy(path: &Path) -> Option<egui::ColorImage> {
+    let reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    // The usual limits of the library apply, so a broken file can't fill the memory.
+    let mut decoder = reader.into_decoder().ok()?;
+    let turn = decoder.orientation().ok()?;
+    let mut picture = DynamicImage::from_decoder(decoder).ok()?;
+    if picture.width().max(picture.height()) > COPY_SIDE {
+        picture = picture.thumbnail(COPY_SIDE, COPY_SIDE);
+    }
+    picture.apply_orientation(turn);
+    let size = [picture.width() as usize, picture.height() as usize];
+    Some(egui::ColorImage::from_rgba_unmultiplied(
+        size,
+        &picture.to_rgba8(),
+    ))
+}
+
 #[derive(Default)]
 pub struct PhotoPage {
+    path: Option<PathBuf>,
+    /// What to do after a search page was opened.
+    next: String,
     /// The name of the photo, and what it says.
     answer: Option<(String, Result<Facts, String>)>,
 }
@@ -145,6 +181,8 @@ impl PhotoPage {
     fn load(&mut self, path: &Path) {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         self.answer = Some((name.into_owned(), open(path)));
+        self.path = Some(path.to_owned());
+        self.next.clear();
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui) {
@@ -177,15 +215,38 @@ impl PhotoPage {
         }
         ui.separator();
         ui.strong("Is this photo somewhere else on the internet?");
+        self.show_searches(ui);
+    }
+
+    fn show_searches(&mut self, ui: &mut egui::Ui) {
+        let Some(path) = &self.path else {
+            ui.label("Choose a photo first. Then Vidocq can help you search for it.");
+            return;
+        };
         ui.label(
-            "Open one of these and put the photo in there. The photo is then sent to that website.",
+            "Click one. Vidocq copies the photo and opens the website. Then press Ctrl+V there.",
         );
         ui.horizontal_wrapped(|ui| {
-            ui.hyperlink_to("Google", "https://images.google.com/");
-            ui.hyperlink_to("TinEye", "https://tineye.com/");
-            ui.hyperlink_to("Bing", "https://www.bing.com/visualsearch");
-            ui.hyperlink_to("Yandex", "https://yandex.com/images/");
+            for (name, page) in SEARCHES {
+                if !ui.button(format!("Search with {name}")).clicked() {
+                    continue;
+                }
+                self.next = match copy(path) {
+                    Some(picture) => {
+                        ui.ctx().copy_image(picture);
+                        format!("The photo is copied. Now press Ctrl+V on the {name} page.")
+                    }
+                    None => format!(
+                        "Vidocq can't copy this kind of photo. Drag the file onto the {name} page instead."
+                    ),
+                };
+                ui.ctx().open_url(egui::OpenUrl::new_tab(page));
+            }
         });
+        if !self.next.is_empty() {
+            ui.strong(&self.next);
+        }
+        ui.weak("Nothing is sent until you press Ctrl+V. Then that website gets the photo, but not the hidden details in the file.");
     }
 }
 
@@ -262,6 +323,38 @@ mod tests {
         let photo = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(photo.path(), file.into_inner()).unwrap();
         open(photo.path()).unwrap()
+    }
+
+    #[test]
+    fn a_copy_is_upright_and_small() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("photo.jpg");
+        let mut jpeg = Vec::new();
+        image::RgbImage::new(2_000, 1_000)
+            .write_to(&mut Cursor::new(&mut jpeg), image::ImageFormat::Jpeg)
+            .unwrap();
+        std::fs::write(&path, &jpeg).unwrap();
+        assert_eq!(copy(&path).unwrap().size, [1_600, 800]);
+        // The camera was held on its side.
+        let mut writer = Writer::new();
+        let side = Field {
+            tag: Tag::Orientation,
+            ifd_num: In::PRIMARY,
+            value: Value::Short(vec![6]),
+        };
+        writer.push_field(&side);
+        let mut exif = Cursor::new(b"Exif\0\0".to_vec());
+        exif.set_position(6);
+        let mut details = Cursor::new(Vec::new());
+        writer.write(&mut details, false).unwrap();
+        exif.get_mut().extend(details.into_inner());
+        let exif = exif.into_inner();
+        let length = u16::try_from(exif.len() + 2).unwrap().to_be_bytes();
+        let turned = [&jpeg[..2], &[0xFF, 0xE1], &length, &exif, &jpeg[2..]].concat();
+        std::fs::write(&path, turned).unwrap();
+        assert_eq!(copy(&path).unwrap().size, [800, 1_600]);
+        std::fs::write(&path, b"not a photo").unwrap();
+        assert!(copy(&path).is_none());
     }
 
     #[test]

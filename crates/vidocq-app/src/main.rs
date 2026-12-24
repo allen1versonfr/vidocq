@@ -27,6 +27,7 @@ mod leads;
 mod library;
 mod lookup;
 mod menu;
+mod name_page;
 mod native;
 mod offline_sources;
 mod old_pages;
@@ -414,6 +415,7 @@ enum Page {
     AccountEvidence,
     ProfileLinks,
     Affiliations,
+    Name,
     Phone,
     People,
     Address,
@@ -491,6 +493,7 @@ struct App {
     email: email_page::EmailPage,
     old_pages: old_pages::OldPages,
     website: website_page::WebsitePage,
+    name: name_page::NamePage,
     photo: photo_page::PhotoPage,
     car: car_page::CarPage,
     bitcoin: bitcoin_page::BitcoinPage,
@@ -555,6 +558,7 @@ impl App {
             email: email_page::EmailPage::default(),
             old_pages: old_pages::OldPages::default(),
             website: website_page::WebsitePage::default(),
+            name: name_page::NamePage::default(),
             photo: photo_page::PhotoPage::default(),
             car: car_page::CarPage::default(),
             bitcoin: bitcoin_page::BitcoinPage::default(),
@@ -996,6 +1000,7 @@ impl Drop for App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.receive();
+        self.name.poll();
         self.phone.poll(self.db.as_ref());
         self.address.poll(ctx, self.db.as_ref());
         self.vsco.poll(ctx, self.db.as_ref());
@@ -1145,6 +1150,12 @@ impl App {
             }
             Page::Email => {
                 if let Some(name) = self.email.show(ui) {
+                    self.names = name;
+                    self.page = Page::Search;
+                }
+            }
+            Page::Name => {
+                if let Some(name) = self.name.show(ui) {
                     self.names = name;
                     self.page = Page::Search;
                 }
