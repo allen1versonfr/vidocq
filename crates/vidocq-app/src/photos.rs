@@ -933,7 +933,11 @@ mod tests {
         assert_eq!(links.len(), 2);
         assert!(links[0].ends_with(&post(6)), "{links:?}");
         assert!(links[1].contains(&post(5)), "{links:?}");
-        assert!(first.missed[1].why.contains("any more"), "{:?}", first.missed);
+        assert!(
+            first.missed[1].why.contains("any more"),
+            "{:?}",
+            first.missed
+        );
         let second = run(port, &target);
         assert_eq!((second.new, second.already), (0, 21));
         let list = std::fs::read_to_string(target.join("All photos.html")).unwrap();
