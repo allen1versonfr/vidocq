@@ -268,14 +268,17 @@ pub fn suggest(rows: &[Value], checks: &[Value]) -> Vec<Vec<Trail>> {
                     trails.push(Trail::Website(website));
                 }
             }
-            for email in EMAIL.find_iter(bio(row)) {
-                // "@name@server" is an account on another network.
-                if bio(row)[..email.start()].ends_with('@') {
-                    continue;
-                }
-                let email = email.as_str().trim_start_matches('.');
-                if others.insert(email.to_lowercase()) {
-                    trails.push(Trail::Email(email.to_owned()));
+            let field = text(&row["profile"]["details"], "email");
+            for written in [field, bio(row)] {
+                for email in EMAIL.find_iter(written) {
+                    // "@name@server" is an account on another network.
+                    if written[..email.start()].ends_with('@') {
+                        continue;
+                    }
+                    let email = email.as_str().trim_start_matches('.');
+                    if others.insert(email.to_lowercase()) {
+                        trails.push(Trail::Email(email.to_owned()));
+                    }
                 }
             }
             trails

@@ -12,7 +12,7 @@ fn csv_cell(value: &str) -> String {
 fn csv(rows: &[Value]) -> String {
     let mut output = String::from(
         "platform,username,url,identity_status,discovery_method,sources,derived_from,\
-         display_name,bio,location,joined,account_id,links,review_label,review_note,\
+         display_name,bio,location,email,joined,account_id,links,review_label,review_note,\
          disputed_by,evidence\r\n",
     );
     for row in rows {
@@ -40,6 +40,7 @@ fn csv(rows: &[Value]) -> String {
             text(&details["display_name"]),
             text(&details["bio"]),
             text(&details["location"]),
+            text(&details["email"]),
             text(&details["joined"]),
             text(&details["account_id"]),
             list(&details["links"]),
@@ -158,7 +159,7 @@ mod tests {
         let data = csv(&rows);
         let mut lines = data.lines();
         let columns = lines.next().unwrap().split(',').count();
-        assert_eq!(columns, 17);
+        assert_eq!(columns, 18);
         let row = lines.next().unwrap();
         assert!(row.contains("\"'=cmd\""));
         assert!(row.contains("\"https://example.org/ https://example.net/\""));

@@ -60,6 +60,7 @@ fn profile_changes(old: &Value, new: &Value) -> Vec<String> {
             ("display_name", "Name"),
             ("bio", "Bio"),
             ("location", "Location"),
+            ("email", "Email"),
             ("account_id", "Account ID"),
         ] {
             match (text(before, key), text(after, key)) {

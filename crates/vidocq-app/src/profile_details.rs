@@ -240,6 +240,7 @@ pub fn from_json(site: &Site, body: &Value) -> Option<ProfileDetails> {
         },
         // Last.fm writes "None" when no country is set.
         location: joined_text(&paths.location, ", ").filter(|place| place != "None"),
+        email: string(at("/email")).filter(|email| email.contains('@')),
         joined: match paths.joined_format {
             JoinedFormat::Text => joined(at(&paths.joined)),
             JoinedFormat::Unix => joined_unix(at(&paths.joined), 1),
@@ -358,7 +359,7 @@ mod tests {
             find("GitHub").unwrap(),
             &json!({"id":7,"login":"fixture","name":"Fixture Person","bio":"Line one\nline two",
                 "location":"Nowhere","created_at":"2015-02-03T04:05:06Z","blog":"example.org",
-                "twitter_username":"fixture_x","email":"private@example.org"}),
+                "twitter_username":"fixture_x","email":"fixture@example.org"}),
         )
         .unwrap();
         assert_eq!(details.account_id.as_deref(), Some("7"));
@@ -368,11 +369,7 @@ mod tests {
             details.links.iter().map(Url::as_str).collect::<Vec<_>>(),
             ["https://example.org/", "https://x.com/fixture_x"]
         );
-        assert!(
-            !serde_json::to_string(&details)
-                .unwrap()
-                .contains("private@")
-        );
+        assert_eq!(details.email.as_deref(), Some("fixture@example.org"));
 
         let news = from_json(
             find("Hacker News").unwrap(),

@@ -301,7 +301,7 @@ Open Address and type an address the way it is written on a letter. When it fits
 
 Looking an address up sends it to the [OpenStreetMap search](https://operations.osmfoundation.org/policies/nominatim/). The building is then looked up in [Wikidata](https://www.wikidata.org/), for its owner, operator and tenants, and in the [GLEIF register](https://www.gleif.org/) of companies. A source that gives no answer is listed under "Couldn't check". The page also shows accounts in saved searches that contain the street and house number. "See it on Google Maps" and "Search Google for it" open the browser only when clicked.
 
-From its map and company sources, Vidocq names organizations, businesses and public places, not people who live at a private address. It leaves out one-person businesses from the company register because they carry a private person's name. A company can be registered at an address without working there. Map data is © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
+Vidocq names the businesses, organizations and people that its map and company sources connect to the address, one-person businesses too. Those sources don't list who lives at a private address, but pages from the web search may. A company can be registered at an address without working there. Map data is © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
 
 "Are two addresses the same?" compares two addresses on the computer only, without checking that they exist. It ignores differences in spacing and capitals, and says so when a missing unit, region or postal code leaves the answer open.
 
