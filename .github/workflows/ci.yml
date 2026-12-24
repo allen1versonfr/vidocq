@@ -3,6 +3,8 @@ name: Windows CI
 on:
   push:
   pull_request:
+  # The release button builds and tests with the same steps.
+  workflow_call:
 
 permissions:
   contents: read

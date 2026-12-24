@@ -52,6 +52,12 @@ Settings has the same button, what's new, and **Check for updates automatically*
 
 Checking contacts `api.github.com` and sends nothing about your searches. Every download is compared with the SHA-256 published in the release. Before an update, the current version and a copy of the search history are saved in a `Vidocq-rollback` folder beside the EXE, so the EXE must be in a folder you can write to. If the new version does not start, the old one is put back.
 
+## Releasing a new version
+
+1. Merge the change into `main`. It must have a new version number in `crates/vidocq-app/Cargo.toml` and a description in `docs/releases`, for example `docs/releases/v0.38.0.md`.
+2. Open [Release Vidocq](https://github.com/allen1versonfr/vidocq/actions/workflows/release.yml), press **Run workflow**, then the green **Run workflow** button.
+3. Wait for the green tick. GitHub tests and builds Vidocq, then publishes it. If anything fails, nothing is published and the red line says why.
+
 ## Build and test
 
 Use 64-bit Windows with Rust (MSVC), the Visual Studio C++ build tools, PowerShell 7, and Python 3.12. Run the following from the repository root.
@@ -89,10 +95,10 @@ Run a synthetic comparison and use Review synthetic observations to label each o
 
 ## Native engine
 
-The native Rust engine is the default and is called Vidocq in the app. It checks 55 services without starting a Python worker. They are listed in `crates/vidocq-app/src/sites.json`; a service with a structured API can usually be added there without writing code. Every entry names a public account in `known` for Test all sites. Native requests have a twelve-second total timeout cap and a five-second connection cap. Exact account identifiers are checked against public response evidence; a match is evidence of a profile at that identifier, not ownership by a particular person.
+The native Rust engine is the default and is called Vidocq in the app. It checks 84 services without starting a Python worker. They are listed in `crates/vidocq-app/src/sites.json`; a service with a structured API can usually be added there without writing code. Every entry names a public account in `known` for Test all sites. Native requests have a twelve-second total timeout cap and a five-second connection cap. Exact account identifiers are checked against public response evidence; a match is evidence of a profile at that identifier, not ownership by a particular person.
 
-- Public APIs: GitHub, GitLab, Hacker News, Codeberg, Gitea, DEV Community, Wikipedia, Bluesky (a plain name is completed to `name.bsky.social`; full handles such as `example.test` work too), six Mastodon servers, Keybase, Lichess, Chess.com, RubyGems, crates.io, Hugging Face, Codeforces, Gravatar, Scratch, Minecraft, Duolingo, Launchpad, Lobsters, Monkeytype, Codewars, Lemmy (lemmy.world), Mixcloud, Dailymotion, Wattpad, Kick, Substack, Archive.org and Reddit.
-- Public profile pages: Instagram, TikTok, YouTube, Twitch, Spotify (exact profile ID), Telegram (people, channels and groups), Pinterest, Linktree, Venmo, Snapchat, Threads, LinkedIn and VSCO (experimental, see "Sites that block the check"; authentication walls or weak metadata give unavailable or indeterminate results).
+- Public APIs: GitHub, GitLab, Hacker News, Codeberg, Gitea, DEV Community, Wikipedia, Bluesky (a plain name is completed to `name.bsky.social`; full handles such as `example.test` work too), six Mastodon servers, Keybase, Lichess, Chess.com, RubyGems, crates.io, Hugging Face, Codeforces, Gravatar, Scratch, Minecraft, Duolingo, Launchpad, Lobsters, Monkeytype, Codewars, Lemmy (lemmy.world), Mixcloud, Dailymotion, Wattpad, Kick, Substack, Archive.org, Reddit, Revolut, eToro, StreamElements, Streamlabs, DonationAlerts, Zhihu (it does not say when a name is free), GETTR, Boosty, TwitCasting, BitChute, Steemit, FACEIT (exact capital letters), Game Jolt, Habbo.es, BandLab, stats.fm, iNaturalist and Vivino.
+- Public profile pages: Instagram, TikTok, YouTube, Twitch, Spotify (exact profile ID), Telegram (people, channels and groups), Pinterest, Linktree, Venmo, Snapchat, Threads, LinkedIn, PayPal.Me, Tinder, LINE (official accounts), OK.ru, Neocities, Bio Site, Bio Link, mssg.me, Peerlist, Codementor, Zomato and VSCO (experimental, see "Sites that block the check"; authentication walls or weak metadata give unavailable or indeterminate results).
 - Public feeds: Letterboxd and Medium.
 - Official APIs requiring locally configured credentials: X (`VIDOCQ_X_BEARER_TOKEN`), Last.fm (`VIDOCQ_LASTFM_API_KEY`), and Steam (`VIDOCQ_STEAM_API_KEY`). Set these environment variables before launching Vidocq. Missing credentials yield `authentication_required` without making a request. Credentials are never included in the check results.
 

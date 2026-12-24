@@ -336,6 +336,8 @@ fn decode_response(
         Kind::Instagram => instagram_outcome(username, html),
         Kind::Tiktok => tiktok_outcome(username, html),
         Kind::Youtube => youtube_outcome(username, html),
+        Kind::Page if site.page_names(username, html) => "match",
+        Kind::Page => "indeterminate",
         Kind::OpenGraph | Kind::Json => public_profile_outcome(site, username, html),
     }
 }
@@ -428,9 +430,15 @@ fn probe(client: &Client, site: &'static Site, username: &str) -> Probe {
     if !site.valid(username) {
         return Probe::without_response("unsupported_username");
     }
-    let mut request = client
-        .get(site.endpoint(username))
-        .query(&site.detail_query);
+    let address = site.endpoint(username);
+    let mut request = match site.question(username) {
+        Some(question) => client
+            .post(address)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(question),
+        None => client.get(address),
+    }
+    .query(&site.detail_query);
     if let Some(credential) = &site.credential {
         let value = std::env::var(&credential.env).unwrap_or_default();
         if value.trim().is_empty() {
@@ -1471,6 +1479,35 @@ mod tests {
             "LinkedIn",
             "Medium",
             "Threads",
+            "PayPal.Me",
+            "Revolut",
+            "eToro",
+            "StreamElements",
+            "Streamlabs",
+            "DonationAlerts",
+            "Tinder",
+            "LINE",
+            "OK.ru",
+            "Zhihu",
+            "GETTR",
+            "Boosty",
+            "TwitCasting",
+            "BitChute",
+            "Steemit",
+            "Neocities",
+            "Bio Site",
+            "Bio Link",
+            "mssg.me",
+            "FACEIT",
+            "Game Jolt",
+            "Habbo.es",
+            "BandLab",
+            "stats.fm",
+            "Peerlist",
+            "Codementor",
+            "iNaturalist",
+            "Vivino",
+            "Zomato",
         ] {
             let request = SearchRequest {
                 usernames: vec![site(name).known.clone(), made_up_name()],
@@ -1491,6 +1528,55 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    #[test]
+    fn a_page_must_name_the_account_and_no_other() {
+        let line = site("LINE");
+        let page = |name: &str| format!("<img src=\"https://qr.example/gs/M_{name}_GW.png\">");
+        let read =
+            |body: &str| decode_response(line, "fixture", Some("text/html"), body.as_bytes());
+        assert_eq!(read(&page("Fixture")), "match");
+        assert_eq!(read(&page("fixture_two")), "indeterminate");
+        assert_eq!(read(&(page("fixture") + &page("other"))), "indeterminate");
+        assert_eq!(read("<title>Add LINE friend</title>"), "indeterminate");
+        let paypal = site("PayPal.Me");
+        for (body, outcome) in [
+            (r#"{"paypalmeSlugName":"fixture"}"#, "match"),
+            (
+                r#"<meta property="og:title" content="Get your very own PayPal.Me link" />"#,
+                "not_found",
+            ),
+        ] {
+            assert_eq!(
+                decode_response(paypal, "fixture", Some("text/html"), body.as_bytes()),
+                outcome
+            );
+        }
+    }
+
+    #[test]
+    fn posted_questions_and_stated_absences_are_read() {
+        assert_eq!(
+            site("BitChute").question("fixture").as_deref(),
+            Some(r#"{"channel_id":"fixture"}"#)
+        );
+        assert_eq!(site("GitHub").question("fixture"), None);
+        for (name, status, body) in [
+            (
+                "DonationAlerts",
+                202,
+                json!({"message":"User id fixture does not exist"}),
+            ),
+            ("GETTR", 400, json!({"error":{"code":"E_USER_NOTFOUND"}})),
+            (
+                "Steemit",
+                200,
+                json!({"user":"No account found","status":"404"}),
+            ),
+        ] {
+            assert_eq!(site(name).stated_outcome(status, &body), Some("not_found"));
+        }
     }
 
     #[test]
