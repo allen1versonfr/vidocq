@@ -82,6 +82,94 @@ fn date(value: &Value) -> String {
     }
 }
 
+/// The piles, in the order they are best handled: name, title, what is in it.
+const PILES: [(&str, &str, &str); 9] = [
+    (
+        "big",
+        "Big identical files",
+        "Exact copies of 100 MB or more each. Frees the most space for the least work.",
+    ),
+    (
+        "same photos",
+        "Identical photos",
+        "Exact copies. Nothing gets lost when the extra ones go.",
+    ),
+    (
+        "same videos",
+        "Identical videos",
+        "Exact copies. Nothing gets lost when the extra ones go.",
+    ),
+    (
+        "same files",
+        "Other identical files",
+        "Exact copies of documents, music and so on.",
+    ),
+    (
+        "resized",
+        "Same photo, other size or quality",
+        "The sharpest one is suggested.",
+    ),
+    (
+        "turned",
+        "Turned or mirrored photos",
+        "The same photo, but rotated or flipped.",
+    ),
+    (
+        "cropped",
+        "Cropped photos",
+        "A part was cut out of another photo. Look before you merge.",
+    ),
+    (
+        "edited",
+        "Edited photos",
+        "Other colours, a border or a small mark. Look before you merge.",
+    ),
+    (
+        "videos",
+        "Look-alike videos",
+        "The same video in another quality, or cut shorter. Look before you merge.",
+    ),
+];
+
+/// What is left to do in one pile.
+#[derive(Default)]
+struct Pile {
+    name: &'static str,
+    title: &'static str,
+    hint: &'static str,
+    sets: Vec<usize>,
+    open: u64,
+    copies: u64,
+    bytes: u64,
+    exact: bool,
+}
+
+fn piles(overview: &Value) -> Vec<Pile> {
+    let mut piles: Vec<Pile> = PILES
+        .iter()
+        .map(|&(name, title, hint)| Pile {
+            name,
+            title,
+            hint,
+            ..Default::default()
+        })
+        .collect();
+    for (index, set) in list(overview, "sets").iter().enumerate() {
+        let Some(pile) = piles.iter_mut().find(|pile| pile.name == set["pile"]) else {
+            continue;
+        };
+        pile.sets.push(index);
+        pile.exact = set["kind"] == "exact";
+        if is_open(set) {
+            pile.open += 1;
+            pile.copies += number(set, "count").saturating_sub(1);
+            pile.bytes += number(set, "savings");
+        }
+    }
+    piles.retain(|pile| !pile.sets.is_empty());
+    piles
+}
+
 fn set_name(set: &Value) -> String {
     let alike = if set["kind"] == "exact" {
         "Identical"
@@ -100,6 +188,8 @@ fn set_state(set: &Value, dry: bool) -> &'static str {
     match set["result"].as_str() {
         Some("merged") if dry => "Would merge",
         Some("merged") => "Merged",
+        Some("deleted") if dry => "Would delete all",
+        Some("deleted") => "Deleted",
         Some(_) => "Skipped",
         None if set["live"] != true => "Done",
         None => "",
@@ -125,6 +215,7 @@ enum View {
     Welcome,
     Scanning,
     Nothing,
+    Piles,
     Sets,
     Summary,
 }
@@ -133,6 +224,15 @@ enum View {
 enum Job {
     Merge,
     MergeAll,
+}
+
+/// The question that waits for a yes.
+#[derive(Clone, Copy, PartialEq)]
+enum Ask {
+    /// Remove the extra copies of a whole pile.
+    Pile(&'static str),
+    /// Delete every file of the open set.
+    Set,
 }
 
 struct Running {
@@ -209,7 +309,6 @@ pub struct CleanSweepPage {
     licenses: Option<PathBuf>,
     folder: String,
     left_alone: LeftAlone,
-    automatic: bool,
     all_files: bool,
     similar: bool,
     dry: bool,
@@ -220,10 +319,15 @@ pub struct CleanSweepPage {
     current: usize,
     group: Value,
     keep: String,
-    /// All sets, for the automatic list.
-    groups: Vec<Value>,
+    piles: Vec<Pile>,
+    /// The name of the pile the open set is in.
+    pile: &'static str,
+    /// Whether the scan is still going. Sets that it found already can be decided on.
+    scanning: bool,
+    /// How many times the scan has added sets, as far as the screen shows.
+    seen_parts: u64,
     summary: Value,
-    asking: bool,
+    asking: Option<Ask>,
     /// The set in the list that should be scrolled to.
     reveal: bool,
     preparing: Option<mpsc::Receiver<Result<Option<PathBuf>, String>>>,
@@ -251,7 +355,6 @@ impl CleanSweepPage {
             data,
             licenses: None,
             folder: text(&settings, "folder").to_owned(),
-            automatic: settings["mode"] == "auto",
             all_files: settings["all_files"] == true,
             similar: settings["similar"] != false,
             dry: true,
@@ -265,9 +368,12 @@ impl CleanSweepPage {
             current: 0,
             group: Value::Null,
             keep: String::new(),
-            groups: Vec::new(),
+            piles: Vec::new(),
+            pile: "",
+            scanning: false,
+            seen_parts: 0,
             summary: Value::Null,
-            asking: false,
+            asking: None,
             reveal: false,
             preparing: None,
             running: None,
@@ -278,7 +384,7 @@ impl CleanSweepPage {
 
     /// Whether files are being looked at or moved.
     pub fn busy(&self) -> bool {
-        self.view == View::Scanning || self.running.is_some()
+        self.scanning || self.running.is_some()
     }
 
     fn scan(&mut self, ctx: &egui::Context) {
@@ -297,6 +403,11 @@ impl CleanSweepPage {
             self.save_settings(data);
         }
         self.view = View::Scanning;
+        self.scanning = true;
+        self.seen_parts = 0;
+        self.asking = None;
+        self.overview = Value::Null;
+        self.piles.clear();
         let (sender, preparing) = mpsc::channel();
         let (parts, ctx) = (self.parts.clone(), ctx.clone());
         thread::spawn(move || {
@@ -313,7 +424,6 @@ impl CleanSweepPage {
             settings = json!({});
         }
         settings["folder"] = json!(self.folder.trim());
-        settings["mode"] = json!(if self.automatic { "auto" } else { "review" });
         settings["all_files"] = json!(self.all_files);
         settings["similar"] = json!(self.similar);
         // Only a convenience for next time, so a problem here is no reason to stop.
@@ -337,16 +447,8 @@ impl CleanSweepPage {
                 }
             }
         }
-        if self.view == View::Scanning {
-            let status = self.session.status();
-            match text(&status, "state") {
-                "scanning" => ctx.request_repaint_after(Duration::from_millis(150)),
-                "done" => self.scanned(),
-                _ => {
-                    self.problem = format!("The scan didn't finish. {}", text(&status, "error"));
-                    self.view = View::Welcome;
-                }
-            }
+        if self.scanning && self.running.is_none() {
+            self.follow_scan(ctx);
         }
         let Some(running) = &self.running else {
             return;
@@ -361,7 +463,7 @@ impl CleanSweepPage {
             self.refresh();
             match (running.job, result) {
                 (Job::Merge, Ok(())) => self.next(),
-                (Job::MergeAll, Ok(())) => self.finish(),
+                (Job::MergeAll, Ok(())) => self.leave_pile(),
                 (Job::Merge, Err(problem)) => {
                     self.problem = problem;
                     self.open(self.current);
@@ -401,13 +503,34 @@ impl CleanSweepPage {
         );
     }
 
-    fn scanned(&mut self) {
-        self.current = 0;
-        self.refresh();
-        if list(&self.overview, "sets").is_empty() {
-            self.view = View::Nothing;
-        } else {
-            self.open(0);
+    /// Shows what the scan has found so far, and notices when it ends.
+    fn follow_scan(&mut self, ctx: &egui::Context) {
+        let status = self.session.status();
+        let state = text(&status, "state");
+        self.scanning = state == "scanning";
+        let parts = number(&status, "parts");
+        if parts != self.seen_parts {
+            self.seen_parts = parts;
+            self.refresh();
+        }
+        if self.scanning {
+            ctx.request_repaint_after(Duration::from_millis(150));
+        } else if state != "done" {
+            self.problem = format!("The scan didn't finish. {}", text(&status, "error"));
+            if !self.piles.is_empty() {
+                self.problem += " Look-alikes may be missing here.";
+            }
+        }
+        if self.view == View::Scanning {
+            if !self.piles.is_empty() {
+                self.view = View::Piles;
+            } else if !self.scanning {
+                self.view = if state == "done" {
+                    View::Nothing
+                } else {
+                    View::Welcome
+                };
+            }
         }
     }
 
@@ -417,10 +540,25 @@ impl CleanSweepPage {
             Ok(overview) => self.overview = overview,
             Err(problem) => self.problem = problem,
         }
-        let count = list(&self.overview, "sets").len();
-        self.groups = (0..count)
-            .filter_map(|index| self.session.group(index).ok())
-            .collect();
+        self.piles = piles(&self.overview);
+    }
+
+    /// The sets in the open pile, as indexes into all sets.
+    fn in_pile(&self) -> &[usize] {
+        self.piles
+            .iter()
+            .find(|pile| pile.name == self.pile)
+            .map_or(&[], |pile| &pile.sets)
+    }
+
+    fn open_pile(&mut self, name: &'static str) {
+        self.pile = name;
+        let sets = list(&self.overview, "sets");
+        let all = self.in_pile();
+        let first = all.iter().find(|&&index| is_open(&sets[index]));
+        if let Some(&index) = first.or(all.first()) {
+            self.open(index);
+        }
     }
 
     fn open(&mut self, index: usize) {
@@ -428,7 +566,8 @@ impl CleanSweepPage {
         self.current = index;
         self.reveal = true;
         self.viewer = None;
-        self.group = self.groups.get(index).cloned().unwrap_or_default();
+        self.asking = None;
+        self.group = self.session.group(index).unwrap_or_default();
         self.keep = list(&self.group, "files")
             .iter()
             .find(|file| file["suggested"] == true)
@@ -436,18 +575,42 @@ impl CleanSweepPage {
             .unwrap_or_default();
     }
 
-    /// The next set that still needs a decision, or the end.
+    /// The next set of this pile that still needs a decision, or back to the piles.
     fn next(&mut self) {
-        let sets = list(&self.overview, "sets");
-        match (self.current + 1..sets.len()).find(|&index| is_open(&sets[index])) {
-            Some(index) => self.open(index),
-            None => self.finish(),
+        loop {
+            let sets = list(&self.overview, "sets");
+            let next = self
+                .in_pile()
+                .iter()
+                .copied()
+                .find(|&index| index > self.current && is_open(&sets[index]));
+            let Some(index) = next else {
+                return self.leave_pile();
+            };
+            self.open(index);
+            if self.undecided() {
+                return;
+            }
+            // Its files were removed outside Vidocq.
+            self.refresh();
+        }
+    }
+
+    /// Back to the piles, or to the end when every pile is done.
+    fn leave_pile(&mut self) {
+        self.viewer = None;
+        self.asking = None;
+        if self.scanning || self.piles.iter().any(|pile| pile.open > 0) {
+            self.view = View::Piles;
+        } else {
+            self.finish();
         }
     }
 
     fn finish(&mut self) {
         self.summary = self.session.summary();
         self.viewer = None;
+        self.asking = None;
         self.view = View::Summary;
     }
 
@@ -477,7 +640,7 @@ impl CleanSweepPage {
     }
 
     fn merge(&mut self, ctx: &egui::Context) {
-        if self.undecided() && !self.keep.is_empty() && !self.busy() {
+        if self.undecided() && !self.keep.is_empty() && self.running.is_none() {
             let (index, keep) = (self.current, self.keep.clone());
             self.run(ctx, Job::Merge, move |session| {
                 session.merge(index, &keep).map(drop)
@@ -485,8 +648,33 @@ impl CleanSweepPage {
         }
     }
 
+    /// Every file of the open set, the original too.
+    fn delete_all(&mut self, ctx: &egui::Context) {
+        self.asking = None;
+        if self.undecided() && self.running.is_none() {
+            let index = self.current;
+            self.run(ctx, Job::Merge, move |session| {
+                session.delete_all(index).map(drop)
+            });
+        }
+    }
+
+    /// The extra copies of all identical sets in a pile.
+    fn merge_pile(&mut self, ctx: &egui::Context, name: &str) {
+        self.asking = None;
+        let Some(pile) = self.piles.iter().find(|pile| pile.name == name) else {
+            return;
+        };
+        if self.running.is_none() {
+            let sets = pile.sets.clone();
+            self.run(ctx, Job::MergeAll, move |session| {
+                session.merge_exact(Some(&sets)).map(drop)
+            });
+        }
+    }
+
     fn skip(&mut self) {
-        if self.undecided() && !self.busy() {
+        if self.undecided() && self.running.is_none() {
             self.problem.clear();
             self.session.skip(self.current);
             self.refresh();
@@ -501,10 +689,14 @@ impl CleanSweepPage {
             ui.colored_label(danger_color(ui), &self.problem);
         }
         if self.running.is_some() {
+            let (done, total) = self.session.batch();
+            if total > 0 {
+                ui.label(format!("Set {} of {total}…", (done + 1).min(total)));
+            }
             show_file(ui);
         }
         let slow = list(&self.overview, "slow");
-        if !slow.is_empty() && matches!(self.view, View::Nothing | View::Sets | View::Summary) {
+        if !slow.is_empty() && matches!(self.view, View::Nothing | View::Piles | View::Summary) {
             let names: Vec<_> = slow.iter().filter_map(Value::as_str).collect();
             ui.label(format!(
                 "{} took too long to read, so Vidocq only looked for identical copies of them, not for similar ones.",
@@ -524,7 +716,7 @@ impl CleanSweepPage {
                     plural(number(&self.overview, "folders"), "subfolder", "subfolders"),
                 ));
             }
-            View::Sets if self.automatic => self.show_automatic(ctx, ui),
+            View::Piles => self.show_piles(ctx, ui),
             View::Sets => self.show_review(ctx, ui),
             View::Summary => self.show_summary(ctx, ui),
         }
@@ -557,9 +749,6 @@ impl CleanSweepPage {
                     .clicked();
             });
             ui.horizontal_wrapped(|ui| {
-                ui.radio_value(&mut self.automatic, false, "Review each set");
-                ui.radio_value(&mut self.automatic, true, "Merge identical ones automatically");
-                ui.separator();
                 ui.checkbox(&mut self.similar, "Look-alikes too")
                     .on_hover_text(
                         "Also finds crops, smaller copies, rotated photos, watermarks and shortened videos. \
@@ -567,23 +756,6 @@ impl CleanSweepPage {
                     );
                 ui.checkbox(&mut self.all_files, "All kinds of files")
                     .on_hover_text("Also finds identical documents, music and so on. Counts from the next scan.");
-                ui.separator();
-                if ui
-                    .checkbox(&mut self.dry, "Dry run")
-                    .on_hover_text("Shows what would happen without touching any file.")
-                    .changed()
-                {
-                    self.session.set_dry_run(self.dry);
-                    self.asking = false;
-                    if matches!(self.view, View::Sets | View::Summary) {
-                        self.refresh();
-                        if self.view == View::Sets {
-                            self.open(self.current);
-                        } else {
-                            self.finish();
-                        }
-                    }
-                }
             });
             if self.left_alone.show(ui, &self.folder) && self.view != View::Welcome {
                 // The sets on screen may hold files that must be left alone now.
@@ -592,18 +764,41 @@ impl CleanSweepPage {
                 self.problem = "Press Scan again, now that the subfolders to leave alone have changed.".into();
             }
         });
-        if !self.dry {
-            ui.colored_label(
-                danger_color(ui),
-                "Dry run is off: merging really removes the extra copies.",
-            );
-        }
+        let free = self.running.is_none();
+        ui.horizontal_wrapped(|ui| {
+            let dry = egui::Checkbox::new(&mut self.dry, "Dry run");
+            if ui
+                .add_enabled(free, dry)
+                .on_hover_text("Shows what would happen without touching any file.")
+                .changed()
+            {
+                self.session.set_dry_run(self.dry);
+                self.asking = None;
+                if matches!(self.view, View::Piles | View::Sets | View::Summary) {
+                    self.refresh();
+                    match self.view {
+                        View::Sets => self.open(self.current),
+                        View::Summary => self.finish(),
+                        _ => {}
+                    }
+                }
+            }
+            if self.dry {
+                ui.weak("Nothing is removed while this is ticked.");
+            } else {
+                ui.colored_label(
+                    danger_color(ui),
+                    "Dry run is off: files are really removed.",
+                );
+            }
+        });
         if start && ready {
             self.scan(ctx);
         }
     }
 
-    fn show_scanning(&self, ui: &mut egui::Ui) {
+    /// The step the scan is at, and a button to end it.
+    fn show_progress(&self, ui: &mut egui::Ui) {
         let status = self.session.status();
         let (stage, done, total) = if self.preparing.is_some() {
             ("Getting ready", 0, 0)
@@ -620,19 +815,82 @@ impl CleanSweepPage {
         } else {
             0.0
         };
-        ui.add(egui::ProgressBar::new(share).desired_width(420.0));
+        ui.horizontal(|ui| {
+            ui.add(egui::ProgressBar::new(share).desired_width(420.0));
+            if self.preparing.is_none() && ui.button("Stop").clicked() {
+                self.session.stop();
+            }
+        });
         if total > 0 {
             ui.label(format!("{done} of {total}"));
         }
+    }
+
+    fn show_scanning(&self, ui: &mut egui::Ui) {
+        self.show_progress(ui);
         show_file(ui);
         ui.weak("You can use the other pages while this runs. Big files take longer.");
         ui.add_space(6.0);
-        if self.preparing.is_none() && ui.button("Stop").clicked() {
-            self.session.stop();
-        }
-        ui.add_space(6.0);
         ui.label("Stuck? Press this and paste it where you ask for help:");
         app_log::show(ui);
+    }
+
+    fn show_piles(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        if self.scanning {
+            ui.label("You can start already. Vidocq is still looking, and adds more piles below when it finds them.");
+            self.show_progress(ui);
+            if self.running.is_none() {
+                show_file(ui);
+            }
+            ui.horizontal(|ui| {
+                ui.label("Stuck?");
+                app_log::show(ui);
+            });
+            ui.separator();
+        }
+        let free = self.running.is_none();
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Pick a pile").size(18.0).strong());
+            if ui
+                .add_enabled(free, egui::Button::new("Finish"))
+                .on_hover_text("Shows what was removed, file by file.")
+                .clicked()
+            {
+                self.finish();
+            }
+            if !free {
+                ui.spinner();
+            }
+        });
+        ui.weak("One at a time, from top to bottom, is easiest. Stop whenever you like.");
+        let (mut open, mut ask, mut merge) = (None, self.asking, None);
+        egui::ScrollArea::vertical()
+            .id_salt("cleansweep_piles")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for pile in &self.piles {
+                    ui.add_space(4.0);
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        match show_pile(ui, pile, self.dry, free, ask == Some(Ask::Pile(pile.name)))
+                        {
+                            Some(Pressed::Open) => open = Some(pile.name),
+                            Some(Pressed::Ask) => ask = Some(Ask::Pile(pile.name)),
+                            Some(Pressed::No) => ask = None,
+                            Some(Pressed::Merge) => merge = Some(pile.name),
+                            None => {}
+                        }
+                    });
+                }
+            });
+        self.asking = ask;
+        if let Some(name) = open {
+            self.problem.clear();
+            self.open_pile(name);
+        }
+        if let Some(name) = merge {
+            self.merge_pile(ctx, name);
+        }
     }
 
     fn show_review(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
@@ -648,37 +906,74 @@ impl CleanSweepPage {
         if let Some(index) = chosen {
             self.problem.clear();
             self.open(index);
+            // It is in view, or it could not have been clicked.
+            self.reveal = false;
         }
     }
 
     fn show_sets(&mut self, ui: &mut egui::Ui) -> Option<usize> {
         let mut chosen = None;
-        let sets = list(&self.overview, "sets");
-        ui.label(format!(
-            "{}, {} in identical copies",
-            plural(sets.len() as u64, "set", "sets"),
-            size(number(&self.overview, "exact_bytes"))
-        ));
         let reveal = std::mem::take(&mut self.reveal);
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                for (index, set) in sets.iter().enumerate() {
-                    let answer = show_set_entry(ui, index, set, index == self.current, self.dry);
-                    if reveal && index == self.current {
-                        answer.scroll_to_me(None);
-                    }
-                    if answer.clicked() {
-                        chosen = Some(index);
-                    }
+        let sets = list(&self.overview, "sets");
+        let pile = self.piles.iter().find(|pile| pile.name == self.pile)?;
+        ui.add(egui::Label::new(egui::RichText::new(pile.title).strong()).truncate());
+        ui.label(format!("{} of {} left", pile.open, pile.sets.len()));
+        // Only the entries in view are drawn, so thousands of them don't slow the window down.
+        let line = ui.fonts(|fonts| fonts.row_height(&egui::FontId::proportional(13.0)));
+        let height = (4.0 * line + 3.0 + 12.0).ceil();
+        let mut area = egui::ScrollArea::vertical()
+            .id_salt(("cleansweep_list", self.pile))
+            .auto_shrink([false, false]);
+        if reveal && let Some(at) = pile.sets.iter().position(|&set| set == self.current) {
+            let top = at as f32 * (height + ui.spacing().item_spacing.y);
+            let middle = (ui.available_height() - height) / 2.0;
+            area = area.vertical_scroll_offset((top - middle).max(0.0));
+        }
+        area.show_rows(ui, height, pile.sets.len(), |ui, rows| {
+            for at in rows {
+                let index = pile.sets[at];
+                let (selected, size) = (
+                    index == self.current,
+                    egui::vec2(ui.available_width(), height),
+                );
+                let answer = ui
+                    .allocate_ui(size, |ui| {
+                        ui.set_min_height(height);
+                        show_set_entry(ui, at, &sets[index], selected, self.dry)
+                    })
+                    .inner;
+                if answer.clicked() && self.running.is_none() {
+                    chosen = Some(index);
                 }
-            });
+            }
+        });
         chosen
     }
 
     fn show_actions(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         ui.add_space(6.0);
-        let open = self.undecided() && !self.busy();
+        let free = self.running.is_none();
+        let open = self.undecided() && free;
+        let every = number(&self.group, "every");
+        if self.asking == Some(Ask::Set) {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(format!(
+                    "Delete all {}, the original too? No copy stays.",
+                    plural(every, "file", "files")
+                ));
+                let yes = egui::RichText::new("Yes, delete them all").color(danger_color(ui));
+                if ui.add_enabled(open, egui::Button::new(yes)).clicked() {
+                    self.delete_all(ctx);
+                }
+                if ui.button("No").clicked() {
+                    self.asking = None;
+                }
+            });
+            ui.weak(
+                "They go to the Recycle Bin, or to the _duplicates folder if they don't fit in it.",
+            );
+            return;
+        }
         ui.horizontal_wrapped(|ui| {
             let label = if self.dry { "Merge (dry run)" } else { "Merge" };
             let mut label = egui::RichText::new(label).strong();
@@ -691,15 +986,36 @@ impl CleanSweepPage {
             if ui.add_enabled(open, egui::Button::new("Skip")).clicked() {
                 self.skip();
             }
-            let back = self.current > 0 && !self.busy();
-            if ui.add_enabled(back, egui::Button::new("Back")).clicked() {
-                self.open(self.current - 1);
-            }
+            let label = if self.dry {
+                "Delete all (dry run)"
+            } else {
+                "Delete all…"
+            };
             if ui
-                .add_enabled(!self.busy(), egui::Button::new("Finish"))
+                .add_enabled(open, egui::Button::new(label))
+                .on_hover_text("Removes every file in this set, the original too.")
                 .clicked()
             {
-                self.finish();
+                if self.dry {
+                    self.delete_all(ctx);
+                } else {
+                    self.asking = Some(Ask::Set);
+                }
+            }
+            let back = self.before();
+            if ui
+                .add_enabled(back.is_some() && free, egui::Button::new("Back"))
+                .clicked()
+                && let Some(index) = back
+            {
+                self.open(index);
+            }
+            if ui
+                .add_enabled(free, egui::Button::new("All piles"))
+                .clicked()
+            {
+                self.problem.clear();
+                self.view = View::Piles;
             }
             if self.running.is_some() {
                 ui.spinner();
@@ -708,10 +1024,22 @@ impl CleanSweepPage {
         ui.weak("Keys: 1-9 choose, Enter merge, S skip, B back, V view");
     }
 
+    /// The set before the open one in its pile.
+    fn before(&self) -> Option<usize> {
+        self.in_pile()
+            .iter()
+            .copied()
+            .rfind(|&index| index < self.current)
+    }
+
     fn keys(&mut self, ctx: &egui::Context) {
         use egui::Key;
         // Keys typed into a field, or meant for a button, are not for this.
-        if self.viewer.is_some() || self.busy() || ctx.memory(|memory| memory.focused().is_some()) {
+        if self.viewer.is_some()
+            || self.running.is_some()
+            || self.asking.is_some()
+            || ctx.memory(|memory| memory.focused().is_some())
+        {
             return;
         }
         let plain = ctx.input(|input| input.modifiers.is_none());
@@ -745,16 +1073,20 @@ impl CleanSweepPage {
             self.merge(ctx);
         } else if pressed(Key::S) {
             self.skip();
-        } else if pressed(Key::B) && self.current > 0 {
-            self.open(self.current - 1);
+        } else if pressed(Key::B)
+            && let Some(index) = self.before()
+        {
+            self.open(index);
         }
     }
 
     fn show_set(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let undecided = self.undecided();
-        let count = list(&self.overview, "sets").len();
+        let sets = self.in_pile();
+        let at = sets.iter().position(|&index| index == self.current);
+        let count = sets.len();
         ui.horizontal_wrapped(|ui| {
-            ui.strong(format!("Set {} of {count}", self.current + 1));
+            ui.strong(format!("Set {} of {count}", at.unwrap_or(0) + 1));
             if self.group["kind"] == "exact" {
                 ui.label("Identical");
             } else {
@@ -763,6 +1095,8 @@ impl CleanSweepPage {
         });
         ui.label(if undecided {
             text(&self.group, "note")
+        } else if list(&self.group, "files").is_empty() {
+            "Already handled: no file of this set is left here."
         } else {
             "Already handled: only one copy is left here."
         });
@@ -802,77 +1136,6 @@ impl CleanSweepPage {
         }
     }
 
-    fn show_automatic(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
-        let sets = list(&self.overview, "sets");
-        let extra = number(&self.overview, "exact_copies");
-        let left = sets
-            .iter()
-            .any(|set| set["kind"] == "exact" && is_open(set));
-        ui.strong(format!(
-            "{} in {}",
-            plural(extra, "identical copy", "identical copies"),
-            plural(number(&self.overview, "exact_sets"), "set", "sets")
-        ));
-        let similar = number(&self.overview, "similar_sets");
-        if similar > 0 {
-            ui.label(format!(
-                "{} are listed too, but never merged here. Choose \"Review each set\" for those.",
-                plural(similar, "look-alike set", "look-alike sets")
-            ));
-        }
-        ui.label("The copy in the oldest subfolder is kept.");
-        let mut start = false;
-        ui.horizontal(|ui| {
-            let ready = left && !self.busy();
-            if self.asking {
-                ui.label(format!("Send {} to the Recycle Bin?", copies(extra)));
-                let yes = egui::RichText::new("Yes, remove them").color(danger_color(ui));
-                start = ui.add_enabled(ready, egui::Button::new(yes)).clicked();
-                if ui.button("No").clicked() {
-                    self.asking = false;
-                }
-            } else if self.dry {
-                start = ui
-                    .add_enabled(
-                        ready,
-                        egui::Button::new("Show what would be removed (dry run)"),
-                    )
-                    .clicked();
-            } else {
-                let label = egui::RichText::new(format!("Remove {}…", copies(extra)))
-                    .color(danger_color(ui));
-                if ui.add_enabled(ready, egui::Button::new(label)).clicked() {
-                    self.asking = true;
-                }
-            }
-            if ui
-                .add_enabled(!self.busy(), egui::Button::new("Finish"))
-                .clicked()
-            {
-                self.finish();
-            }
-            if self.running.is_some() {
-                ui.spinner();
-            }
-        });
-        if start {
-            self.asking = false;
-            self.run(ctx, Job::MergeAll, |session| {
-                session.merge_all_exact().map(drop)
-            });
-        }
-        let sets = list(&self.overview, "sets");
-        // The kept copy of each set comes first.
-        egui::ScrollArea::vertical()
-            .id_salt("cleansweep_automatic")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                for (set, group) in sets.iter().zip(&self.groups) {
-                    show_automatic_set(ui, set, group, self.dry);
-                }
-            });
-    }
-
     fn show_summary(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let summary = &self.summary;
         let dry = summary["dry"] == true;
@@ -881,7 +1144,7 @@ impl CleanSweepPage {
             egui::RichText::new(format!(
                 "{} {} ({})",
                 if dry { "Would remove" } else { "Removed" },
-                copies(moved),
+                plural(moved, "file", "files"),
                 size(number(summary, "freed"))
             ))
             .size(18.0)
@@ -898,8 +1161,9 @@ impl CleanSweepPage {
             if !dry && summary["trash_exists"] == true && ui.button("Open _duplicates").clicked() {
                 dialogs::show(Path::new(text(summary, "trash")));
             }
-            back = ui.button("Back to the sets").clicked();
-            again = ui.button("Scan again").clicked();
+            back = ui.button("Back to the piles").clicked();
+            let scan = egui::Button::new("Scan again");
+            again = ui.add_enabled(!self.busy(), scan).clicked();
         });
         ui.collapsing("What happened, file by file", |ui| {
             let lines = list(summary, "lines");
@@ -917,8 +1181,7 @@ impl CleanSweepPage {
                 });
         });
         if back {
-            let sets = list(&self.overview, "sets");
-            self.open(sets.iter().position(is_open).unwrap_or(0));
+            self.view = View::Piles;
         }
         if again {
             self.scan(ctx);
@@ -966,7 +1229,7 @@ fn describe_summary(summary: &Value) -> Vec<String> {
         ));
         lines.push("Switch off Dry run to do it for real.".into());
     } else if moved == 0 {
-        lines.push("Nothing has been merged yet.".into());
+        lines.push("Nothing has been removed yet.".into());
     } else {
         if number(summary, "recycled") > 0 {
             lines.push("They are in the Recycle Bin, so you can get any of them back. The space is free once you empty it.".into());
@@ -979,6 +1242,17 @@ fn describe_summary(summary: &Value) -> Vec<String> {
             ));
         }
     }
+    if number(summary, "deleted") > 0 {
+        lines.push(format!(
+            "{} {}, the original too.",
+            plural(number(summary, "deleted"), "set", "sets"),
+            if summary["dry"] == true {
+                "would be deleted completely"
+            } else {
+                "deleted completely"
+            }
+        ));
+    }
     if number(summary, "skipped") > 0 {
         lines.push(format!(
             "{} skipped.",
@@ -988,44 +1262,77 @@ fn describe_summary(summary: &Value) -> Vec<String> {
     lines
 }
 
-fn show_automatic_set(ui: &mut egui::Ui, set: &Value, group: &Value, dry: bool) {
-    let exact = set["kind"] == "exact";
-    let decided = Some(&group["result"])
-        .filter(|result| result["action"] == "merged")
-        .map(|result| text(result, "keep"));
-    ui.add_space(6.0);
+enum Pressed {
+    Open,
+    Ask,
+    No,
+    Merge,
+}
+
+fn show_pile(
+    ui: &mut egui::Ui,
+    pile: &Pile,
+    dry: bool,
+    free: bool,
+    asking: bool,
+) -> Option<Pressed> {
+    let mut pressed = None;
     ui.horizontal_wrapped(|ui| {
-        if exact {
-            ui.strong(set_name(set));
-        } else {
-            ui.colored_label(super::caution_color(ui), set_name(set));
-        }
-        ui.weak(text(group, "note"));
-        ui.label(set_state(set, dry));
-    });
-    for (index, file) in list(group, "files").iter().enumerate() {
-        let keep = match decided {
-            Some(path) => text(file, "path") == path,
-            None if exact => index == 0,
-            None => file["suggested"] == true,
-        };
-        let role = match (exact, keep) {
-            (true, true) => "Keep",
-            (true, false) => "Remove",
-            (false, true) => "Suggested",
-            (false, false) => "Check",
-        };
-        ui.horizontal(|ui| {
-            ui.add_space(12.0);
-            if keep {
-                ui.colored_label(super::good_color(ui), role);
+        ui.strong(pile.title);
+        if pile.open == 0 {
+            let done = if dry {
+                "Done (dry run, nothing was removed)"
             } else {
-                ui.label(role);
+                "Done"
+            };
+            ui.colored_label(super::good_color(ui), done);
+        } else {
+            ui.label(format!(
+                "{} left, {}, {}",
+                plural(pile.open, "set", "sets"),
+                plural(pile.copies, "extra copy", "extra copies"),
+                size(pile.bytes)
+            ));
+        }
+    });
+    ui.weak(pile.hint);
+    ui.horizontal_wrapped(|ui| {
+        if asking {
+            ui.label(format!(
+                "Remove {}? One of each stays, in the oldest subfolder.",
+                plural(pile.copies, "extra copy", "extra copies")
+            ));
+            let yes = egui::RichText::new("Yes, remove them").color(danger_color(ui));
+            if ui.add_enabled(free, egui::Button::new(yes)).clicked() {
+                pressed = Some(Pressed::Merge);
             }
-            ui.label(place(file));
-            ui.weak(size(number(file, "size")));
-        });
-    }
+            if ui.button("No").clicked() {
+                pressed = Some(Pressed::No);
+            }
+            return;
+        }
+        let look = if pile.open > 0 {
+            "Go through them"
+        } else {
+            "Look again"
+        };
+        if ui.add_enabled(free, egui::Button::new(look)).clicked() {
+            pressed = Some(Pressed::Open);
+        }
+        // Look-alikes are never removed without a look.
+        if pile.exact && pile.open > 0 {
+            let copies = plural(pile.copies, "extra copy", "extra copies");
+            let (label, press) = if dry {
+                (format!("Remove {copies} (dry run)"), Pressed::Merge)
+            } else {
+                (format!("Remove {copies}…"), Pressed::Ask)
+            };
+            if ui.add_enabled(free, egui::Button::new(label)).clicked() {
+                pressed = Some(press);
+            }
+        }
+    });
+    pressed
 }
 
 /// One set in the list on the left.
@@ -1243,7 +1550,7 @@ mod tests {
         panic!("the page is still busy");
     }
 
-    fn page(base: &Path, automatic: bool) -> CleanSweepPage {
+    fn page(base: &Path) -> CleanSweepPage {
         let library = base.join("library");
         photo(&library.join("old"), "a.png", 3);
         photo(&library.join("old"), "b.png", 7);
@@ -1255,7 +1562,6 @@ mod tests {
         // The real Recycle Bin is not for tests.
         page.session = Arc::new(Session::new(false));
         page.folder = library.to_string_lossy().into_owned();
-        page.automatic = automatic;
         page
     }
 
@@ -1267,12 +1573,15 @@ mod tests {
     fn sets_are_reviewed_and_nothing_moves_in_a_dry_run() {
         let base = tempfile::tempdir().unwrap();
         let ctx = egui::Context::default();
-        let mut page = page(base.path(), false);
+        let mut page = page(base.path());
         page.scan(&ctx);
         assert!(page.busy());
         settle(&mut page, &ctx);
         assert_eq!(page.problem, "");
-        assert_eq!(list(&page.overview, "sets").len(), 2);
+        assert!(page.view == View::Piles);
+        assert_eq!(page.piles.len(), 1);
+        assert_eq!((page.piles[0].name, page.piles[0].open), ("same photos", 2));
+        page.open_pile("same photos");
         page.merge(&ctx);
         settle(&mut page, &ctx);
         assert_eq!(page.current, 1);
@@ -1298,27 +1607,25 @@ mod tests {
         page.keep = text(other, "path").to_owned();
         page.merge(&ctx);
         settle(&mut page, &ctx);
-        assert!(Path::new(&text(&page.groups[0]["files"][0], "path")).is_file());
+        assert!(Path::new(&text(&page.session.group(0).unwrap()["files"][0], "path")).is_file());
         assert_eq!(files(base.path(), "old") + files(base.path(), "new"), 3);
         assert!(base.path().join("library/_duplicates").is_dir());
 
         // The choices are still there next time.
         let again = CleanSweepPage::new(Some(base.path().join("data")));
         assert_eq!(again.folder, page.folder);
-        assert!(again.dry && again.similar && !again.automatic);
+        assert!(again.dry && again.similar);
     }
 
     #[test]
     fn identical_copies_are_merged_together() {
         let base = tempfile::tempdir().unwrap();
         let ctx = egui::Context::default();
-        let mut page = page(base.path(), true);
+        let mut page = page(base.path());
         page.dry = false;
         page.scan(&ctx);
         settle(&mut page, &ctx);
-        page.run(&ctx, Job::MergeAll, |session| {
-            session.merge_all_exact().map(drop)
-        });
+        page.merge_pile(&ctx, "same photos");
         settle(&mut page, &ctx);
         assert!(page.view == View::Summary);
         assert_eq!(number(&page.summary, "moved"), 2);
@@ -1329,10 +1636,38 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_set_can_be_deleted() {
+        let base = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut page = page(base.path());
+        page.scan(&ctx);
+        settle(&mut page, &ctx);
+        page.open_pile("same photos");
+        page.delete_all(&ctx);
+        settle(&mut page, &ctx);
+        assert_eq!(files(base.path(), "old") + files(base.path(), "new"), 4);
+        page.dry = false;
+        page.session.set_dry_run(false);
+        page.refresh();
+        page.open_pile("same photos");
+        page.delete_all(&ctx);
+        settle(&mut page, &ctx);
+        assert_eq!(page.problem, "");
+        // The other set is next, and untouched.
+        assert!(page.view == View::Sets && page.undecided());
+        assert_eq!(page.piles[0].open, 1);
+        assert_eq!(files(base.path(), "old"), 1);
+        assert_eq!(files(base.path(), "new"), 1);
+        page.finish();
+        assert_eq!(number(&page.summary, "deleted"), 1);
+        assert_eq!(number(&page.summary, "moved"), 2);
+    }
+
+    #[test]
     fn folders_that_are_left_alone_are_never_touched() {
         let base = tempfile::tempdir().unwrap();
         let ctx = egui::Context::default();
-        let mut page = page(base.path(), true);
+        let mut page = page(base.path());
         page.dry = false;
         let library = base.path().join("library");
         // Once more in a folder of its own, and inside a folder that is scanned.
@@ -1354,9 +1689,7 @@ mod tests {
         page.scan(&ctx);
         settle(&mut page, &ctx);
         assert_eq!(number(&page.overview, "files"), 4);
-        page.run(&ctx, Job::MergeAll, |session| {
-            session.merge_all_exact().map(drop)
-        });
+        page.merge_pile(&ctx, "same photos");
         settle(&mut page, &ctx);
         assert_eq!(number(&page.summary, "moved"), 2);
         assert_eq!(files(base.path(), "mine"), 2);

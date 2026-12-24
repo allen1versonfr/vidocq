@@ -107,6 +107,10 @@ impl Cache {
     }
 
     pub fn put(&self, p: &Path, kind: &str, value: &[u8]) {
+        // Removed meanwhile: what could still be read of it says nothing about the file.
+        if !p.exists() {
+            return;
+        }
         let mut i = self.inner.lock().unwrap();
         let Some((size, mtime)) = Self::key(&mut i, p) else {
             return;
