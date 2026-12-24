@@ -91,7 +91,20 @@ pub fn check_folder(folder: &str, all_files: bool) -> Result<PathBuf, String> {
     Ok(root)
 }
 
-fn walk(dir: &Path, all_files: bool, out: &mut Vec<PathBuf>) {
+/// Whether this is one of the folders to leave alone, or inside one. Also when it is only a link to it.
+fn left_alone(p: &Path, skip: &[PathBuf]) -> bool {
+    if skip.is_empty() {
+        return false;
+    }
+    let real = dunce::canonicalize(p);
+    skip.iter()
+        .any(|s| p.starts_with(s) || real.as_ref().is_ok_and(|real| real.starts_with(s)))
+}
+
+fn walk(dir: &Path, all_files: bool, skip: &[PathBuf], out: &mut Vec<PathBuf>) {
+    if left_alone(dir, skip) {
+        return;
+    }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -106,13 +119,17 @@ fn walk(dir: &Path, all_files: bool, out: &mut Vec<PathBuf>) {
         }
     }
     for d in dirs {
-        walk(&d, all_files, out);
+        walk(&d, all_files, skip, out);
     }
 }
 
 /// Each top-level subfolder with every wanted file inside it. Files loose in the main folder count as one more
 /// folder, the main folder itself.
-fn collect(root: &Path, all_files: bool) -> std::io::Result<Vec<(PathBuf, Vec<PathBuf>)>> {
+fn collect(
+    root: &Path,
+    all_files: bool,
+    skip: &[PathBuf],
+) -> std::io::Result<Vec<(PathBuf, Vec<PathBuf>)>> {
     let mut top: Vec<PathBuf> = std::fs::read_dir(root)?
         .flatten()
         .map(|e| e.path())
@@ -130,9 +147,10 @@ fn collect(root: &Path, all_files: bool) -> std::io::Result<Vec<(PathBuf, Vec<Pa
     for d in top
         .into_iter()
         .filter(|p| p.is_dir() && p.file_name().is_some_and(|n| n != TRASH_NAME))
+        .filter(|p| !left_alone(p, skip))
     {
         let mut files = vec![];
-        walk(&d, all_files, &mut files);
+        walk(&d, all_files, skip, &mut files);
         out.push((d, files));
     }
     Ok(out)
@@ -341,6 +359,7 @@ pub fn scan(
     root: &Path,
     all_files: bool,
     similar: bool,
+    skip: &[PathBuf],
     progress: Progress,
     cache: Option<&Cache>,
 ) -> std::io::Result<Scan> {
@@ -352,7 +371,7 @@ pub fn scan(
         folders: vec![],
         groups: vec![],
     };
-    let listed = collect(root, all_files)?;
+    let listed = collect(root, all_files, skip)?;
     let all: Vec<(usize, PathBuf)> = listed
         .iter()
         .enumerate()
