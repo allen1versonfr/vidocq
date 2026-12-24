@@ -8,7 +8,7 @@ Vidocq is a native Windows desktop tool for checking public profiles by username
 2. Type a username and press Enter. A pasted profile link works too.
 3. Read the results. "Found" means an account with that name exists. It does not prove who owns it.
 
-Everything is saved by itself under **History**, only on this computer (`%LOCALAPPDATA%\Vidocq\history.sqlite`). Pages most people never need are under **Advanced**.
+Everything is saved by itself under **History**, only on this computer (`%LOCALAPPDATA%\Vidocq\history.sqlite`). A few extra pages are under **More tools**. Pages for developers and for special record files stay hidden until you tick **Show expert pages** in Settings.
 
 ## Reading results
 
@@ -40,7 +40,7 @@ Instagram is checked directly against its public profile page. A match requires 
 
 ## App health
 
-Open App health under Advanced to check Sherlock startup, native engine availability, the local history connection, and the latest search's network outcomes. The page samples CPU and resident memory for Vidocq and its child processes once per second. Peak memory sums process resident working sets and may count shared pages more than once. New benchmarks record peak resource use; the latest local report is summarized there.
+Open App health under More tools to check Sherlock startup, native engine availability, the local history connection, and the latest search's network outcomes. The page samples CPU and resident memory for Vidocq and its child processes once per second. Peak memory sums process resident working sets and may count shared pages more than once. New benchmarks record peak resource use; the latest local report is summarized there.
 
 Save report writes a local JSON file for a developer. It contains aggregate network outcomes, engine readiness, resource measurements and history connection status. Search queries, profile URLs, raw engine responses, report paths and answer-key contents are excluded.
 
@@ -71,7 +71,7 @@ An optional local site calibration file records the results of three independent
 
 ## Accuracy scores
 
-Open Accuracy scores under Advanced and enter a local folder containing saved benchmark JSON reports, then select Load reports. You can also open the dashboard directly.
+Tick Show expert pages in Settings, open Accuracy scores under Expert pages and enter a local folder containing saved benchmark JSON reports, then select Load reports. You can also open the dashboard directly.
 
     .\Vidocq.exe --reports "C:/private/benchmarks"
 
@@ -79,7 +79,7 @@ Select a run to see overall and exact-handle recall, benchmark precision, and ca
 
 ## Offline tests
 
-Choose Offline tests under Advanced. The page has four modes: Document check, Synthetic comparison, Regression tests and Response review. Document check and Response review automatically validate the file selected using Choose file. Synthetic comparison has a one-click sample and a Save example JSON files action; select both fictional files and choose Compare selected JSON files. The production scoring function evaluates supplied synthetic observations entirely offline. Regression tests runs all seven local fixture suites. Each mode retains its own result and offers Save new JSON report or Copy JSON summary. The example files are also in `crates/vidocq-app/fixtures`; use `fixture-` platform and username identifiers and `fictional-` or `fixture-` case IDs.
+Tick Show expert pages in Settings, then choose Offline tests under Expert pages. The page has four modes: Document check, Synthetic comparison, Regression tests and Response review. Document check and Response review automatically validate the file selected using Choose file. Synthetic comparison has a one-click sample and a Save example JSON files action; select both fictional files and choose Compare selected JSON files. The production scoring function evaluates supplied synthetic observations entirely offline. Regression tests runs all seven local fixture suites. Each mode retains its own result and offers Save new JSON report or Copy JSON summary. The example files are also in `crates/vidocq-app/fixtures`; use `fixture-` platform and username identifiers and `fictional-` or `fixture-` case IDs.
 
 ### Synthetic result feedback
 
@@ -176,7 +176,7 @@ See the [capability roadmap](docs/ROADMAP.md) for planned discovery features.
 
 ## Business directory (experimental)
 
-Open Business directory and load a local JSON array of public business records.
+With Show expert pages ticked in Settings, open Business records and load a local JSON array of public business records.
 Each record needs a name, city, region and HTTP(S) source URL. For example:
 
     [{"name":"Example Orchard","city":"Northfield","region":"VA","source":"https://example.invalid/orchard"}]
@@ -191,7 +191,7 @@ The directory fixture has its own denominator. The existing account benchmark re
 
 ## Account evidence (experimental)
 
-Open Account evidence to review local, dated observations of a supplied authorized account. Import a JSON array such as this synthetic example.
+With Show expert pages ticked in Settings, open Account records to review local, dated observations of a supplied authorized account. Import a JSON array such as this synthetic example.
 
     [{"account_url":"https://example.invalid/account-a","observed_on":"2025-03-01","status":"present","source_url":"https://example.invalid/source-one"}]
 
@@ -205,9 +205,9 @@ The fixture measures retrieval of source observations for the requested account 
 
 ## Supplied profile links and affiliation evidence
 
-Open Profile links to validate the syntax of a supplied BeReal sharing link (`https://bere.al/fixture`) or a Venmo profile link (`https://venmo.com/u/fixture`). The app recognizes exact service hosts and direct identifier paths. Account existence and ownership require confirmation from the account holder. No network request or payment is made. BeReal describes its sharing workflow in the [Help Center](https://help.bereal.com/hc/en-us/articles/7350581733277-Username-Full-Name).
+Open BeReal and Venmo links under More tools to validate the syntax of a supplied BeReal sharing link (`https://bere.al/fixture`) or a Venmo profile link (`https://venmo.com/u/fixture`). The app recognizes exact service hosts and direct identifier paths. Account existence and ownership require confirmation from the account holder. No network request or payment is made. BeReal describes its sharing workflow in the [Help Center](https://help.bereal.com/hc/en-us/articles/7350581733277-Username-Full-Name).
 
-Open Affiliations to record college/university or sorority information from voluntarily supplied evidence. Enter an organization, relationship, dated source reference and reviewer assessment. Records can be removed or explicitly saved as local JSON to a new path. Check a supplied affiliation claim compares the organization and role against the records and highlights conflicting reviewer assessments. Assessment is user-provided. The app does not query membership listings or identify an individual's affiliations.
+Open Schools and groups under More tools to record college/university or sorority information from voluntarily supplied evidence. Enter an organization, relationship, dated source reference and reviewer assessment. Records can be removed or explicitly saved as local JSON to a new path. Check a supplied affiliation claim compares the organization and role against the records and highlights conflicting reviewer assessments. Assessment is user-provided. The app does not query membership listings or identify an individual's affiliations.
 
 ## Phone numbers
 
@@ -263,7 +263,7 @@ The fixture evaluates equivalent fields, distinct addresses, omitted units and i
 
 ## Association review and evidence integrity (experimental)
 
-Open Association review and import a local JSON array of supplied evidence for authorized accounts. Each record contains the two account URLs, an observation date, a reviewer assessment (`supports`, `contradicts` or `uncertain`), a source URL and, optionally, a recorded `artifact_sha256`. Example:
+With Show expert pages ticked in Settings, open Compare two accounts and import a local JSON array of supplied evidence for authorized accounts. Each record contains the two account URLs, an observation date, a reviewer assessment (`supports`, `contradicts` or `uncertain`), a source URL and, optionally, a recorded `artifact_sha256`. Example:
 
     [{"first_account_url":"https://example.invalid/a","second_account_url":"https://example.invalid/b","observed_on":"2025-01-01","assessment":"supports","source_url":"https://example.invalid/source"}]
 

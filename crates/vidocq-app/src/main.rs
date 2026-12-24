@@ -22,6 +22,7 @@ mod investigation;
 mod leads;
 mod library;
 mod lookup;
+mod menu;
 mod native;
 mod offline_sources;
 mod people;
@@ -475,12 +476,15 @@ struct App {
     address: address_page::AddressPage,
     vsco: vsco_page::VscoPage,
     association: association::AssociationPanel,
+    menu: menu::Menu,
     updates: updater::UpdatePanel,
     diagnostics: diagnostics::Diagnostics,
 }
 
 impl App {
     fn new(report_folder: Option<std::path::PathBuf>) -> Self {
+        let data = std::env::var_os("LOCALAPPDATA")
+            .map(|folder| std::path::PathBuf::from(folder).join("Vidocq"));
         let db = (|| -> Result<Connection, String> {
             let dir = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is unavailable.")?;
             let dir = std::path::PathBuf::from(dir).join("Vidocq");
@@ -530,10 +534,8 @@ impl App {
             address: address_page::AddressPage::default(),
             vsco: vsco_page::VscoPage::default(),
             association: association::AssociationPanel::default(),
-            updates: updater::UpdatePanel::new(
-                std::env::var_os("LOCALAPPDATA")
-                    .map(|folder| std::path::PathBuf::from(folder).join("Vidocq")),
-            ),
+            menu: menu::Menu::new(data.clone()),
+            updates: updater::UpdatePanel::new(data),
             diagnostics: diagnostics::Diagnostics::new(report_folder),
         }
     }
@@ -952,50 +954,6 @@ fn roomy_style(style: &mut egui::Style) {
 
 const OFFLINE: &str = "No website could be reached. Check your internet connection and try again.";
 
-/// Pages most people never need, with what each is for.
-const ADVANCED: [(Page, &str, &str); 8] = [
-    (
-        Page::ProfileLinks,
-        "BeReal and Venmo links",
-        "Checks if a BeReal or Venmo link someone gave you looks right.",
-    ),
-    (
-        Page::Directory,
-        "Business records",
-        "Looks up a business in a records file you already have.",
-    ),
-    (
-        Page::AccountEvidence,
-        "Account records",
-        "Shows dated records about one account from a file you already have.",
-    ),
-    (
-        Page::Association,
-        "Compare two accounts",
-        "Compares two accounts using an evidence file you already have.",
-    ),
-    (
-        Page::Affiliations,
-        "Schools and groups",
-        "Keeps track of papers people gave you about a school or group.",
-    ),
-    (
-        Page::Diagnostics,
-        "App health",
-        "Shows if the app itself is running well.",
-    ),
-    (
-        Page::Benchmarks,
-        "Accuracy scores",
-        "For developers: scores from accuracy tests.",
-    ),
-    (
-        Page::TestRunner,
-        "Offline tests",
-        "For developers: tests that use made-up data.",
-    ),
-];
-
 impl Drop for App {
     fn drop(&mut self) {
         if let Some(task) = self.task.take() {
@@ -1032,29 +990,8 @@ impl eframe::App for App {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        self.menu.show(ui, &mut self.page);
                         ui.add_space(9.0);
-                        for (page, label) in [
-                            (Page::Search, "Search"),
-                            (Page::Results, "Results"),
-                            (Page::Phone, "Phone number"),
-                            (Page::Address, "Address"),
-                            (Page::Vsco, "VSCO"),
-                            (Page::People, "People"),
-                            (Page::History, "History"),
-                            (Page::SiteCheck, "Test all sites"),
-                            (Page::Settings, "Settings"),
-                        ] {
-                            ui.selectable_value(&mut self.page, page, label);
-                        }
-                        ui.add_space(9.0);
-                        let inside = ADVANCED.iter().any(|(page, ..)| *page == self.page);
-                        egui::CollapsingHeader::new("Advanced")
-                            .open(inside.then_some(true))
-                            .show(ui, |ui| {
-                                for (page, label, _) in ADVANCED {
-                                    ui.selectable_value(&mut self.page, page, label);
-                                }
-                            });
                     });
             });
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
@@ -1085,8 +1022,8 @@ impl eframe::App for App {
                 // Work started now would be cut off when Vidocq restarts.
                 ui.disable();
             }
-            if let Some((_, _, purpose)) = ADVANCED.iter().find(|(page, ..)| *page == self.page) {
-                ui.label(egui::RichText::new(*purpose).strong());
+            if let Some(purpose) = menu::purpose(self.page) {
+                ui.label(egui::RichText::new(purpose).strong());
                 ui.separator();
             }
             self.show_page(ctx, ui);
@@ -1168,6 +1105,7 @@ impl App {
                     egui::Slider::new(&mut self.timeout, 2..=60)
                         .text("seconds to wait for a slow website"),
                 );
+                self.menu.show_setting(ui);
                 self.updates
                     .show(ui, self.task.is_some() || self.vsco.busy());
             }
