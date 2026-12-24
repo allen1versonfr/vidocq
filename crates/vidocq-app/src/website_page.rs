@@ -484,6 +484,12 @@ pub struct WebsitePage {
 }
 
 impl WebsitePage {
+    /// Looks up an address that was found elsewhere.
+    pub fn open(&mut self, ctx: &egui::Context, address: String) {
+        self.input = address;
+        self.start(ctx);
+    }
+
     fn start(&mut self, ctx: &egui::Context) {
         match read_name(&self.input) {
             Ok(name) => {

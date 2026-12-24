@@ -26,6 +26,7 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install -r workers/sherlock/requirements.txt
       - run: python -B -m unittest discover -s workers/sherlock -v
+      - run: python -B -m unittest discover -s scripts -v
       - run: pwsh -File scripts/package-windows.ps1
       - uses: actions/upload-artifact@v4
         with:

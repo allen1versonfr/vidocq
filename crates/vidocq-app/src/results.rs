@@ -15,7 +15,7 @@ use super::{
     dialogs, export,
     history::{self, Filed},
     investigation,
-    leads::{self, Lead},
+    leads::{self, Sign, Ties, Trail},
     library, people, photos, picture, sites,
 };
 
@@ -84,7 +84,7 @@ pub enum Action {
     Retry,
     /// Run the same search again and show what changed.
     Repeat,
-    Follow(Lead),
+    Follow(Trail),
     /// Check this site and username in a browser window.
     Window(String, String),
     /// Look for old copies of this profile.
@@ -118,8 +118,8 @@ pub struct ResultsPanel {
     edited: Option<Instant>,
     running: Running,
     /// Per row, refreshed when rows or checks change.
-    leads: Vec<Vec<Lead>>,
-    clues: Vec<Vec<String>>,
+    leads: Vec<Vec<Trail>>,
+    ties: Ties,
     stale: bool,
     saving: Option<Saving>,
 }
@@ -434,7 +434,7 @@ impl ResultsPanel {
     ) -> Option<Action> {
         if std::mem::take(&mut self.stale) {
             self.leads = leads::suggest(&self.rows, &self.checks);
-            self.clues = leads::clues(&self.rows);
+            self.ties = leads::ties(&self.rows);
         }
         show_saving(ui, &mut self.saving, status);
         let mut action = None;
@@ -483,6 +483,7 @@ impl ResultsPanel {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 self.show_changes(ui);
+                self.show_connections(ui);
                 match self.show_matches(ui, database, busy, status) {
                     Some(wanted) => action = Some(wanted),
                     None => ui.add_space(6.0),
@@ -601,6 +602,51 @@ impl ResultsPanel {
             ui.set_width(ui.available_width());
             show_change_list(ui, &self.changes);
         });
+        ui.add_space(6.0);
+    }
+
+    /// Which account led to which.
+    fn show_connections(&mut self, ui: &mut egui::Ui) {
+        let steps = self.ties.tree(&self.rows);
+        if steps.is_empty() {
+            return;
+        }
+        let mut wanted = None;
+        egui::CollapsingHeader::new(format!("How these accounts connect ({})", steps.len()))
+            .id_salt("connections")
+            .default_open(steps.len() <= 12)
+            .show(ui, |ui| {
+                ui.weak("These are hints, not proof. Click a name to see only that account.");
+                for step in &steps {
+                    let profile = &self.rows[step.row]["profile"];
+                    ui.horizontal(|ui| {
+                        if step.depth > 0 {
+                            let size = egui::vec2(24.0 * step.depth as f32, 20.0);
+                            let (area, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                            let line = ui.visuals().widgets.noninteractive.fg_stroke;
+                            let corner = egui::pos2(area.right() - 14.0, area.center().y);
+                            let painter = ui.painter();
+                            painter.line_segment([egui::pos2(corner.x, area.top()), corner], line);
+                            painter
+                                .line_segment([corner, egui::pos2(area.right(), corner.y)], line);
+                        }
+                        let name = format!(
+                            "{} / {}",
+                            sites::title(text(profile, "platform")),
+                            text(profile, "username")
+                        );
+                        if ui.link(name).clicked() {
+                            wanted = Some(text(profile, "url").to_owned());
+                        }
+                        if !step.why.is_empty() {
+                            ui.add(egui::Label::new(egui::RichText::new(&step.why).weak()).wrap());
+                        }
+                    });
+                }
+            });
+        if let Some(url) = wanted {
+            self.filter = url;
+        }
         ui.add_space(6.0);
     }
 
@@ -726,7 +772,8 @@ impl ResultsPanel {
             ui.push_id(index, |ui| {
                 ui.group(|ui| {
                     ui.set_width(ui.available_width());
-                    let clues = self.clues.get(index).map_or(&[][..], Vec::as_slice);
+                    let sign = (self.rows.len() > 1)
+                        .then(|| (self.ties.sign(index), self.ties.clues(index)));
                     let leads = self.leads.get(index).map_or(&[][..], Vec::as_slice);
                     let small = text(&self.rows[index]["profile"]["picture"], "small");
                     let picture = if small.is_empty() {
@@ -746,7 +793,7 @@ impl ResultsPanel {
                             ui.image((picture.id(), egui::vec2(56.0, 56.0)));
                         }
                         ui.vertical(|ui| {
-                            edited |= show_match(ui, &mut self.rows[index], clues);
+                            edited |= show_match(ui, &mut self.rows[index], sign.as_ref());
                             if let Some(database) = database
                                 && let Some(message) = show_proof(ui, database, &self.rows[index])
                             {
@@ -860,15 +907,33 @@ pub fn show_saving(ui: &mut egui::Ui, saving: &mut Option<Saving>, status: &mut 
     }
 }
 
-fn show_leads(ui: &mut egui::Ui, leads: &[Lead], busy: bool) -> Option<Lead> {
+fn show_leads(ui: &mut egui::Ui, leads: &[Trail], busy: bool) -> Option<Trail> {
     let mut follow = None;
     if !leads.is_empty() {
         ui.horizontal_wrapped(|ui| {
-            ui.label("This profile links to another account:");
+            ui.label("This profile mentions:");
             for lead in leads {
-                let button =
-                    egui::Button::new(format!("Look up {} on {}", lead.username, lead.platform));
-                if ui.add_enabled(!busy, button).clicked() {
+                let (label, help) = match lead {
+                    Trail::Account(lead) => (
+                        format!("Look up {} on {}", lead.username, lead.platform),
+                        "It can be another account of the same person, or somebody else.",
+                    ),
+                    Trail::Name(name) => (
+                        format!("Search for {name}"),
+                        "Puts this name in the search box. It can be somebody else.",
+                    ),
+                    Trail::Website(host) => (
+                        format!("Who runs {host}?"),
+                        "Shows who registered this website and when.",
+                    ),
+                    Trail::Email(address) => (
+                        format!("Check {address}"),
+                        "Shows whether this is a throwaway address. Nobody gets an email.",
+                    ),
+                };
+                let ready = !busy || !matches!(lead, Trail::Account(_));
+                let button = ui.add_enabled(ready, egui::Button::new(label));
+                if button.on_hover_text(help).clicked() {
                     follow = Some(lead.clone());
                 }
             }
@@ -904,7 +969,7 @@ pub fn show_details(ui: &mut egui::Ui, details: &Value) {
     }
 }
 
-fn show_match(ui: &mut egui::Ui, row: &mut Value, clues: &[String]) -> bool {
+fn show_match(ui: &mut egui::Ui, row: &mut Value, sign: Option<&(Sign, Vec<String>)>) -> bool {
     let mut edited = false;
     let profile = &row["profile"];
     let details = &profile["details"];
@@ -932,8 +997,32 @@ fn show_match(ui: &mut egui::Ui, row: &mut Value, clues: &[String]) -> bool {
         }
     });
     show_details(ui, details);
-    if !clues.is_empty() {
-        ui.add(egui::Label::new(format!("Hints (not proof): {}", clues.join("  ·  "))).wrap());
+    if let Some((sign, clues)) = sign {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Same person as another account here?");
+            let (label, color, help) = match sign {
+                Sign::Strong => (
+                    "Strong sign",
+                    super::good_color(ui),
+                    "Two accounts link to each other. Only somebody with access to both can do \
+                     that. It can still be partners, friends or a company.",
+                ),
+                Sign::Weak => (
+                    "Weak sign",
+                    super::caution_color(ui),
+                    "Anyone can copy a name, a picture or a bio, or link to somebody else's account.",
+                ),
+                Sign::None => (
+                    "No signs",
+                    ui.visuals().weak_text_color(),
+                    "Only the username matches. Many people can use the same one.",
+                ),
+            };
+            ui.colored_label(color, label).on_hover_text(help);
+            if !clues.is_empty() {
+                ui.add(egui::Label::new(clues.join("  ·  ")).wrap());
+            }
+        });
     }
     if let Some(engines) = row["disputed_by"].as_array() {
         let engines: Vec<_> = engines
