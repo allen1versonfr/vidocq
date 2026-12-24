@@ -255,7 +255,7 @@ Paste a link to see copies that the [Wayback Machine](https://web.archive.org/) 
 
 ## Real name
 
-Type a first and last name, and a city, job or school if you know it. Vidocq searches DuckDuckGo twice in a browser window: once everywhere, and once only on sites where people use their real name, such as LinkedIn and Facebook. Pages that also mention the city or job come first. A button searches for the username of a profile on other sites. Many people share a name, so these are possible matches and never proof. Sites that list where private people live are left out, and street addresses are cut from the previews. The list is not saved.
+Type a first and last name, and a city, job or school if you know it. Vidocq searches DuckDuckGo twice in a browser window: once everywhere, and once only on sites where people use their real name, such as LinkedIn and Facebook. Pages that also mention the city or job come first. A button searches for the username of a profile on other sites. Many people share a name, so these are possible matches and never proof. Nothing the search finds is left out. People-finder sites have a section of their own, because they are often out of date and mix up people. The list is not saved.
 
 ## Email
 

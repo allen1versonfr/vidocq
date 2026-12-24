@@ -67,11 +67,19 @@ impl Drop for Search {
 }
 
 pub fn start(query: &str, repaint: impl Fn() + Send + 'static) -> Search {
-    start_all(vec![query.to_owned()], repaint)
+    run(vec![query.to_owned()], leave_out_people_finders, repaint)
 }
 
-/// Searches one after another in the same window.
+/// Searches one after another in the same window, and leaves nothing out.
 pub fn start_all(queries: Vec<String>, repaint: impl Fn() + Send + 'static) -> Search {
+    run(queries, |hits| Found { hits, hidden: 0 }, repaint)
+}
+
+fn run(
+    queries: Vec<String>,
+    sort_out: fn(Vec<Hit>) -> Found,
+    repaint: impl Fn() + Send + 'static,
+) -> Search {
     let (sender, steps) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&cancel);
@@ -81,9 +89,9 @@ pub fn start_all(queries: Vec<String>, repaint: impl Fn() + Send + 'static) -> S
             repaint();
         };
         let found = search_all(&queries, &stop, &|| tell(Step::NeedsPerson), &|hits| {
-            tell(Step::Part(leave_out_people_finders(hits)));
+            tell(Step::Part(sort_out(hits)));
         });
-        tell(Step::Done(found.map(leave_out_people_finders)));
+        tell(Step::Done(found.map(sort_out)));
     });
     Search { steps, cancel }
 }
@@ -133,7 +141,7 @@ const PEOPLE_FINDERS: [&str; 41] = [
     "zabasearch.com",
 ];
 
-fn is_people_finder(url: &str) -> bool {
+pub fn is_people_finder(url: &str) -> bool {
     let Ok(url) = reqwest::Url::parse(url) else {
         return false;
     };
