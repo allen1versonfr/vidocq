@@ -1,6 +1,8 @@
 //! "Test all sites": asks every site about an account that exists and one that does not.
 
 use std::{
+    fs,
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -10,7 +12,7 @@ use std::{
 };
 
 use eframe::egui;
-use serde_json::Value;
+use serde_json::{Value, json};
 use vidocq_core::SearchRequest;
 
 use crate::{investigation, native, sites};
@@ -88,20 +90,49 @@ pub struct SiteCheckPanel {
     unticked: bool,
 }
 
+/// Tests every site and sends each answer as soon as it is there.
+fn test_all(
+    cancel: &Arc<AtomicBool>,
+    answered: impl Fn() + Clone + Send + 'static,
+) -> mpsc::Receiver<Tested> {
+    let (sender, receiver) = mpsc::channel();
+    for site in sites::all() {
+        let (sender, cancel, answered) = (sender.clone(), cancel.clone(), answered.clone());
+        thread::spawn(move || {
+            let _ = sender.send(test_site(site, &cancel));
+            answered();
+        });
+    }
+    receiver
+}
+
+/// Tests every site without a window and writes the answers for the weekly report.
+pub fn write_report(path: &Path) -> Result<(), String> {
+    let mut tested: Vec<_> = test_all(&Arc::default(), || {}).iter().collect();
+    tested.sort_by_key(|site| site.name.to_lowercase());
+    let sites: Vec<_> = tested
+        .iter()
+        .map(|site| {
+            let health = match site.health {
+                Health::Broken => "broken",
+                Health::NoAnswer => "no_answer",
+                Health::NeedsKey => "needs_key",
+                Health::Works => "works",
+            };
+            json!({"name":site.name,"health":health,"reason":site.reason})
+        })
+        .collect();
+    let report = json!({"version":env!("CARGO_PKG_VERSION"),"sites":sites});
+    fs::write(path, report.to_string()).map_err(|error| error.to_string())
+}
+
 impl SiteCheckPanel {
     fn start(&mut self, ctx: &egui::Context) {
-        let (sender, receiver) = mpsc::channel();
         self.cancel = Arc::new(AtomicBool::new(false));
         self.tested.clear();
         self.unticked = false;
-        self.running = Some(receiver);
-        for site in sites::all() {
-            let (sender, cancel, repaint) = (sender.clone(), self.cancel.clone(), ctx.clone());
-            thread::spawn(move || {
-                let _ = sender.send(test_site(site, &cancel));
-                repaint.request_repaint();
-            });
-        }
+        let ctx = ctx.clone();
+        self.running = Some(test_all(&self.cancel, move || ctx.request_repaint()));
     }
 
     fn receive(&mut self) {
@@ -212,7 +243,6 @@ impl Drop for SiteCheckPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn only_wrong_answers_count_as_broken() {

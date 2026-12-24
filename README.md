@@ -15,8 +15,9 @@ Everything is saved by itself under **History**, only on this computer (`%LOCALA
 Each match shows what the profile says about itself, such as a picture, name, bio, location, join date and links, plus when it was found (UTC). The account holder writes these, so they are leads, not proof.
 
 - **Couldn't check** lists every site that gave no usable answer and why. This is different from "not there": an account may still exist. **Try these again** repeats only the checks that could give a different answer.
-- **Hints** point out what two matches have in common: the same picture, website, name or bio, or a link from one to the other. Anyone can copy these. Pictures are compared as images, resized copies included. Vidocq does not recognise faces.
-- **Look up** appears when a profile links to an account on a supported site. Nothing is followed automatically.
+- **Same person as another account here?** shows a strong sign, a weak sign or no signs for each match, with the reasons. Only two accounts that link to each other count as strong, because that takes access to both. The same picture, website, name or bio, or a link in one direction, is weak: anyone can copy or link those. No sign is proof. Pictures are compared as images, resized copies included. Vidocq does not recognise faces.
+- **How these accounts connect** lists which account led to which.
+- **This profile mentions** offers what a profile names: accounts on supported sites (links, but also "ig: name" or @name in the bio), other @names, websites and email addresses. One click opens the right lookup. Nothing is followed automatically.
 - **Labels and notes** save by themselves. **Hide** keeps a match out of the list, reports and exports without erasing it.
 - **Search again and compare** runs the same search again, keeps your notes and lists new, gone and changed accounts. An account is only called gone when the site says so, never because a check failed.
 - **Save proof** saves exactly what the site answered when the account was found. Vidocq keeps its SHA-256 fingerprint and refuses to save a copy that no longer matches it. The report lists the fingerprint too, so keep a report somewhere else if you may need to show later that nothing was changed.
@@ -57,6 +58,10 @@ Checking contacts `api.github.com` and sends nothing about your searches. Every 
 1. Merge the change into `main`. It must have a new version number in `crates/vidocq-app/Cargo.toml` and a description in `docs/releases`, for example `docs/releases/v0.38.0.md`.
 2. Open [Release Vidocq](https://github.com/allen1versonfr/vidocq/actions/workflows/release.yml), press **Run workflow**, then the green **Run workflow** button.
 3. Wait for the green tick. GitHub tests and builds Vidocq, then publishes it. If anything fails, nothing is published and the red line says why.
+
+## Weekly site check
+
+Websites change, and then a check can stop working. Every Monday GitHub tests all sites of the Rust engine with an account that exists and a made-up one, and tests again on Tuesday. A site that gives wrong answers on both days is listed as broken in the issue "Weekly site check", and a comment says so. Sites that turn GitHub's computers away are listed as "can't tell". To test right away, open [Weekly site check](https://github.com/allen1versonfr/vidocq/actions/workflows/site-check.yml) and press **Run workflow**. On your own computer, use **Test all sites** in Vidocq.
 
 ## Build and test
 

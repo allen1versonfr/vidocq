@@ -1,0 +1,49 @@
+name: Weekly site check
+
+# Monday finds sites that give wrong answers, Tuesday confirms them.
+on:
+  schedule:
+    - cron: '23 5 * * 1,2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-check
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --package vidocq-app --locked
+      - name: Ask every site
+        shell: pwsh
+        run: |
+          $test = Start-Process target/debug/Vidocq.exe -ArgumentList 'test-sites', 'sites.json' -PassThru
+          $null = $test.Handle
+          if (-not $test.WaitForExit(600000)) { $test.Kill(); throw 'The test did not finish in 10 minutes.' }
+          if ($test.ExitCode -ne 0) { throw "The test failed with code $($test.ExitCode)." }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sites
+          path: sites.json
+          if-no-files-found: error
+          retention-days: 14
+
+  report:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: sites
+      - run: python3 scripts/site_report.py sites.json
+        env:
+          GH_TOKEN: ${{ github.token }}

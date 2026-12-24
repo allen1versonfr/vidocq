@@ -1072,7 +1072,21 @@ impl App {
                 {
                     Some(results::Action::Retry) => self.ask_again(ctx, false),
                     Some(results::Action::Repeat) => self.ask_again(ctx, true),
-                    Some(results::Action::Follow(lead)) => self.follow(ctx, lead),
+                    Some(results::Action::Follow(trail)) => match trail {
+                        leads::Trail::Account(lead) => self.follow(ctx, lead),
+                        leads::Trail::Name(name) => {
+                            self.names = name;
+                            self.page = Page::Search;
+                        }
+                        leads::Trail::Website(host) => {
+                            self.website.open(ctx, host);
+                            self.page = Page::Website;
+                        }
+                        leads::Trail::Email(address) => {
+                            self.email.open(address);
+                            self.page = Page::Email;
+                        }
+                    },
                     Some(results::Action::Window(platform, username)) => {
                         self.check_in_window(ctx, platform, username);
                     }
@@ -1492,6 +1506,16 @@ fn main() -> eframe::Result {
         ) {
             let diagnostic = output.with_extension("error.txt");
             let _ = std::fs::write(diagnostic, error);
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    if args.get(1).is_some_and(|arg| arg == "test-sites") {
+        let Some(path) = args.get(2).map(Path::new) else {
+            std::process::exit(2);
+        };
+        if let Err(error) = site_check::write_report(path) {
+            let _ = std::fs::write(path.with_extension("error.txt"), error);
             std::process::exit(1);
         }
         return Ok(());

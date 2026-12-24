@@ -74,6 +74,18 @@ pub struct EmailPage {
 }
 
 impl EmailPage {
+    /// Checks an address that was found elsewhere.
+    pub fn open(&mut self, address: String) {
+        self.input = address;
+        self.check();
+    }
+
+    fn check(&mut self) {
+        let typed = self.input.trim().to_owned();
+        let answer = read(&typed);
+        self.answer = Some((typed, answer));
+    }
+
     /// Returns a username the user wants to search for.
     pub fn show(&mut self, ui: &mut egui::Ui) -> Option<String> {
         ui.heading("Is this a throwaway email?");
@@ -89,9 +101,7 @@ impl EmailPage {
             .min_size(egui::vec2(130.0, 36.0));
         go |= ui.add(button).clicked();
         if go {
-            let typed = self.input.trim().to_owned();
-            let answer = read(&typed);
-            self.answer = Some((typed, answer));
+            self.check();
         }
         ui.weak("This happens on your computer. Nobody gets an email.");
         let (typed, answer) = self.answer.as_ref()?;
