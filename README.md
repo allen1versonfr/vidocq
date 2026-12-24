@@ -52,6 +52,12 @@ Settings has the same button, what's new, and **Check for updates automatically*
 
 Checking contacts `api.github.com` and sends nothing about your searches. Every download is compared with the SHA-256 published in the release. Before an update, the current version and a copy of the search history are saved in a `Vidocq-rollback` folder beside the EXE, so the EXE must be in a folder you can write to. If the new version does not start, the old one is put back.
 
+## Releasing a new version
+
+1. Merge the change into `main`. It must have a new version number in `crates/vidocq-app/Cargo.toml` and a description in `docs/releases`, for example `docs/releases/v0.38.0.md`.
+2. Open [Release Vidocq](https://github.com/allen1versonfr/vidocq/actions/workflows/release.yml), press **Run workflow**, then the green **Run workflow** button.
+3. Wait for the green tick. GitHub tests and builds Vidocq, then publishes it. If anything fails, nothing is published and the red line says why.
+
 ## Build and test
 
 Use 64-bit Windows with Rust (MSVC), the Visual Studio C++ build tools, PowerShell 7, and Python 3.12. Run the following from the repository root.
