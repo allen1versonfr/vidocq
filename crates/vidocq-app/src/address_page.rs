@@ -313,7 +313,7 @@ impl AddressPage {
         }
         ui.strong("Which one do you mean?");
         let mut chosen = None;
-        for (index, place) in self.choices.iter().take(10).enumerate() {
+        for (index, place) in self.choices.iter().enumerate() {
             let area = if place.region.is_empty() || place.country_code == "us" {
                 String::new()
             } else {

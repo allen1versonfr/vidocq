@@ -163,10 +163,6 @@ const MAILBOXES: [&str; 22] = [
     "mail.com",
     "comcast.net",
 ];
-/// Mailboxes of a job and not of a person.
-const JOBS: [&str; 10] = [
-    "admin", "contact", "hello", "help", "info", "mail", "noreply", "no-reply", "sales", "support",
-];
 
 fn is_phone(item: &str, region: &str) -> bool {
     let digits = item.chars().filter(char::is_ascii_digit).count();
@@ -227,11 +223,11 @@ fn guess(item: &str, region: &str) -> Vec<(What, String)> {
 /// An email also has a name and mostly a website in it.
 fn email(address: &str) -> Vec<(What, String)> {
     let mut found = vec![(What::Email, address.to_owned())];
-    if let Some((name, domain, throwaway)) = email_page::parts(address) {
-        if !throwaway && !MAILBOXES.contains(&domain.as_str()) {
+    if let Some((name, domain)) = email_page::parts(address) {
+        if !MAILBOXES.contains(&domain.as_str()) {
             found.push((What::Website, domain));
         }
-        if name.len() > 2 && !JOBS.contains(&name.to_ascii_lowercase().as_str()) {
+        if !name.is_empty() {
             found.push((What::Username, name));
         }
     }
@@ -323,8 +319,8 @@ mod tests {
             ("alex.me", vec![Website, Username]),
             ("alex@example.com", vec![Email, Website, Username]),
             ("mailto:alex@gmail.com", vec![Email, Username]),
-            ("info@example.com", vec![Email, Website]),
-            ("a@mailinator.com", vec![Email]),
+            ("info@example.com", vec![Email, Website, Username]),
+            ("a@mailinator.com", vec![Email, Website, Username]),
             ("1HGCM82633A004352", vec![Car]),
             ("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", vec![Bitcoin]),
             ("202-555-0143, alex", vec![Phone, Username]),

@@ -128,8 +128,8 @@ fn push_section(out: &mut String, section: &Section) {
     for (index, row) in rows.iter().enumerate() {
         push_match(out, row, ties.sign(index), &ties.clues(index));
     }
-    if section.web.hits.iter().any(|hit| hit.exact) {
-        *out += "<h3>On the web</h3><p class=\"soft\">Pages that show the username. It can be \
+    if !section.web.hits.is_empty() {
+        *out += "<h3>On the web</h3><p class=\"soft\">Pages found for the username. It can be \
                  somebody else with the same one.</p>";
         push_hits(out, &section.web.hits);
     }
@@ -148,15 +148,21 @@ fn push_section(out: &mut String, section: &Section) {
     }
 }
 
-/// Pages that clearly show what was looked up.
+/// First the pages that clearly show what was looked up, then the others.
 fn push_hits(out: &mut String, hits: &[Hit]) {
-    for hit in hits.iter().filter(|hit| hit.exact) {
-        *out += &format!(
-            "<p><b>{}</b> {}<br>{} (web page)</p>",
-            escape(&hit.title),
-            escape(&hit.text),
-            anchor(&hit.url)
-        );
+    for exact in [true, false] {
+        let mut list = hits.iter().filter(|hit| hit.exact == exact).peekable();
+        if !exact && list.peek().is_some() {
+            *out += "<h3>Other pages, maybe about something else</h3>";
+        }
+        for hit in list {
+            *out += &format!(
+                "<p><b>{}</b> {}<br>{} (web page)</p>",
+                escape(&hit.title),
+                escape(&hit.text),
+                anchor(&hit.url)
+            );
+        }
     }
 }
 
@@ -331,12 +337,18 @@ mod tests {
                     text: "a & b".into(),
                 }],
                 web: Pages {
-                    hits: vec![Hit {
-                        title: "<script>Forum".into(),
-                        url: "https://example.org/forum".into(),
-                        exact: true,
-                        ..Hit::default()
-                    }],
+                    hits: vec![
+                        Hit {
+                            title: "<script>Forum".into(),
+                            url: "https://example.org/forum".into(),
+                            exact: true,
+                            ..Hit::default()
+                        },
+                        Hit {
+                            title: "Less certain page".into(),
+                            ..Hit::default()
+                        },
+                    ],
                     ..Pages::default()
                 },
             }],
@@ -375,6 +387,7 @@ mod tests {
             "shop &amp; cafe",
             "Washington D.C.",
             "&lt;script&gt;Forum",
+            "Less certain page",
         ] {
             assert!(page.contains(expected), "{expected}");
         }

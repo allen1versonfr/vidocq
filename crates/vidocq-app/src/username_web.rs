@@ -13,8 +13,9 @@ use crate::{
     web::{self, Findings, Hit},
 };
 
-/// More would keep the browser window open for minutes.
-const NAMES: usize = 3;
+/// With more names than this, each gets one question instead of three. Otherwise the browser
+/// window stays open for many minutes.
+const FEW: usize = 3;
 
 /// What is saved with a search.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,8 +24,6 @@ pub struct Pages {
     pub hits: Vec<Hit>,
     pub asked: Vec<String>,
     pub failed: Vec<(String, String)>,
-    /// Usernames there was no room for.
-    pub left_out: Vec<String>,
 }
 
 /// Whether the whole username is in the text, and not only a part of a longer one.
@@ -52,7 +51,6 @@ fn queries(username: &str) -> [String; 3] {
 struct Running {
     search: web::Search,
     usernames: Vec<String>,
-    left_out: Vec<String>,
     found: Findings,
     needs_person: bool,
     /// The saved search it belongs to, once that is saved.
@@ -65,7 +63,6 @@ impl Running {
             hits: self.found.hits.clone(),
             asked: self.found.asked.clone(),
             failed: self.found.failed.clone(),
-            left_out: self.left_out.clone(),
         }
     }
 }
@@ -84,8 +81,12 @@ impl UsernameWeb {
         // What was found so far stays with the earlier search.
         let _ = self.stop("Another search was started", database);
         self.waiting = None;
-        let (usernames, left_out) = all.split_at(all.len().min(NAMES));
-        let queries: Vec<_> = usernames.iter().flat_map(|name| queries(name)).collect();
+        let usernames = all;
+        let each = if usernames.len() > FEW { 1 } else { 3 };
+        let queries: Vec<_> = usernames
+            .iter()
+            .flat_map(|name| queries(name).into_iter().take(each))
+            .collect();
         if queries.is_empty() {
             return;
         }
@@ -93,7 +94,6 @@ impl UsernameWeb {
         self.running = Some(Running {
             search: web::start(web::questions(&queries), move || repaint.request_repaint()),
             usernames: usernames.to_vec(),
-            left_out: left_out.to_vec(),
             found: Findings::default(),
             needs_person: false,
             record: None,
@@ -243,12 +243,6 @@ impl UsernameWeb {
         }
         for (source, reason) in &pages.failed {
             ui.label(format!("Couldn't check {source}: {reason}."));
-        }
-        if !pages.left_out.is_empty() {
-            ui.label(format!(
-                "Only the first {NAMES} usernames were searched on the web. Search for these on their own: {}.",
-                pages.left_out.join(", ")
-            ));
         }
         Ok(())
     }

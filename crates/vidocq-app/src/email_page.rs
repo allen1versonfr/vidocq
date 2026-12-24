@@ -74,10 +74,10 @@ fn read(input: &str) -> Result<Email, String> {
     })
 }
 
-/// The name, the provider, and whether that gives out throwaway addresses.
-pub fn parts(address: &str) -> Option<(String, String, bool)> {
+/// The name and the provider.
+pub fn parts(address: &str) -> Option<(String, String)> {
     let email = read(address).ok()?;
-    Some((email.name, email.domain, email.throwaway))
+    Some((email.name, email.domain))
 }
 
 /// Whether the whole address is in the text, and not only the end of a longer one.

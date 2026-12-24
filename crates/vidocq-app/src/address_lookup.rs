@@ -653,14 +653,14 @@ pub fn examine(place: Place) -> Report {
     }
 }
 
-/// Organizations and people connected to the building today.
+/// Organizations and people connected to the building, now or in the past.
 fn wikidata(client: &Client, items: &[String]) -> Result<Vec<Owner>, String> {
     let items: Vec<_> = items.iter().map(|id| format!("wd:{id}")).collect();
     let query = format!(
-        "SELECT DISTINCT ?item ?itemLabel ?role ?who ?whoLabel WHERE {{ \
+        "SELECT DISTINCT ?item ?itemLabel ?role ?who ?whoLabel ?until WHERE {{ \
          VALUES ?item {{ {} }} VALUES (?property ?value ?role) {{ \
          (p:P127 ps:P127 \"owner\") (p:P137 ps:P137 \"operator\") (p:P466 ps:P466 \"tenant\") }} \
-         ?item ?property ?fact. ?fact ?value ?who. MINUS {{ ?fact pq:P582 [] }} \
+         ?item ?property ?fact. ?fact ?value ?who. OPTIONAL {{ ?fact pq:P582 ?until }} \
          MINUS {{ ?fact wikibase:rank wikibase:DeprecatedRank }} \
          SERVICE wikibase:label {{ bd:serviceParam wikibase:language \
          \"en,mul,es,fr,de,pt,it,nl,pl,ru,ja,zh,ar\". }} }} LIMIT 100",
@@ -677,7 +677,17 @@ fn read_wikidata(answer: &Value) -> Result<Vec<Owner>, String> {
             continue;
         }
         let url = sources::wikidata_page(of("who"));
-        let about = format!("{} of {}", of("role"), of("itemLabel"));
+        let mut about = format!("{} of {}", of("role"), of("itemLabel"));
+        if row["until"].is_object() {
+            // "2009-05-01T00:00:00Z", or no date when only the end itself is known.
+            let year = of("until")
+                .get(..4)
+                .filter(|year| year.parse::<u16>().is_ok());
+            about = match year {
+                Some(year) => format!("former {about} (until {year})"),
+                None => format!("former {about}"),
+            };
+        }
         match owners.iter_mut().find(|owner| owner.url == url) {
             Some(owner) => owner.about += &format!(", {about}"),
             None => owners.push(Owner {
@@ -1040,6 +1050,13 @@ mod tests {
         assert_eq!(
             owners[0].about,
             "owner of Fixture Tower, operator of Fixture Tower"
+        );
+        let mut past = row("owner");
+        past["until"] = json!({"value":"2009-05-01T00:00:00Z"});
+        let owners = read_wikidata(&json!({"results":{"bindings":[past]}})).unwrap();
+        assert_eq!(
+            owners[0].about,
+            "former owner of Fixture Tower (until 2009)"
         );
     }
 

@@ -886,9 +886,15 @@ fn read_hits(value: &Value) -> Vec<Hit> {
     let hits: Vec<Hit> = serde_json::from_value(value["hits"].clone()).unwrap_or_default();
     let web = |hit: &Hit| hit.url.starts_with("https://") || hit.url.starts_with("http://");
     hits.into_iter()
-        .filter(|hit| web(hit) && !hit.title.is_empty())
+        .filter(web)
         .map(|hit| Hit {
             url: without_tracker(&hit.url),
+            // A page without a title still counts.
+            title: if hit.title.is_empty() {
+                hit.url
+            } else {
+                hit.title
+            },
             ..hit
         })
         .collect()
@@ -1027,12 +1033,13 @@ mod tests {
     }
 
     #[test]
-    fn only_web_pages_with_a_title_are_read() {
+    fn only_web_pages_are_read_also_without_a_title() {
         let hits = read_hits(&json!({"hits": [
             {"title": "Fixture", "url": "https://example.org", "text": "Preview"},
             {"title": "Fixture", "url": "javascript:alert(1)", "text": ""},
-            {"title": "", "url": "https://example.org", "text": ""}]}));
-        assert_eq!(hits.len(), 1);
+            {"title": "", "url": "https://example.org/a", "text": ""}]}));
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[1].title, "https://example.org/a");
         assert!(read_hits(&Value::Null).is_empty());
         for (marked, clean) in [
             ("https://example.org/a?msockid=1", "https://example.org/a"),

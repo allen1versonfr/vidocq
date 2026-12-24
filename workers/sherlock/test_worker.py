@@ -138,6 +138,12 @@ class InstagramTests(unittest.TestCase):
         self.assertEqual(offered & REMOVED, set())
         self.assertTrue({"GitHub", "GitLab", "Instagram"} <= offered)
 
+    def test_adult_sites_are_not_left_out(self):
+        catalog = Path(sherlock_project.__file__).parent / "resources" / "data.json"
+        adult = {site.name for site in SitesInformation(str(catalog), honor_exclusions=False) if site.is_nsfw}
+        self.assertTrue(adult)
+        self.assertEqual(adult - set(execute({"health": True})["platforms"]), set())
+
     def test_blocked_and_missing_pages_are_distinct(self):
         self.assertEqual(instagram_outcome(response(403), "example"), "blocked")
         self.assertEqual(instagram_outcome(response(429), "example"), "rate_limited")
