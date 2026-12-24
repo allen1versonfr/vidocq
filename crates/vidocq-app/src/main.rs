@@ -9,6 +9,7 @@ mod benchmark;
 mod bitcoin_page;
 mod car_page;
 mod changes;
+mod cleansweep_folders;
 mod cleansweep_page;
 mod cleansweep_viewer;
 mod clock;

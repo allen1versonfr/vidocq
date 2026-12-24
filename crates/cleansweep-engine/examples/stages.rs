@@ -10,6 +10,7 @@ fn main() {
         &root,
         false,
         true,
+        &[],
         &|stage, _, _| {
             let mut s = seen.lock().unwrap();
             let t = start.elapsed().as_secs_f64();

@@ -64,6 +64,7 @@ fn main() -> ExitCode {
         &root,
         has("--all-files"),
         !has("--no-similar"),
+        &[],
         &|_, _, _| {},
         None,
     ) {
@@ -231,7 +232,7 @@ impl Api {
         let shown = root.to_string_lossy().into_owned();
         if self
             .session
-            .start(root, all_files, similar, self.cache.clone())
+            .start(root, all_files, similar, vec![], self.cache.clone())
         {
             self.thumbs.lock().unwrap().clear();
             self.media.forget_all();

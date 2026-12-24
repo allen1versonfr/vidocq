@@ -76,11 +76,13 @@ impl Session {
     // ---------- scanning ----------
 
     /// Start scanning in the background. False if a scan is already running.
+    /// The folders in `skip` are complete paths. Nothing in them is read or changed.
     pub fn start(
         self: &Arc<Self>,
         root: PathBuf,
         all_files: bool,
         similar: bool,
+        skip: Vec<PathBuf>,
         cache: Option<PathBuf>,
     ) -> bool {
         {
@@ -108,7 +110,7 @@ impl Session {
             // Without a cache the scan still works, just slower.
             let store = cache.and_then(|c| Cache::open(&c));
             let r = catch_unwind(AssertUnwindSafe(|| {
-                scan::scan(&root, all_files, similar, &progress, store.as_ref())
+                scan::scan(&root, all_files, similar, &skip, &progress, store.as_ref())
             }));
             drop(store);
             let r = match r {

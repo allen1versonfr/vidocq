@@ -15,7 +15,7 @@ use eframe::egui;
 use engine::{decode, scan, session::Session};
 use serde_json::{Value, json};
 
-use super::{cleansweep_viewer as viewer, decoders, dialogs};
+use super::{cleansweep_folders::LeftAlone, cleansweep_viewer as viewer, decoders, dialogs};
 
 const PREVIEW: usize = 420;
 const CARD: f32 = 278.0;
@@ -196,6 +196,7 @@ pub struct CleanSweepPage {
     parts: Option<PathBuf>,
     licenses: Option<PathBuf>,
     folder: String,
+    left_alone: LeftAlone,
     automatic: bool,
     all_files: bool,
     similar: bool,
@@ -234,6 +235,7 @@ impl CleanSweepPage {
         let settings = data.as_deref().map(read_settings).unwrap_or_default();
         Self {
             parts: local_data.map(|folder| folder.join("Vidocq").join("decoders")),
+            left_alone: LeftAlone::new(data.as_deref()),
             data,
             licenses: None,
             folder: text(&settings, "folder").to_owned(),
@@ -272,6 +274,11 @@ impl CleanSweepPage {
         self.viewer = None;
         if let Err(problem) = scan::check_folder(self.folder.trim(), self.all_files) {
             self.problem = problem;
+            return;
+        }
+        self.left_alone.look(&self.folder);
+        if self.left_alone.any_lost() {
+            self.problem = "Not scanned yet: a subfolder to leave alone can't be found.".into();
             return;
         }
         if let Some(data) = &self.data {
@@ -373,8 +380,13 @@ impl CleanSweepPage {
         self.previews.known.clear();
         self.session.set_dry_run(self.dry);
         let cache = self.data.as_ref().map(|data| data.join("cache.db"));
-        self.session
-            .start(root, self.all_files, self.similar, cache);
+        self.session.start(
+            root,
+            self.all_files,
+            self.similar,
+            self.left_alone.all(),
+            cache,
+        );
     }
 
     fn scanned(&mut self) {
@@ -549,6 +561,12 @@ impl CleanSweepPage {
                     }
                 }
             });
+            if self.left_alone.show(ui, &self.folder) && self.view != View::Welcome {
+                // The sets on screen may hold files that must be left alone now.
+                self.view = View::Welcome;
+                self.viewer = None;
+                self.problem = "Press Scan again, now that the subfolders to leave alone have changed.".into();
+            }
         });
         if !self.dry {
             ui.colored_label(
@@ -877,7 +895,7 @@ impl CleanSweepPage {
 }
 
 /// Red that can be read on a button too.
-fn danger_color(ui: &egui::Ui) -> egui::Color32 {
+pub fn danger_color(ui: &egui::Ui) -> egui::Color32 {
     if ui.visuals().dark_mode {
         egui::Color32::from_rgb(255, 145, 135)
     } else {
@@ -1276,6 +1294,46 @@ mod tests {
             (files(base.path(), "old"), files(base.path(), "new")),
             (2, 0)
         );
+    }
+
+    #[test]
+    fn folders_that_are_left_alone_are_never_touched() {
+        let base = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut page = page(base.path(), true);
+        page.dry = false;
+        let library = base.path().join("library");
+        // Once more in a folder of its own, and inside a folder that is scanned.
+        for folder in ["mine", "old/deep"] {
+            std::fs::create_dir_all(library.join(folder)).unwrap();
+            for name in ["1.png", "2.png"] {
+                std::fs::copy(library.join("old/a.png"), library.join(folder).join(name)).unwrap();
+            }
+        }
+        let root = scan::check_folder(&page.folder, false).unwrap();
+        let list = json!([root.join("mine"), root.join("old").join("deep")]);
+        std::fs::create_dir_all(base.path().join("data/CleanSweep")).unwrap();
+        std::fs::write(
+            base.path().join("data/CleanSweep/left-alone.json"),
+            list.to_string(),
+        )
+        .unwrap();
+        page.left_alone = LeftAlone::new(Some(&base.path().join("data/CleanSweep")));
+        page.scan(&ctx);
+        settle(&mut page, &ctx);
+        assert_eq!(number(&page.overview, "files"), 4);
+        page.run(&ctx, Job::MergeAll, |session| {
+            session.merge_all_exact().map(drop)
+        });
+        settle(&mut page, &ctx);
+        assert_eq!(number(&page.summary, "moved"), 2);
+        assert_eq!(files(base.path(), "mine"), 2);
+        assert_eq!(files(base.path(), "old/deep"), 2);
+
+        // Under another name it would no longer be left alone, so nothing starts.
+        std::fs::rename(library.join("mine"), library.join("ours")).unwrap();
+        page.scan(&ctx);
+        assert!(!page.busy() && page.problem.contains("can't be found"));
     }
 
     #[test]
