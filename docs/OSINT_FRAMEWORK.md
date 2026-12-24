@@ -28,7 +28,7 @@ Built in v0.37.0: 1, 2, 5 and 6. The sanctions list of 4 is used for Bitcoin add
 | Images / Videos / Docs | 94 | Under 2 |
 | Social Networks | 71 | Covered by the site list. Many of the listed tools need a login. |
 | Instant Messaging | 21 | Telegram added. The rest needs accounts or the person's own files. |
-| People Search Engines | 21 | No. They publish where private people live; Vidocq leaves them out on purpose. |
+| People Search Engines | 21 | Not asked directly. Since v0.41.0 their pages are shown when the web search finds them. |
 | Dating | 13 | No. Sensitive, and mostly behind a login. |
 | Telephone Numbers | 21 | In the app |
 | Public Records | 49 | Court records under 7. Property and voter records lead to private homes. |

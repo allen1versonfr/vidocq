@@ -241,7 +241,7 @@ The v3 fixture uses [NANPA](https://www.nanpa.com/numbering/555-line-numbers) an
 
 Looking up a phone number or address also searches the web with [DuckDuckGo](https://duckduckgo.com/). Vidocq opens a Microsoft Edge window, or Google Chrome when Edge is missing or doesn't start, reads the titles, previews and links on the first page of results, and closes the window. This needs no key. The window has an empty temporary profile, which is deleted afterwards. When the search page asks whether a person is there, answer it in the window: Vidocq never answers for you. "Skip the web search" closes the window. If you close the window yourself, that search stops, and **Try again** opens a new one. A number or address you open from the list of earlier lookups shows the saved answer, including what couldn't be checked back then; nothing is asked until you press **Try again**.
 
-Pages whose preview contains the number or address come first. The others are listed separately because they may be about something else. Pages of people finders, which list where private people live, are left out and counted. Checking a person under People does not search the web.
+Pages whose preview contains the number or address come first. The others are listed separately because they may be about something else. Pages of people finders are listed too, with a note that they are often out of date. Checking a person under People does not search the web.
 
 ## Sites that block the check
 
@@ -301,7 +301,7 @@ Open Address and type an address the way it is written on a letter. When it fits
 
 Looking an address up sends it to the [OpenStreetMap search](https://operations.osmfoundation.org/policies/nominatim/). The building is then looked up in [Wikidata](https://www.wikidata.org/), for its owner, operator and tenants, and in the [GLEIF register](https://www.gleif.org/) of companies. A source that gives no answer is listed under "Couldn't check". The page also shows accounts in saved searches that contain the street and house number. "See it on Google Maps" and "Search Google for it" open the browser only when clicked.
 
-Vidocq names organizations, businesses and public places. It does not name people who live at a private address, and leaves out one-person businesses from the company register because they carry a private person's name. A company can be registered at an address without working there. Map data is © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
+From its map and company sources, Vidocq names organizations, businesses and public places, not people who live at a private address. It leaves out one-person businesses from the company register because they carry a private person's name. A company can be registered at an address without working there. Map data is © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
 
 "Are two addresses the same?" compares two addresses on the computer only, without checking that they exist. It ignores differences in spacing and capitals, and says so when a missing unit, region or postal code leaves the answer open.
 

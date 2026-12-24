@@ -107,8 +107,8 @@ struct Answer {
 }
 
 impl Answer {
-    fn add(&mut self, found: web::Found) {
-        for hit in found.hits {
+    fn add(&mut self, hits: Vec<Hit>) {
+        for hit in hits {
             let account = Url::parse(&hit.url)
                 .ok()
                 .and_then(|url| sites::recognize(&url))
@@ -367,30 +367,24 @@ mod tests {
             person: person("Sarah Miller", "Denver"),
             ..Answer::default()
         };
-        answer.add(web::Found {
-            hits: vec![
-                hit(
-                    "Sarah Miller",
-                    "https://example.org/a",
-                    "Lives at 12 Old Oak Street, Boulder",
-                ),
-                hit("Tom Miller", "https://example.org/b", ""),
-                hit("Sarah Miller, 34", "https://www.whitepages.com/x", ""),
-            ],
-            hidden: 0,
-        });
-        answer.add(web::Found {
-            hits: vec![
-                hit("Sarah Miller", "https://example.org/a/", ""),
-                hit(
-                    "Sarah Miller",
-                    "https://github.com/sarahm",
-                    "Coder in Denver",
-                ),
-                hit("Sarah Miller", "https://github.com/SarahM/", ""),
-            ],
-            hidden: 0,
-        });
+        answer.add(vec![
+            hit(
+                "Sarah Miller",
+                "https://example.org/a",
+                "Lives at 12 Old Oak Street, Boulder",
+            ),
+            hit("Tom Miller", "https://example.org/b", ""),
+            hit("Sarah Miller, 34", "https://www.whitepages.com/x", ""),
+        ]);
+        answer.add(vec![
+            hit("Sarah Miller", "https://example.org/a/", ""),
+            hit(
+                "Sarah Miller",
+                "https://github.com/sarahm",
+                "Coder in Denver",
+            ),
+            hit("Sarah Miller", "https://github.com/SarahM/", ""),
+        ]);
         assert_eq!((answer.matches.len(), answer.others.len()), (3, 1));
         assert_eq!(
             answer.matches[0].account,
