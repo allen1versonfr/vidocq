@@ -59,6 +59,7 @@ struct TooSlow;
 
 /// In some videos, going to a moment means decoding everything before it. For a long one that takes hours.
 const PATIENCE: Duration = Duration::from_secs(120);
+const SLOW_JUMP: Duration = Duration::from_millis(300);
 
 /// Does the work on a thread of its own, because a call into the video decoder can't be interrupted. `checkpoint`
 /// is called while waiting, and may end the scan.
@@ -120,11 +121,23 @@ fn read_frames(path: &Path, times: Option<&[f32]>, left: &AtomicBool) -> Option<
             .map(|i| step * (i as f64 + 0.5))
             .collect(),
     };
-    let got: Vec<_> = times
-        .into_iter()
-        .take_while(|_| !left.load(Ordering::Relaxed))
-        .filter_map(|t| Some((t, v.gray_at(t)?)))
-        .collect();
+    let mut got = vec![];
+    // What the last jump took. In a video with few places to jump to, each one decodes most of what came before.
+    let mut jump = Duration::ZERO;
+    let mut even = true;
+    for t in times {
+        if left.load(Ordering::Relaxed) {
+            return None;
+        }
+        // Reading on from here gives the same frame, and is given up when it isn't faster.
+        let on = even && jump > SLOW_JUMP && v.read_on(t, jump.mul_f32(1.5), left, &mut even);
+        let began = Instant::now();
+        let frame = if on { v.gray() } else { v.gray_at(t) };
+        if !on {
+            jump = began.elapsed();
+        }
+        got.extend(frame.map(|g| (t, g)));
+    }
     (got.len() >= 2).then_some((dur, got))
 }
 

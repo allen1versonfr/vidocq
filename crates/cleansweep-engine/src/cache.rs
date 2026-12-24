@@ -10,11 +10,12 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::Mutex;
-use std::time::UNIX_EPOCH;
+use std::time::{Instant, UNIX_EPOCH};
 
 struct Inner {
     db: Connection,
     pending: usize,
+    saved: Instant,
     stats: HashMap<PathBuf, Option<(i64, i64)>>,
 }
 
@@ -55,6 +56,7 @@ impl Cache {
         let inner = Inner {
             db,
             pending: 0,
+            saved: Instant::now(),
             stats: HashMap::new(),
         };
         Some(Cache {
@@ -114,8 +116,10 @@ impl Cache {
                 .and_then(|mut s| s.execute(params![p.to_string_lossy(), kind, size, mtime, value]))
                 .is_ok();
         i.pending += ok as usize;
-        if i.pending >= 200 {
+        // Big files take long, so a scan that is cut off must not lose many of them.
+        if i.pending >= 200 || i.saved.elapsed().as_secs() >= 5 {
             i.pending = 0;
+            i.saved = Instant::now();
             let _ = i.db.execute_batch("COMMIT; BEGIN");
         }
     }

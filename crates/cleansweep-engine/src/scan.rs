@@ -368,6 +368,24 @@ impl Scan {
     }
 }
 
+/// Files that are only in an online storage are downloaded when they are read, which looks like being stuck.
+#[cfg(windows)]
+fn note_files_elsewhere(all: &[(usize, PathBuf)]) {
+    use std::os::windows::fs::MetadataExt;
+    const OFFLINE: u32 = 0x1000;
+    const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+    let elsewhere = all
+        .iter()
+        .filter_map(|(_, p)| std::fs::metadata(p).ok())
+        .filter(|m| m.file_attributes() & (OFFLINE | RECALL_ON_DATA_ACCESS) != 0)
+        .count();
+    if elsewhere > 0 {
+        activity::note(&format!(
+            "CleanSweep: {elsewhere} files are only online, so Windows downloads them first"
+        ));
+    }
+}
+
 pub fn scan(
     root: &Path,
     all_files: bool,
@@ -391,6 +409,8 @@ pub fn scan(
         .enumerate()
         .flat_map(|(n, (_, fs))| fs.iter().map(move |f| (n, f.clone())))
         .collect();
+    #[cfg(windows)]
+    note_files_elsewhere(&all);
     let metas = par_progress(progress, "Reading metadata", &all, |(_, p)| {
         if let Some(m) = cache.and_then(|c| c.get_json::<Meta>(p, "meta1")) {
             return Some(m);
