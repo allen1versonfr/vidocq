@@ -500,6 +500,15 @@ impl Video {
     pub fn color(&mut self) -> Option<Img> {
         self.frame()
     }
+    /// Passes over the next frame without converting it. False at the end.
+    pub fn skip(&mut self) -> bool {
+        unsafe { self.api.grab.unwrap()(self.h) == 0 }
+    }
+    /// The moment of the frame that was read last, in seconds, if the file says so.
+    pub fn at(&self) -> Option<f64> {
+        let at = self.get(POS_MSEC) / 1000.0;
+        (at.is_finite() && at > 0.0).then_some(at)
+    }
     /// Goes to `t` seconds.
     pub fn seek(&mut self, t: f64) {
         self.set(POS_MSEC, t * 1000.0);

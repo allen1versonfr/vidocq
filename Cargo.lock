@@ -3662,6 +3662,7 @@ dependencies = [
  "tungstenite",
  "vidocq-benchmark",
  "vidocq-core",
+ "windows",
 ]
 
 [[package]]

@@ -12,7 +12,10 @@ use eframe::egui;
 use engine::{decode, pil::Img};
 use serde_json::Value;
 
-use super::{cleansweep_page as page, dialogs};
+use super::{
+    cleansweep_page as page, dialogs,
+    sound::{self, Silence, Sound},
+};
 
 /// At most this many screen pixels for one pixel of the photo.
 const CLOSEST: f32 = 8.0;
@@ -82,9 +85,14 @@ struct Film {
     /// Whether its first frame has been read.
     ready: bool,
     closed: bool,
+    volume: f32,
+    silence: Option<Silence>,
+    /// How far the picture was ahead of the sound, for each frame.
+    #[cfg(test)]
+    ahead: Vec<f64>,
 }
 
-/// A video without sound.
+/// A video that plays on its own thread.
 struct Player {
     film: Arc<Mutex<Film>>,
 }
@@ -105,6 +113,10 @@ impl Player {
             frame: None,
             ready: false,
             closed: false,
+            volume: 0.0,
+            silence: None,
+            #[cfg(test)]
+            ahead: Vec::new(),
         }));
         let (shared, ctx) = (Arc::clone(&film), ctx.clone());
         thread::spawn(move || {
@@ -117,6 +129,16 @@ impl Player {
     }
 }
 
+/// A frame small enough to be drawn many times a second.
+fn shrink(frame: &Img) -> egui::ColorImage {
+    let times = (frame.w.max(frame.h) as f32 / VIDEO_SIDE as f32).round() as usize;
+    if times < 2 {
+        color_image(frame)
+    } else {
+        color_image(&frame.average_down(times))
+    }
+}
+
 /// Returns nothing when the video can't be shown at all.
 fn play(path: &Path, film: &Mutex<Film>, ctx: &egui::Context) -> Option<()> {
     let mut video = decode::Video::open(path)?;
@@ -124,30 +146,51 @@ fn play(path: &Path, film: &Mutex<Film>, ctx: &egui::Context) -> Option<()> {
         .filter(|rate| (1.0..=240.0).contains(rate))
         .unwrap_or(30.0);
     film.lock().unwrap().length = video.duration().unwrap_or(0.0);
-    let (mut at, mut shown) = (0.0, false);
+    let mut sound: Option<Sound> = None;
+    // Whether the sound still has to be put at the moment of the picture.
+    let (mut apart, mut opened) = (true, false);
+    let (mut next, mut shown, mut skipped) = (0.0, false, 0);
     let mut due = Instant::now();
     loop {
-        let (seek, playing) = {
+        let (seek, playing, volume) = {
             let mut film = film.lock().unwrap();
             if film.closed {
                 return Some(());
             }
-            (film.seek.take(), film.playing)
+            (film.seek.take(), film.playing, film.volume)
         };
         if let Some(to) = seek {
             video.seek(to);
-            at = to;
-            due = Instant::now();
+            next = to;
+            apart = true;
+            if let Some(sound) = &mut sound {
+                sound.stop();
+            }
         } else if !playing && shown {
+            if let Some(sound) = &mut sound {
+                sound.pause();
+            }
             thread::sleep(Duration::from_millis(30));
             due = Instant::now();
             continue;
         }
+        // When drawing is too slow, the picture leaves some out to stay with the sound.
+        let heard = sound.as_ref().filter(|_| !apart).and_then(Sound::at);
+        if heard.is_some_and(|heard| next < heard - 0.08) && skipped < 4 && video.skip() {
+            skipped += 1;
+            next = video.at().unwrap_or(next + 1.0 / rate).max(next) + 1.0 / rate;
+            continue;
+        }
+        skipped = 0;
         let Some(frame) = video.color() else {
             if !shown {
                 return None;
             }
             // The end: stay there, and start over when it is played again.
+            if let Some(sound) = &mut sound {
+                sound.stop();
+            }
+            apart = true;
             let mut film = film.lock().unwrap();
             film.playing = false;
             film.at = film.length;
@@ -155,24 +198,64 @@ fn play(path: &Path, film: &Mutex<Film>, ctx: &egui::Context) -> Option<()> {
             continue;
         };
         shown = true;
-        let frame = if frame.w.max(frame.h) > VIDEO_SIDE {
-            frame.thumbnail(VIDEO_SIDE)
-        } else {
-            frame
-        };
+        // Phones film at an uneven rate, so counting frames is only the second choice.
+        let at = video
+            .at()
+            .filter(|at| (at - next).abs() < 2.0)
+            .unwrap_or(next);
+        next = at + 1.0 / rate;
+        let frame = shrink(&frame);
         {
             let mut film = film.lock().unwrap();
-            film.frame = Some(color_image(&frame));
+            film.frame = Some(frame);
             film.ready = true;
             film.at = at;
+            #[cfg(test)]
+            if let Some(heard) = sound.as_ref().filter(|_| !apart).and_then(Sound::at) {
+                film.ahead.push(at - heard);
+            }
         }
         ctx.request_repaint();
-        at += 1.0 / rate;
+        if !playing {
+            continue;
+        }
+        if !opened {
+            opened = true;
+            match Sound::open(path) {
+                Ok(found) => sound = Some(found),
+                Err(why) => film.lock().unwrap().silence = Some(why),
+            }
+        }
+        if let Some(sound) = &mut sound {
+            let behind = sound.at().is_some_and(|heard| at < heard - 0.5);
+            if apart || behind {
+                sound.play_from(at, volume);
+            }
+        }
+        if apart {
+            apart = false;
+            due = Instant::now();
+        }
         due += Duration::from_secs_f64(1.0 / rate);
-        match due.checked_duration_since(Instant::now()) {
-            Some(wait) => thread::sleep(wait),
-            // A slow computer shows it slower instead of falling further behind.
-            None => due = Instant::now(),
+        // A slow computer shows it slower instead of falling further behind.
+        due = due.max(Instant::now());
+        loop {
+            let mut wait = due.saturating_duration_since(Instant::now()).as_secs_f64();
+            if let Some(sound) = &mut sound {
+                sound.keep_going(volume);
+                if let Some(heard) = sound.at() {
+                    wait = next - heard;
+                    due = Instant::now();
+                }
+            }
+            if wait <= 0.0 {
+                break;
+            }
+            thread::sleep(Duration::from_secs_f64(wait.min(0.05)));
+            let film = film.lock().unwrap();
+            if film.closed || film.seek.is_some() || !film.playing {
+                break;
+            }
         }
     }
 }
@@ -251,6 +334,9 @@ pub struct Viewer {
     panes: Vec<Pane>,
     /// Whether two videos still have to be put at the same moment.
     align: bool,
+    /// Which side is heard.
+    listen: usize,
+    muted: bool,
 }
 
 /// The next copy along, without the one that is already on the other side.
@@ -272,6 +358,8 @@ impl Viewer {
             last: None,
             panes: Vec::new(),
             align: false,
+            listen: 0,
+            muted: false,
         }
     }
 
@@ -355,6 +443,7 @@ impl Viewer {
         for pane in &mut self.panes {
             pane.receive(ctx);
         }
+        self.set_volumes();
         self.align_films();
         self.bar(ui, files, keep, open);
         let film = self.panes.iter().any(|pane| pane.player.is_some());
@@ -406,7 +495,7 @@ impl Viewer {
         }
         hint += "Scroll to zoom, drag to move, double-click for full size.";
         if film {
-            hint += " Space: play or pause.";
+            hint += " Space: play or pause. M: sound on or off.";
         }
         ui.weak(hint + " Esc: close.");
     }
@@ -443,6 +532,9 @@ impl Viewer {
         }
         if pressed(Key::Space) {
             self.play_or_pause();
+        }
+        if pressed(Key::M) {
+            self.muted = !self.muted;
         }
     }
 
@@ -486,6 +578,20 @@ impl Viewer {
             let mut film = film.lock().unwrap();
             film.seek = Some(at.min((film.length - 0.1).max(0.0)));
             film.playing = playing;
+        }
+    }
+
+    /// Two copies at once would sound like an echo, so only one is heard.
+    fn set_volumes(&self) {
+        for (side, pane) in self.panes.iter().enumerate() {
+            if let Some(player) = &pane.player {
+                let heard = !self.muted && (!self.compare || side == self.listen);
+                player.film.lock().unwrap().volume = if heard {
+                    sound::strength(sound::volume())
+                } else {
+                    0.0
+                };
+            }
         }
     }
 
@@ -631,26 +737,76 @@ impl Viewer {
             return;
         };
         let mut toggle = false;
-        let mut to = at;
+        let (mut to, mut moved) = (at, false);
         ui.horizontal(|ui| {
             toggle = ui.button(if playing { "Pause" } else { "Play" }).clicked();
             if length > 0.0 {
-                ui.spacing_mut().slider_width = (ui.available_width() - 250.0).max(80.0);
+                ui.spacing_mut().slider_width =
+                    (ui.available_width() - if self.compare { 520.0 } else { 390.0 }).max(80.0);
                 let slider = egui::Slider::new(&mut to, 0.0..=length).show_value(false);
-                if ui.add(slider).changed() {
-                    for player in players() {
-                        let mut film = player.film.lock().unwrap();
-                        film.seek = Some(to.min(film.length));
-                    }
-                }
+                moved = ui.add(slider).changed();
                 ui.label(format!("{} of {}", page::clock(at), page::clock(length)));
             }
-            ui.weak("No sound here")
-                .on_hover_text("Open it with Windows to hear it.");
+            self.sound_bar(ui);
         });
+        if moved {
+            for player in self.panes.iter().filter_map(|pane| pane.player.as_ref()) {
+                let mut film = player.film.lock().unwrap();
+                film.seek = Some(to.min(film.length));
+            }
+        }
         if toggle {
             self.play_or_pause();
         }
+    }
+    fn sound_bar(&mut self, ui: &mut egui::Ui) {
+        let films = self.panes.iter().filter(|pane| pane.player.is_some());
+        if self.compare && films.count() > 1 {
+            ui.label("Hear");
+            for (side, name) in ["Left", "Right"].into_iter().enumerate() {
+                ui.selectable_value(&mut self.listen, side, name);
+            }
+        }
+        let side = if self.compare { self.listen } else { 0 };
+        let silence = self
+            .panes
+            .get(side)
+            .and_then(|pane| pane.player.as_ref())
+            .and_then(|player| player.film.lock().unwrap().silence);
+        if let Some(silence) = silence {
+            let (what, help) = why_silent(silence);
+            let label = ui.weak(what);
+            if !help.is_empty() {
+                label.on_hover_text(help);
+            }
+            return;
+        }
+        let label = if self.muted { "Unmute" } else { "Mute" };
+        if ui.button(label).clicked() {
+            self.muted = !self.muted;
+        }
+        let mut volume = sound::volume();
+        ui.spacing_mut().slider_width = 90.0;
+        let slider = egui::Slider::new(&mut volume, 0..=100).show_value(false);
+        if ui.add(slider).on_hover_text("Volume").changed() {
+            sound::set_volume(volume);
+            self.muted = false;
+        }
+    }
+}
+
+/// What to say when nothing can be heard.
+fn why_silent(silence: Silence) -> (&'static str, &'static str) {
+    match silence {
+        Silence::None => ("No sound in this video", ""),
+        Silence::Unreadable => (
+            "Can't play its sound here",
+            "Another player may manage it: use Open with Windows.",
+        ),
+        Silence::NoSpeakers => (
+            "No speakers found",
+            "Connect speakers or headphones, then open this video again.",
+        ),
     }
 }
 
@@ -695,5 +851,110 @@ mod tests {
         assert_eq!(step(0, 1, 3, Some(1)), 2);
         assert_eq!(step(0, -1, 3, Some(2)), 1);
         assert_eq!(step(0, 1, 2, Some(1)), 0);
+    }
+
+    #[test]
+    fn large_frames_are_averaged_down() {
+        let (w, h) = (VIDEO_SIDE * 2 + 1, 5);
+        let mut d = vec![10; w * h * 3];
+        d[0] = 50;
+        let small = shrink(&Img { w, h, c: 3, d });
+        assert_eq!(small.size, [VIDEO_SIDE, 2]);
+        assert_eq!(small.pixels[0], egui::Color32::from_rgb(20, 10, 10));
+        assert!(
+            small.pixels[1..]
+                .iter()
+                .all(|&one| one == egui::Color32::from_gray(10))
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn live_time_of_each_step() {
+        let mut video =
+            decode::Video::open(Path::new(&std::env::var_os("VIDOCQ_SOUND_FILE").unwrap()))
+                .unwrap();
+        let (mut skip, mut color, mut small) = (0.0, 0.0, 0.0);
+        for _ in 0..40 {
+            let began = Instant::now();
+            video.skip();
+            skip += began.elapsed().as_secs_f64();
+            let began = Instant::now();
+            let frame = video.color().unwrap();
+            color += began.elapsed().as_secs_f64();
+            let began = Instant::now();
+            std::hint::black_box(shrink(&frame));
+            small += began.elapsed().as_secs_f64();
+        }
+        println!(
+            "ms: skip {:.1}, color {:.1}, shrink {:.1}",
+            skip * 25.0,
+            color * 25.0,
+            small * 25.0
+        );
+    }
+
+    /// Plays every video in `VIDOCQ_SOUND_FOLDER` without a window, silently. Needs speakers
+    /// and the video parts, so it is run by hand.
+    #[test]
+    #[ignore]
+    fn live_picture_and_sound_stay_together() {
+        let folder = std::env::var_os("VIDOCQ_SOUND_FOLDER").unwrap();
+        let ctx = egui::Context::default();
+        let wait = |seconds: f64| thread::sleep(Duration::from_secs_f64(seconds));
+        let mut wrong = Vec::new();
+        for entry in std::fs::read_dir(folder).unwrap().flatten() {
+            let (sender, failed) = mpsc::channel();
+            let player = Player::start(&ctx, entry.path(), sender);
+            wait(2.5);
+            let film = |change: &dyn Fn(&mut Film)| {
+                let mut film = player.film.lock().unwrap();
+                change(&mut film);
+                (film.at, film.silence, std::mem::take(&mut film.ahead))
+            };
+            let start = film(&|_| ());
+            film(&|film| film.playing = false);
+            wait(0.2);
+            let paused = film(&|_| ()).0;
+            wait(0.4);
+            let still = film(&|film| film.playing = true).0;
+            wait(0.6);
+            let resumed = film(&|film| film.seek = Some(5.0));
+            wait(1.5);
+            let sought = film(&|_| ());
+            wait(3.0);
+            let end = player.film.lock().unwrap();
+            let far = |ahead: &[f64]| {
+                let mut far: Vec<f64> = ahead.iter().map(|by| by.abs()).collect();
+                far.sort_by(f64::total_cmp);
+                far.get(far.len() * 95 / 100).copied().unwrap_or(0.0)
+            };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            println!(
+                "{name}: at {:.2}, {:?}, frames {} {} {}, apart {:.3} {:.3} {:.3}, then {:.2}, over {}",
+                start.0,
+                start.1,
+                start.2.len(),
+                resumed.2.len(),
+                sought.2.len(),
+                far(&start.2),
+                far(&resumed.2),
+                far(&sought.2),
+                sought.0,
+                !end.playing,
+            );
+            let together = [&start.2, &resumed.2, &sought.2]
+                .iter()
+                .all(|by| far(by) < 0.1);
+            if !together
+                || paused != still
+                || !(6.0..6.8).contains(&sought.0)
+                || end.playing
+                || failed.try_recv().is_ok()
+            {
+                wrong.push(name);
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
     }
 }

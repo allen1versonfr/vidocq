@@ -249,7 +249,7 @@ Choose the folder that holds your subfolders and press **Scan**. It finds identi
 
 **Dry run** is on when Vidocq starts, so nothing is removed until you switch it off. Extra copies go to the Recycle Bin. On a drive without one they go to a `_duplicates` folder instead. A file that changed after the scan is never removed.
 
-Click a preview to look at it over the whole window, to zoom, and to compare two copies side by side. Videos play there without sound. Keys in the review: 1-9 choose, Enter merge, S skip, B back, V view.
+Click a preview to look at it over the whole window, to zoom, and to compare two copies side by side. Videos play there with sound; side by side, you choose which of the two you hear. Keys in the review: 1-9 choose, Enter merge, S skip, B back, V view.
 
 CleanSweep keeps its choices and what it knows about files in `%LOCALAPPDATA%\CleanSweep`, together with the separate CleanSweep app, so a second scan is faster. The matching is in `crates/cleansweep-engine`. The decoders for HEIC photos and videos come from the packages in `workers/decoders/requirements.txt`; their licenses are in `LICENSES.txt` next to the unpacked decoders in `%LOCALAPPDATA%\Vidocq\decoders`.
 

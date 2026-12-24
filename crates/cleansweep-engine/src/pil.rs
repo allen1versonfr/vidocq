@@ -200,6 +200,29 @@ impl Img {
         cur
     }
 
+    /// Makes it `times` smaller by averaging blocks. Rougher than `thumbnail`, but fast
+    /// enough for playing a video. For the viewer only, never for matching.
+    pub fn average_down(&self, times: usize) -> Img {
+        use rayon::prelude::*;
+        let (w, h, c) = (self.w / times, self.h / times, self.c);
+        let share = (times * times) as u32;
+        let mut d = vec![0; w * h * c];
+        d.par_chunks_mut((w * c).max(1))
+            .zip(self.d.par_chunks_exact(self.w * c * times))
+            .for_each(|(out, lines)| {
+                for (x, out) in out.iter_mut().enumerate() {
+                    let from = x / c * times * c + x % c;
+                    let mut sum = 0;
+                    for y in 0..times {
+                        for n in 0..times {
+                            sum += u32::from(lines[y * self.w * c + from + n * c]);
+                        }
+                    }
+                    *out = (sum / share) as u8;
+                }
+            });
+        Img { w, h, c, d }
+    }
     /// Fit inside `side` x `side`, keeping the shape; never enlarged.
     pub fn thumbnail(&self, side: usize) -> Img {
         let k = side as f64 / self.w.max(self.h) as f64;

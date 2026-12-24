@@ -29,6 +29,7 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 
 [target."cfg(windows)".dependencies]
 rfd = { version = "0.18.0", default-features = false }
+windows = { version = "0.57", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_Media_MediaFoundation", "Win32_System_Com"] }
 
 [build-dependencies]
 flate2 = "1"

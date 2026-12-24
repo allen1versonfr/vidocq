@@ -41,6 +41,7 @@ mod report;
 mod results;
 mod site_check;
 mod sites;
+mod sound;
 mod sources;
 mod supplied_evidence;
 mod updater;
