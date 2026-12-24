@@ -295,6 +295,8 @@ impl Feed {
                 files.push(File {
                     stem: format!("{date} {}{twin}{part}", post.id),
                     urls,
+                    date: Some(date.clone()),
+                    link: None,
                 });
             }
         }
@@ -404,8 +406,8 @@ fn collect(
         }
         window.eval(SCROLL)?;
         thread::sleep(PAUSE);
-        for (_, answer) in window.heard()? {
-            feed.read(site, profile, &answer);
+        for reply in window.heard()? {
+            feed.read(site, profile, &reply.text);
         }
         if feed.posts.len() > before {
             before = feed.posts.len();
@@ -442,6 +444,7 @@ fn collect(
         page,
         "The date in a name is the day of the post.",
         folder,
+        &summary,
     )?;
     Ok(summary)
 }
@@ -586,6 +589,6 @@ mod tests {
                 entry.metadata().unwrap().len()
             );
         }
-        assert_eq!((summary.new, summary.failed), (1, 0));
+        assert_eq!((summary.new, summary.missed.len()), (1, 0));
     }
 }

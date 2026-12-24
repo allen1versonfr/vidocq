@@ -7,6 +7,7 @@ $PSNativeCommandUseErrorActionPreference = $true
 $repo = Split-Path -Parent $PSScriptRoot
 Push-Location $repo
 $oldWorker = $env:VIDOCQ_WORKER
+$oldDecoders = $env:VIDOCQ_DECODERS
 try {
     $build = (New-Item -ItemType Directory -Force 'target/windows-package').FullName
     & $Python -m venv "$build/venv"
@@ -22,6 +23,12 @@ try {
         --collect-data sherlock_project --add-data "$repo/workers/sherlock/removed.json;." --copy-metadata sherlock-project @tomliImports --distpath "$build/dist" `
         --workpath "$build/work" --specpath "$build" workers/sherlock/worker.py
     $env:VIDOCQ_WORKER = "$build/dist/sherlock-worker.exe"
+    Remove-Item -Recurse -Force "$build/decoder-packages" -ErrorAction SilentlyContinue
+    & $pythonCommand -m pip download --require-hashes --no-deps --only-binary :all: --platform win_amd64 `
+        --python-version 3.12 --implementation cp --abi cp312 --abi abi3 --dest "$build/decoder-packages" -r workers/decoders/requirements.txt
+    & $pythonCommand workers/decoders/collect.py "$build/decoder-packages" "$build/decoders"
+    if ($LASTEXITCODE -ne 0) { throw "The CleanSweep decoders are incomplete" }
+    $env:VIDOCQ_DECODERS = "$build/decoders"
     cargo build --release --locked -p vidocq-app
     $exe = (Resolve-Path 'target/release/Vidocq.exe').Path
     $report = "$build/smoke.json"
@@ -45,5 +52,6 @@ try {
     "$digest  Vidocq.exe" | Set-Content -Encoding ascii "$out/Vidocq.exe.sha256"
 } finally {
     $env:VIDOCQ_WORKER = $oldWorker
+    $env:VIDOCQ_DECODERS = $oldDecoders
     Pop-Location
 }

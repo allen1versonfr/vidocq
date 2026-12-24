@@ -18,7 +18,7 @@ use super::{
     Engine, SearchOutput, history,
     investigation::{self, Outcome},
     people, picture,
-    results::{self, Saving},
+    results::{self, SavedPhotos, Saving},
     sites::{self, Site},
     variants,
 };
@@ -119,6 +119,7 @@ pub struct VscoPage {
     saving: Option<Saving>,
     /// How saving photos ended.
     saved: String,
+    missed: Option<SavedPhotos>,
 }
 
 impl VscoPage {
@@ -260,15 +261,12 @@ impl VscoPage {
                     ui.colored_label(ui.visuals().error_fg_color, &self.problem);
                 }
                 self.show_progress(ui);
-                if !self.saved.is_empty() {
-                    ui.strong(&self.saved);
-                }
                 if self.answer.is_some() {
                     self.show_answer(ui, database, timeout_seconds, status, &mut open);
                 }
                 ui.add_space(12.0);
                 ui.label("\"Look it up\" checks if the profile exists and shows its name, text and picture.");
-                ui.label("\"Save all photos\" asks for a folder and saves every photo that everyone can see. Do it again later to get only the new ones.");
+                ui.label("\"Save all photos\" asks for a folder and saves every photo that everyone can see. If some are missed, they are listed here. Do it again later to get only the new ones.");
                 ui.label("Both open a browser window that closes by itself, so leave it open. If VSCO asks whether you are a person, answer it in that window.");
                 ui.weak("Private photos, videos and journals are not saved. The photos belong to the person who made them, so ask before you share them.");
             });
@@ -283,7 +281,10 @@ impl VscoPage {
     }
 
     fn show_progress(&mut self, ui: &mut egui::Ui) {
-        results::show_saving(ui, &mut self.saving, &mut self.saved);
+        if !self.saved.is_empty() {
+            ui.strong(&self.saved);
+        }
+        results::show_saving(ui, &mut self.saving, &mut self.missed, &mut self.saved);
         if self.running.is_none() {
             return;
         }

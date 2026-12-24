@@ -11,7 +11,7 @@ use serde_json::Value;
 use super::Page;
 
 /// The pages for everyday use, under a heading that says what they are for.
-const EVERYDAY: [(&str, &[(Page, &str)]); 3] = [
+const EVERYDAY: [(&str, &[(Page, &str)]); 4] = [
     (
         "Look up",
         &[
@@ -34,6 +34,7 @@ const EVERYDAY: [(&str, &[(Page, &str)]); 3] = [
         "Saved",
         &[(Page::People, "People"), (Page::History, "History")],
     ),
+    ("Clean up", &[(Page::CleanSweep, "CleanSweep")]),
     (
         "App",
         &[

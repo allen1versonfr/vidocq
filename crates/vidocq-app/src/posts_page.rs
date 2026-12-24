@@ -9,7 +9,7 @@ use vidocq_core::normalize_username;
 use super::{
     dialogs, photos,
     posts::{self, Site},
-    results::{self, Saving},
+    results::{self, SavedPhotos, Saving},
     sites,
 };
 
@@ -54,6 +54,7 @@ pub struct PostsPage {
     saving: Option<Saving>,
     /// How saving ended.
     saved: String,
+    missed: Option<SavedPhotos>,
     /// Where the browser remembers that the user is signed in.
     logins: Option<PathBuf>,
 }
@@ -66,6 +67,7 @@ impl PostsPage {
             problem: String::new(),
             saving: None,
             saved: String::new(),
+            missed: None,
             logins,
         }
     }
@@ -98,6 +100,7 @@ impl PostsPage {
             Site::TikTok => format!("https://www.tiktok.com/@{name}"),
         };
         let repaint = ctx.clone();
+        let owner = name.clone();
         let run = photos::run(
             move || repaint.request_repaint(),
             move |cancel, enough, tell| {
@@ -105,7 +108,7 @@ impl PostsPage {
             },
         );
         self.saved.clear();
-        self.saving = Some(Saving::new(run, "posts"));
+        self.saving = Some(Saving::new(run, "posts", owner));
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui) {
@@ -139,10 +142,10 @@ impl PostsPage {
         if !self.problem.is_empty() {
             ui.colored_label(ui.visuals().error_fg_color, &self.problem);
         }
-        results::show_saving(ui, &mut self.saving, &mut self.saved);
         if !self.saved.is_empty() {
             ui.strong(&self.saved);
         }
+        results::show_saving(ui, &mut self.saving, &mut self.missed, &mut self.saved);
         ui.add_space(8.0);
         ui.colored_label(
             super::caution_color(ui),

@@ -9,8 +9,11 @@ mod benchmark;
 mod bitcoin_page;
 mod car_page;
 mod changes;
+mod cleansweep_page;
+mod cleansweep_viewer;
 mod clock;
 mod dashboard;
+mod decoders;
 mod diagnostics;
 mod dialogs;
 mod directory;
@@ -20,6 +23,7 @@ mod evaluation;
 mod export;
 mod fixture_feedback;
 mod fixture_runner;
+mod gallery;
 mod history;
 mod investigation;
 mod job;
@@ -47,6 +51,7 @@ mod report;
 mod results;
 mod site_check;
 mod sites;
+mod sound;
 mod sources;
 mod supplied_evidence;
 mod updater;
@@ -395,11 +400,19 @@ fn smoke(report: &Path) -> Result<(), String> {
     if worker::run(json!({"health": true}), &stop, Duration::from_secs(10)).is_ok() {
         return Err("Worker cancellation check failed.".into());
     }
+    // Windows keeps loaded files open, so they go next to the report instead of a folder
+    // that would have to be removed.
+    let decoders = decoders::unpack(&report.with_file_name("smoke-decoders"))?
+        .ok_or("The CleanSweep decoders are missing.")?;
+    engine::decode::set_library_folder(decoders);
+    if !engine::decode::heif_available() || !engine::decode::video_available() {
+        return Err("The CleanSweep decoders can't be used.".into());
+    }
     let usage = resources.report();
     if usage["sampled"] != true || usage["peak_resident_bytes"].as_u64().unwrap_or(0) == 0 {
         return Err("Resource sampling did not find the running Vidocq process.".into());
     }
-    std::fs::write(report, json!({"resources":usage,"status":"passed","worker":health["version"],"checks":["bundled catalog","platform checkbox catalogs","offline Sherlock search","dated match evidence","normalization","variant provenance","expanded variants","SQLite save/reopen/delete","SQLite backup/restore","CSV export","partial timeout retention","cancellation","resource sampling"]}).to_string())
+    std::fs::write(report, json!({"resources":usage,"status":"passed","worker":health["version"],"checks":["bundled catalog","platform checkbox catalogs","offline Sherlock search","dated match evidence","normalization","variant provenance","expanded variants","SQLite save/reopen/delete","SQLite backup/restore","CSV export","partial timeout retention","cancellation","CleanSweep decoders","resource sampling"]}).to_string())
         .map_err(|error| error.to_string())
 }
 
@@ -423,6 +436,7 @@ enum Page {
     Address,
     Posts,
     Vsco,
+    CleanSweep,
     Email,
     OldPages,
     Website,
@@ -493,6 +507,7 @@ struct App {
     people: people::PeoplePanel,
     address: address_page::AddressPage,
     vsco: vsco_page::VscoPage,
+    cleansweep: cleansweep_page::CleanSweepPage,
     email: email_page::EmailPage,
     old_pages: old_pages::OldPages,
     website: website_page::WebsitePage,
@@ -560,6 +575,9 @@ impl App {
             people: people::PeoplePanel::default(),
             address: address_page::AddressPage::default(),
             vsco: vsco_page::VscoPage::default(),
+            cleansweep: cleansweep_page::CleanSweepPage::new(
+                std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from),
+            ),
             email: email_page::EmailPage::default(),
             old_pages: old_pages::OldPages::default(),
             website: website_page::WebsitePage::default(),
@@ -1010,6 +1028,7 @@ impl eframe::App for App {
         self.phone.poll(self.db.as_ref());
         self.address.poll(ctx, self.db.as_ref());
         self.vsco.poll(ctx, self.db.as_ref());
+        self.cleansweep.poll(ctx);
         self.people.poll(self.db.as_ref());
         if let Err(error) = self.results.autosave(ctx, self.db.as_ref()) {
             self.status = error;
@@ -1053,7 +1072,7 @@ impl eframe::App for App {
                 ui.label(&self.status);
             }
         });
-        let busy = self.task.is_some() || self.vsco.busy() || self.posts.busy();
+        let busy = self.busy();
         if self.page != Page::Settings && self.updates.notice(ctx, busy) {
             self.page = Page::Settings;
         }
@@ -1072,6 +1091,11 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// Whether something runs that a restart would cut off.
+    fn busy(&self) -> bool {
+        self.task.is_some() || self.vsco.busy() || self.posts.busy() || self.cleansweep.busy()
+    }
+
     fn show_page(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         match self.page {
             Page::Search => self.show_search(ctx, ui),
@@ -1155,6 +1179,7 @@ impl App {
                     self.open_search(id);
                 }
             }
+            Page::CleanSweep => self.cleansweep.show(ctx, ui),
             Page::Email => {
                 if let Some(name) = self.email.show(ui) {
                     self.names = name;
@@ -1187,10 +1212,8 @@ impl App {
                         .text("seconds to wait for a slow website"),
                 );
                 self.menu.show_setting(ui);
-                self.updates.show(
-                    ui,
-                    self.task.is_some() || self.vsco.busy() || self.posts.busy(),
-                );
+                let busy = self.busy();
+                self.updates.show(ui, busy);
             }
             Page::Diagnostics => self
                 .diagnostics

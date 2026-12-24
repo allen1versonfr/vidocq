@@ -921,7 +921,8 @@ pub fn search_in_window(
                 let bytes = window
                     .borrow_mut()
                     .as_mut()?
-                    .load(url.as_str(), picture::MAX_BYTES as usize)?;
+                    .load(url.as_str(), picture::MAX_BYTES as usize)
+                    .ok()?;
                 picture::from_bytes(url, &bytes)
             },
             closed_until: None,

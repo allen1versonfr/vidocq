@@ -1,3 +1,7 @@
 [workspace]
-members = ["crates/vidocq-core", "crates/vidocq-benchmark", "crates/vidocq-app"]
+members = ["crates/vidocq-core", "crates/vidocq-benchmark", "crates/vidocq-app", "crates/cleansweep-engine"]
 resolver = "2"
+
+# Comparing photos is far too slow without this.
+[profile.dev.package.cleansweep-engine]
+opt-level = 2
