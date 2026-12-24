@@ -26,6 +26,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket};
 
+use crate::app_log;
+
 /// Search engines, in the order they are asked. They find different pages. Google and Brave
 /// turn automatic visitors away.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -293,7 +295,10 @@ fn find_browsers() -> Vec<PathBuf> {
 }
 
 struct Browser {
+    program: PathBuf,
     process: Child,
+    /// The user answered in an ordinary window, and this one has to be opened again.
+    away: bool,
     page: Option<Page>,
     /// Removed when the browser is gone.
     profile: Option<tempfile::TempDir>,
@@ -306,10 +311,59 @@ impl Browser {
         let kept = self.kept.as_deref();
         kept.or_else(|| self.profile.as_ref().map(tempfile::TempDir::path))
     }
-}
 
-impl Drop for Browser {
-    fn drop(&mut self) {
+    /// Starts the program on this page, and waits until its window can be used.
+    fn launch(&mut self, url: &str, cancel: &AtomicBool) -> Result<(), String> {
+        let folder = self.folder().ok_or(NOT_OPENED)?.to_owned();
+        // The port of the last time would lead nowhere.
+        let _ = std::fs::remove_file(folder.join("DevToolsActivePort"));
+        self.process =
+            start_program(&self.program, &folder, url, true).map_err(|error| error.to_string())?;
+        self.wait_for_page(url, cancel)
+            .map_err(|failed| match failed {
+                Failed::Useless(reason) | Failed::Final(reason) => reason,
+            })
+    }
+
+    /// Lets the user answer in an ordinary window with the same profile. This one tells
+    /// every site that a program controls it, and some then never accept an answer.
+    /// Ends when the user closes that window.
+    fn let_user_answer(&mut self, url: &str, cancel: &AtomicBool) -> Result<(), String> {
+        self.quit();
+        self.away = true;
+        let folder = self.folder().ok_or(NOT_OPENED)?.to_owned();
+        self.process =
+            start_program(&self.program, &folder, url, false).map_err(|error| error.to_string())?;
+        let began = Instant::now();
+        let mut gone = 0;
+        // The program may hand over to another one and end, but the profile stays in use.
+        while gone < 4 {
+            let problem = if cancel.load(Ordering::Relaxed) {
+                Some("You stopped it")
+            } else if began.elapsed() > Duration::from_secs(300) {
+                Some("The question in the browser window was not answered")
+            } else {
+                None
+            };
+            if let Some(problem) = problem {
+                let _ = self.process.kill();
+                let _ = self.process.wait();
+                return Err(problem.into());
+            }
+            let ended = !matches!(self.process.try_wait(), Ok(None));
+            let waits = began.elapsed() < Duration::from_secs(3);
+            gone = if ended && !waits && !in_use(&folder) {
+                gone + 1
+            } else {
+                0
+            };
+            thread::sleep(Duration::from_millis(250));
+        }
+        Ok(())
+    }
+
+    /// Closes the browser. The profile stays.
+    fn quit(&mut self) {
         // The connection to the tab may be gone while the browser still runs.
         self.page = None;
         let port = self.folder().and_then(read_port);
@@ -322,6 +376,29 @@ impl Drop for Browser {
         }
         let _ = self.process.kill();
         let _ = self.process.wait();
+        let folder = self.folder().map(Path::to_owned);
+        for _ in 0..20 {
+            if !folder.as_deref().is_some_and(in_use) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+/// Browsers keep this file for as long as they use a profile.
+fn in_use(profile: &Path) -> bool {
+    let lock = if cfg!(windows) {
+        "lockfile"
+    } else {
+        "SingletonLock"
+    };
+    std::fs::symlink_metadata(profile.join(lock)).is_ok()
+}
+
+impl Drop for Browser {
+    fn drop(&mut self) {
+        self.quit();
         // Helper programs of the browser let go of their files a little later.
         if let Some(folder) = self.profile.take().map(tempfile::TempDir::keep) {
             for _ in 0..20 {
@@ -360,6 +437,7 @@ pub struct Reply {
     pub text: String,
 }
 
+const EMPTY: &str = "about:blank";
 const CLOSED: &str = "The browser window was closed before Vidocq was done";
 const NOT_OPENED: &str = "The browser window didn't open";
 
@@ -499,6 +577,9 @@ fn is_web(tab: &Value) -> bool {
 }
 
 fn same_host(tab: &Value, wanted: &str) -> bool {
+    if wanted == EMPTY {
+        return tab["url"] == EMPTY;
+    }
     let host = |url: &str| Some(reqwest::Url::parse(url).ok()?.host_str()?.to_owned());
     let tab = tab["url"].as_str().and_then(host);
     tab.is_some() && tab == host(wanted)
@@ -518,10 +599,20 @@ fn open_first(
 ) -> Result<Browser, String> {
     let mut problem = "It needs Microsoft Edge or Google Chrome".to_owned();
     for program in programs {
+        let (name, host) = (browser_name(program), app_log::host(url));
         match open_with(program, kept, url, cancel) {
-            Ok(browser) => return Ok(browser),
-            Err(Failed::Useless(reason)) => problem = reason,
-            Err(Failed::Final(reason)) => return Err(reason),
+            Ok(browser) => {
+                app_log::note(format!("Window: {name} opened {host}"));
+                return Ok(browser);
+            }
+            Err(Failed::Useless(reason)) => {
+                app_log::note(format!("Window: {reason}"));
+                problem = reason;
+            }
+            Err(Failed::Final(reason)) => {
+                app_log::note(format!("Window: {name} for {host}: {reason}"));
+                return Err(reason);
+            }
         }
     }
     Err(problem)
@@ -533,11 +624,7 @@ fn open_with(
     url: &str,
     cancel: &AtomicBool,
 ) -> Result<Browser, Failed> {
-    let name = match program.file_stem().and_then(|name| name.to_str()) {
-        Some("msedge") => "Microsoft Edge",
-        Some("chrome") => "Google Chrome",
-        _ => "The browser",
-    };
+    let name = browser_name(program);
     let failed = |error: std::io::Error| Failed::Final(error.to_string());
     let (profile, folder) = match kept {
         // Edge and Chrome can't share a profile.
@@ -557,9 +644,33 @@ fn open_with(
             (Some(profile), folder)
         }
     };
-    let process = Command::new(program)
+    let process = start_program(program, &folder, url, true)
+        .map_err(|_| Failed::Useless(format!("{name} could not be started")))?;
+    let mut browser = Browser {
+        program: program.to_owned(),
+        process,
+        away: false,
+        page: None,
+        kept: profile.is_none().then_some(folder),
+        profile,
+    };
+    browser.wait_for_page(url, cancel)?;
+    Ok(browser)
+}
+
+/// `steered` is how Vidocq opens pages. Without it, this is an ordinary browser window.
+fn start_program(
+    program: &Path,
+    folder: &Path,
+    url: &str,
+    steered: bool,
+) -> std::io::Result<Child> {
+    let mut command = Command::new(program);
+    if steered {
         // Port 0 lets the browser pick a free one. It only listens on this computer.
-        .arg("--remote-debugging-port=0")
+        command.arg("--remote-debugging-port=0");
+    }
+    command
         .arg(format!("--user-data-dir={}", folder.display()))
         .args([
             "--no-first-run",
@@ -578,44 +689,52 @@ fn open_with(
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|_| Failed::Useless(format!("{name} could not be started")))?;
-    let mut browser = Browser {
-        process,
-        page: None,
-        kept: profile.is_none().then_some(folder),
-        profile,
-    };
-    let began = Instant::now();
-    let mut ended = None;
-    while began.elapsed() < Duration::from_secs(30) && !cancel.load(Ordering::Relaxed) {
-        let port = browser.folder().and_then(read_port);
-        // The browser may show a page of its own first, such as a welcome page.
-        let patient = began.elapsed() < Duration::from_secs(6);
-        browser.page = port.and_then(|port| {
-            connect(port, |tab| same_host(tab, url))
-                .or_else(|| (!patient).then(|| connect(port, is_web)).flatten())
-        });
-        if browser.page.is_some() {
-            return Ok(browser);
-        }
-        // The program that was started may hand over to another one and end. Only when
-        // that one doesn't show up either, the browser is really gone.
-        if ended.is_none() && !matches!(browser.process.try_wait(), Ok(None)) {
-            ended = Some(Instant::now());
-        }
-        if let Some(ended) = ended {
-            if port.is_some() && ended.elapsed() > Duration::from_secs(3) {
-                return Err(Failed::Final(CLOSED.into()));
-            }
-            if port.is_none() && ended.elapsed() > Duration::from_secs(8) {
-                return Err(Failed::Useless(format!(
-                    "{name} stopped before it opened a window"
-                )));
-            }
-        }
-        thread::sleep(Duration::from_millis(250));
+}
+
+fn browser_name(program: &Path) -> &'static str {
+    match program.file_stem().and_then(|name| name.to_str()) {
+        Some("msedge") => "Microsoft Edge",
+        Some("chrome") => "Google Chrome",
+        _ => "The browser",
     }
-    Err(Failed::Final(NOT_OPENED.into()))
+}
+
+impl Browser {
+    fn wait_for_page(&mut self, url: &str, cancel: &AtomicBool) -> Result<(), Failed> {
+        let name = browser_name(&self.program);
+        self.away = false;
+        let began = Instant::now();
+        let mut ended = None;
+        while began.elapsed() < Duration::from_secs(30) && !cancel.load(Ordering::Relaxed) {
+            let port = self.folder().and_then(read_port);
+            // The browser may show a page of its own first, such as a welcome page.
+            let patient = began.elapsed() < Duration::from_secs(6);
+            self.page = port.and_then(|port| {
+                connect(port, |tab| same_host(tab, url))
+                    .or_else(|| (!patient).then(|| connect(port, is_web)).flatten())
+            });
+            if self.page.is_some() {
+                return Ok(());
+            }
+            // The program that was started may hand over to another one and end. Only when
+            // that one doesn't show up either, the browser is really gone.
+            if ended.is_none() && !matches!(self.process.try_wait(), Ok(None)) {
+                ended = Some(Instant::now());
+            }
+            if let Some(ended) = ended {
+                if port.is_some() && ended.elapsed() > Duration::from_secs(3) {
+                    return Err(Failed::Final(CLOSED.into()));
+                }
+                if port.is_none() && ended.elapsed() > Duration::from_secs(8) {
+                    return Err(Failed::Useless(format!(
+                        "{name} stopped before it opened a window"
+                    )));
+                }
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
+        Err(Failed::Final(NOT_OPENED.into()))
+    }
 }
 
 /// Reads the results of any of the engines. `more` presses the button for further ones.
@@ -668,7 +787,22 @@ const PRESS_MORE: &str = r##"document.querySelector("#more-results")?.click()"##
 /// A window that visits pages one after another.
 pub struct Window {
     browser: Browser,
+    listening: &'static [&'static str],
 }
+
+impl From<Browser> for Window {
+    fn from(browser: Browser) -> Self {
+        Self {
+            browser,
+            listening: &[],
+        }
+    }
+}
+
+/// How long a question may take to go away by itself.
+const PATIENCE: Duration = Duration::from_secs(8);
+const STILL_ASKING: &str = "The site still asks whether a person is there, also after the answer. \
+                            It doesn't let Vidocq in right now. Try again later";
 
 /// What a page looks like once it is there.
 pub struct Visit {
@@ -690,12 +824,12 @@ const STATE: &str = r#"(() => {
 
 impl Window {
     pub fn open(url: &str, cancel: &AtomicBool) -> Result<Self, String> {
-        open_first(&find_browsers(), None, url, cancel).map(|browser| Self { browser })
+        open_first(&find_browsers(), None, url, cancel).map(Self::from)
     }
 
     /// Opens a window that remembers in this folder where the user signed in.
     pub fn open_kept(folder: &Path, url: &str, cancel: &AtomicBool) -> Result<Self, String> {
-        open_first(&find_browsers(), Some(folder), url, cancel).map(|browser| Self { browser })
+        open_first(&find_browsers(), Some(folder), url, cancel).map(Self::from)
     }
 
     /// Whether the site has set a cookie with this name. Its value is not looked at.
@@ -709,6 +843,7 @@ impl Window {
 
     /// Collects what the page itself loads from addresses that contain one of these parts.
     pub fn listen(&mut self, parts: &'static [&'static str]) -> Result<(), String> {
+        self.listening = parts;
         let page = self.page()?;
         page.listening = parts;
         page.call("Network.enable", json!({}))?;
@@ -736,7 +871,19 @@ impl Window {
     }
 
     fn page(&mut self) -> Result<&mut Page, String> {
+        if self.browser.away {
+            self.reopen(EMPTY, &AtomicBool::new(false))?;
+        }
         self.browser.page.as_mut().ok_or_else(|| NOT_OPENED.into())
+    }
+
+    /// Opens the steered window again after an ordinary one, and goes on listening.
+    fn reopen(&mut self, url: &str, cancel: &AtomicBool) -> Result<(), String> {
+        self.browser.launch(url, cancel)?;
+        if !self.listening.is_empty() {
+            self.listen(self.listening)?;
+        }
+        Ok(())
     }
 
     pub fn go(&mut self, url: &str) -> Result<(), String> {
@@ -760,7 +907,8 @@ impl Window {
         needs_person: &dyn Fn(),
     ) -> Result<Visit, String> {
         let mut end = Instant::now() + Duration::from_secs(30);
-        let (mut asked, mut ready) = (false, 0);
+        let (mut asked, mut ready) = (None, 0);
+        let mut answered = false;
         while Instant::now() < end {
             if cancel.load(Ordering::Relaxed) {
                 return Err("You stopped it".into());
@@ -768,15 +916,42 @@ impl Window {
             let state = self.eval(STATE)?;
             if state["person"] == true {
                 ready = 0;
-                if !asked {
-                    asked = true;
-                    end = Instant::now() + Duration::from_secs(180);
+                let since = *asked.get_or_insert_with(|| {
+                    app_log::note(format!(
+                        "Window: the site asks whether a person is there (code {})",
+                        state["code"]
+                    ));
                     needs_person();
+                    Instant::now()
+                });
+                // Some questions go away by themselves after a few seconds.
+                if since.elapsed() < PATIENCE {
+                    end = Instant::now() + Duration::from_secs(30);
+                } else if answered {
+                    app_log::note("Window: it still asks after the answer, so Vidocq gives up");
+                    return Err(STILL_ASKING.into());
+                } else {
+                    let url = self.eval("location.href")?;
+                    let url = url.as_str().unwrap_or_default().to_owned();
+                    app_log::note("Window: a normal window opens for the answer");
+                    if let Err(problem) = self.browser.let_user_answer(&url, cancel) {
+                        app_log::note(format!("Window: {problem}"));
+                        return Err(problem);
+                    }
+                    app_log::note("Window: the normal window was closed, Vidocq goes on");
+                    self.reopen(&url, cancel)?;
+                    answered = true;
+                    asked = Some(Instant::now());
+                    end = Instant::now() + Duration::from_secs(30);
                 }
             } else if state["ready"] == true {
                 // Pages fill themselves in a little after loading.
                 ready += 1;
                 if ready > 4 {
+                    app_log::note(format!(
+                        "Window: the page is there (code {})",
+                        state["code"]
+                    ));
                     let html = self.eval("document.documentElement.outerHTML")?;
                     return Ok(Visit {
                         code: state["code"].as_u64().unwrap_or(0) as u16,
@@ -786,12 +961,7 @@ impl Window {
             }
             thread::sleep(Duration::from_millis(500));
         }
-        Err(if asked {
-            "The question in the browser window was not answered"
-        } else {
-            "The page didn't load"
-        }
-        .into())
+        Err("The page didn't load".into())
     }
 
     /// A public file that belongs to the page, loaded by the page itself. The problem is
@@ -946,6 +1116,10 @@ fn search_all(
                 Err(problem.to_owned())
             }
         };
+        app_log::note(match &answer {
+            Ok(hits) => format!("Web search: {} pages from {}", hits.len(), engine.name()),
+            Err(problem) => format!("Web search: {}: {problem}", engine.name()),
+        });
         part(*engine, answer);
     }
     Ok(())
@@ -1204,6 +1378,62 @@ mod tests {
         assert!(open().has_cookie(&page, "sessionid").unwrap());
     }
 
+    /// A site that never accepts an answer from a window that a program controls. In an
+    /// ordinary one the "user" answers at once and closes the window.
+    fn suspicious_site(accepts: bool) -> String {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/profile", server.local_addr().unwrap());
+        thread::spawn(move || {
+            for stream in server.incoming() {
+                let mut stream = stream.unwrap();
+                let mut request = [0; 4096];
+                let size = stream.read(&mut request).unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..size]).into_owned();
+                let (status, body) = if accepts && request.contains("person=yes") {
+                    ("200 OK", "<title>Fixture</title>")
+                } else {
+                    (
+                        "403 Forbidden",
+                        "<title>Just a moment...</title><script>if (!navigator.webdriver) {\
+                         document.cookie = 'person=yes; max-age=9999';\
+                         setTimeout(() => window.close(), 4000) }</script>",
+                    )
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+                     Connection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        address
+    }
+
+    #[test]
+    #[ignore = "opens browser windows on a made-up page on this computer"]
+    fn live_window_lets_the_user_answer_in_an_ordinary_one() {
+        let (cancel, told) = (AtomicBool::new(false), std::cell::Cell::new(0));
+        let tell = || told.set(told.get() + 1);
+        let mut window = Window::open(&suspicious_site(true), &cancel).unwrap();
+        window.listen(&["/wanted"]).unwrap();
+        let visit = window.settle(&cancel, &tell).unwrap();
+        assert_eq!((visit.code, told.get()), (200, 1));
+        assert!(visit.html.contains("Fixture"));
+        // It goes on listening in the new window.
+        assert_eq!(window.browser.page.as_ref().unwrap().listening, ["/wanted"]);
+        drop(window);
+        // A site that goes on asking is not asked forever.
+        let mut window = Window::open(&suspicious_site(false), &cancel).unwrap();
+        assert_eq!(
+            window.settle(&cancel, &|| {}).err().as_deref(),
+            Some(STILL_ASKING)
+        );
+        // The window is still there to save what was found.
+        window.go("about:blank").unwrap();
+    }
+
     #[test]
     #[ignore = "opens browser windows on a made-up page on this computer"]
     fn live_window_opens_when_the_started_program_hands_over() {
@@ -1242,7 +1472,7 @@ mod tests {
         // The next browser gets its turn, even if it is started in a roundabout way.
         let browser = open_first(&[ends, hands_over], None, &page, &cancel).unwrap();
         let profile = browser.profile.as_ref().unwrap().path().to_owned();
-        let mut window = Window { browser };
+        let mut window = Window::from(browser);
         assert_eq!(title(&mut window).unwrap(), "Fixture");
         drop(window);
         assert!(!profile.exists(), "the browser was not closed");

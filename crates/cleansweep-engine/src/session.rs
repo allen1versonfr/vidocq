@@ -1,5 +1,6 @@
 //! One scan and the decisions made on it, independent of any screen. The JSON it returns is what ui/app.js expects.
 
+use crate::activity::{self, note};
 use crate::cache::Cache;
 use crate::dates;
 use crate::meta::ext;
@@ -9,6 +10,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 type Answer = Result<Value, String>;
@@ -55,6 +57,7 @@ pub struct Session {
     work: Mutex<Work>,
     /// False: removed copies always go to _duplicates (used by the tests).
     pub use_bin: bool,
+    stop: AtomicBool,
 }
 
 impl Session {
@@ -70,6 +73,7 @@ impl Session {
                 results: BTreeMap::new(),
             }),
             use_bin,
+            stop: AtomicBool::new(false),
         }
     }
 
@@ -99,10 +103,27 @@ impl Session {
             w.scan = None;
             w.results.clear();
         }
+        self.stop.store(false, Ordering::Relaxed);
         let me = self.clone();
         std::thread::spawn(move || {
+            let began = std::time::Instant::now();
+            note(&format!(
+                "CleanSweep: scan started. All kinds of files: {all_files}, look-alikes: {similar}, folders left alone: {}, videos can be read: {}",
+                skip.len(),
+                crate::decode::video_available()
+            ));
             let progress = |stage: &str, done: usize, total: usize| {
+                if me.stop.load(Ordering::Relaxed) {
+                    // Ends the scan from wherever it is. The catch_unwind below receives it.
+                    std::panic::resume_unwind(Box::new("You stopped it.".to_string()));
+                }
                 let mut s = me.status.lock().unwrap();
+                if s.stage != stage {
+                    note(&format!(
+                        "CleanSweep: {stage}, {total} to do, {} s so far",
+                        began.elapsed().as_secs()
+                    ));
+                }
                 if s.stage != stage || done > s.done {
                     (s.stage, s.done, s.total) = (stage.into(), done, total);
                 }
@@ -124,6 +145,16 @@ impl Session {
             };
             match r {
                 Ok(mut s) => {
+                    let bytes = s.meta.iter().map(|m| m.size);
+                    note(&format!(
+                        "CleanSweep: scan done in {} s. {} files, {} together, biggest {}. {} sets, {} videos took too long",
+                        began.elapsed().as_secs(),
+                        s.files.len(),
+                        activity::size(bytes.clone().sum()),
+                        activity::size(bytes.max().unwrap_or(0)),
+                        s.groups.len(),
+                        s.slow.len()
+                    ));
                     // Identical files first (across folders, then in one folder), then look-alikes; biggest savings first.
                     let mut groups: Vec<_> = std::mem::take(&mut s.groups)
                         .into_iter()
@@ -146,12 +177,21 @@ impl Session {
                     me.status.lock().unwrap().state = "done";
                 }
                 Err(e) => {
+                    note(&format!(
+                        "CleanSweep: scan ended after {} s: {e}",
+                        began.elapsed().as_secs()
+                    ));
                     let mut s = me.status.lock().unwrap();
                     (s.state, s.error) = ("error", e);
                 }
             }
         });
         true
+    }
+
+    /// Ends the scan at the next file, or sooner in a big one.
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
     }
 
     pub fn status(&self) -> Value {
@@ -194,7 +234,8 @@ impl Session {
         Ok(
             json!({"root": s.root.to_string_lossy(), "files": s.files.len(), "folders": s.folders.len(), "sets": sets,
                   "exact_sets": exact, "similar_sets": s.groups.len() - exact, "exact_copies": copies,
-                  "exact_bytes": bytes}),
+                  "exact_bytes": bytes,
+                  "slow": s.slow.iter().map(|p| name(p)).collect::<Vec<_>>()}),
         )
     }
 
@@ -303,10 +344,12 @@ impl Session {
         };
         let mut failed = None;
         for f in others {
+            let began = std::time::Instant::now();
             let how = if !dry {
                 match remove_copy(&s.root, &s.files[f], self.use_bin) {
                     Ok(h) => h,
                     Err(e) => {
+                        note(&format!("CleanSweep: a copy couldn't be moved: {e}"));
                         failed = Some(format!("{} couldn't be moved: {e}", s.rel(f)));
                         break;
                     }
@@ -320,14 +363,21 @@ impl Session {
                 (Removed::Recycled, true) => "would go to the Recycle Bin".to_string(),
                 (Removed::Recycled, false) => "sent to the Recycle Bin".to_string(),
                 (Removed::Moved, true) => {
-                    format!("would go to {TRASH_NAME} (this drive has no Recycle Bin)")
+                    format!("would go to {TRASH_NAME} (the Recycle Bin can't keep it)")
                 }
                 (Removed::Moved, false) => {
-                    format!("moved to {TRASH_NAME} (this drive has no Recycle Bin)")
+                    format!("moved to {TRASH_NAME} (the Recycle Bin can't keep it)")
                 }
             };
             out.lines
                 .push(format!("{} {place}  (kept {kept})", s.rel(f)));
+            if !dry {
+                note(&format!(
+                    "CleanSweep: copy of {} removed ({how:?}) in {:.1} s",
+                    activity::size(s.meta[f].size),
+                    began.elapsed().as_secs_f32()
+                ));
+            }
             out.moved += 1;
             out.freed += s.meta[f].size;
             out.recycled += (how == Removed::Recycled) as usize;

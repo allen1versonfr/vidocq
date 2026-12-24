@@ -40,6 +40,10 @@ On the History page, open Backup to save a copy of everything or bring one back.
 
 Instagram is checked directly against its public profile page. A match requires metadata for the exact username. Login walls and pages without enough evidence are reported as unavailable or indeterminate.
 
+## Copy log
+
+Settings has a **Copy log** button, and so does CleanSweep while it scans. It copies what Vidocq did, step by step: pages opened, sites that gave no answer and why, browser windows, slow files, and moments when the window froze. Paste it where you ask for help. The log is `%LOCALAPPDATA%\Vidocq\log.txt`, never leaves your computer by itself, and starts over with its newest lines at 2 MB. Who or what you looked up is left out. Names of photos and videos that took long are in it.
+
 ## App health
 
 Open App health under More tools to check Sherlock startup, native engine availability, the local history connection, and the latest search's network outcomes. The page samples CPU and resident memory for Vidocq and its child processes once per second. Peak memory sums process resident working sets and may count shared pages more than once. New benchmarks record peak resource use; the latest local report is summarized there.
@@ -250,7 +254,7 @@ Pages whose preview contains the number or address come first. The others are li
 
 ## Sites that block the check
 
-Some sites, such as VSCO, Instagram, Reddit and LinkedIn, only answer a real visitor. Under "Couldn't check", press **Check in a window**. The page opens in the same kind of temporary browser window that the web search uses. If the site asks whether you are a person, answer it there: Vidocq never answers for you. It then reads the public page and adds the account, with its name, bio and picture, to the results. The usual accuracy rules still apply, including the check with a made-up name.
+Some sites, such as VSCO, Instagram, Reddit and LinkedIn, only answer a real visitor. Under "Couldn't check", press **Check in a window**. The page opens in the same kind of temporary browser window that the web search uses. If the site asks whether you are a person, wait a few seconds: a second, normal window opens, because some sites never accept an answer in a window that a program controls. Answer there and close that window. Vidocq never answers for you. It then reads the public page and adds the account, with its name, bio and picture, to the results. The usual accuracy rules still apply, including the check with a made-up name.
 
 LinkedIn often asks visitors to sign in, and Threads does so for names that don't exist. Vidocq then says that it couldn't check.
 
@@ -302,7 +306,7 @@ The VSCO page has a **Save all photos** button, and a VSCO match in the results 
 
 Choose the folder that holds your subfolders and press **Scan**. It finds identical files and, with **Look-alikes too**, also crops, smaller copies, rotated photos, watermarks and shortened videos. In **Review each set** you choose which copy stays. **Merge identical ones automatically** keeps the copy in the oldest subfolder and never touches look-alikes. The copy that stays gets the earliest date of all its copies.
 
-**Dry run** is on when Vidocq starts, so nothing is removed until you switch it off. Extra copies go to the Recycle Bin. On a drive without one they go to a `_duplicates` folder instead. A file that changed after the scan is never removed.
+**Dry run** is on when Vidocq starts, so nothing is removed until you switch it off. Extra copies go to the Recycle Bin. On a drive without one, or when a file is too big for it, they go to a `_duplicates` folder instead. A video that takes more than 2 minutes to read is only checked for identical copies, and CleanSweep says so. A file that changed after the scan is never removed.
 
 **Leave subfolders alone…** lists the subfolders. Ticked ones, with everything inside them, are not opened, compared or changed. The choice is remembered.
 

@@ -712,11 +712,15 @@ impl UpdatePanel {
             }
             // Being offline at startup is normal and needs no message.
             Outcome::Checked(Err(error)) => {
+                crate::app_log::note(format!("Looking for an update failed: {error}"));
                 if work != (Work::Checking { quiet: true }) {
                     self.status = error;
                 }
             }
-            Outcome::Prepared(Err(error), _) => self.failed = Some(error),
+            Outcome::Prepared(Err(error), _) => {
+                crate::app_log::note(format!("The update failed: {error}"));
+                self.failed = Some(error);
+            }
             Outcome::Prepared(Ok(()), older) => {
                 if older {
                     // Otherwise the next start would offer the version just left.

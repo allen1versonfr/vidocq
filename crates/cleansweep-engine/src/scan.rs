@@ -7,7 +7,7 @@
 
 use crate::cache::Cache;
 use crate::meta::{self, Meta};
-use crate::{decode, par_progress, photos, videos, Progress};
+use crate::{activity, decode, par_progress, photos, videos, Progress};
 use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -56,6 +56,8 @@ pub struct Scan {
     pub owner: Vec<usize>,
     pub folders: Vec<Folder>,
     pub groups: Vec<Group>,
+    /// Videos that took too long to compare with others. Identical copies of them are still found.
+    pub slow: Vec<PathBuf>,
 }
 
 pub fn wanted(p: &Path, all_files: bool) -> bool {
@@ -157,7 +159,9 @@ fn collect(
 }
 
 /// SHA-256 of the file, or of its first `limit` bytes (rounded up to whole megabytes, as the Python version did).
-fn file_hash(path: &Path, limit: Option<u64>) -> std::io::Result<String> {
+/// `checkpoint` is called now and then, and may end the scan.
+fn file_hash(path: &Path, limit: Option<u64>, checkpoint: &dyn Fn()) -> std::io::Result<String> {
+    let work = activity::working("Comparing every byte", path);
     let mut f = File::open(path)?;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
@@ -172,18 +176,25 @@ fn file_hash(path: &Path, limit: Option<u64>) -> std::io::Result<String> {
         }
         h.update(&buf[..n]);
         read += n as u64;
+        work.read(read);
+        checkpoint();
         if n < buf.len() || limit.is_some_and(|l| read >= l) {
             return Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect());
         }
     }
 }
 
-fn cached_hash(path: &Path, limit: Option<u64>, cache: Option<&Cache>) -> std::io::Result<String> {
+fn cached_hash(
+    path: &Path,
+    limit: Option<u64>,
+    cache: Option<&Cache>,
+    checkpoint: &dyn Fn(),
+) -> std::io::Result<String> {
     let kind = limit.map_or("shaall".to_string(), |l| format!("sha{l}"));
     if let Some(h) = cache.and_then(|c| String::from_utf8(c.get(path, &kind)?).ok()) {
         return Ok(h);
     }
-    let h = file_hash(path, limit)?;
+    let h = file_hash(path, limit, checkpoint)?;
     if let Some(c) = cache {
         c.put(path, &kind, h.as_bytes());
     }
@@ -219,10 +230,12 @@ fn find_exact(
         .map(|i| Some(meta[*i].size).filter(|s| *s > 0))
         .collect();
     let same_size = split(all, sizes);
-    par_progress(progress, "Comparing identical files", &same_size, |g| {
+    let stage = "Comparing identical files";
+    par_progress(progress, stage, &same_size, |g| {
+        let checkpoint = || progress(stage, 0, same_size.len());
         let hashes = |g: &[usize], limit| {
             g.iter()
-                .map(|i| cached_hash(&files[*i], limit, cache).ok())
+                .map(|i| cached_hash(&files[*i], limit, cache, &checkpoint).ok())
                 .collect()
         };
         split(g.clone(), hashes(g, Some(64 * 1024)))
@@ -355,6 +368,24 @@ impl Scan {
     }
 }
 
+/// Files that are only in an online storage are downloaded when they are read, which looks like being stuck.
+#[cfg(windows)]
+fn note_files_elsewhere(all: &[(usize, PathBuf)]) {
+    use std::os::windows::fs::MetadataExt;
+    const OFFLINE: u32 = 0x1000;
+    const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+    let elsewhere = all
+        .iter()
+        .filter_map(|(_, p)| std::fs::metadata(p).ok())
+        .filter(|m| m.file_attributes() & (OFFLINE | RECALL_ON_DATA_ACCESS) != 0)
+        .count();
+    if elsewhere > 0 {
+        activity::note(&format!(
+            "CleanSweep: {elsewhere} files are only online, so Windows downloads them first"
+        ));
+    }
+}
+
 pub fn scan(
     root: &Path,
     all_files: bool,
@@ -370,6 +401,7 @@ pub fn scan(
         owner: vec![],
         folders: vec![],
         groups: vec![],
+        slow: vec![],
     };
     let listed = collect(root, all_files, skip)?;
     let all: Vec<(usize, PathBuf)> = listed
@@ -377,6 +409,8 @@ pub fn scan(
         .enumerate()
         .flat_map(|(n, (_, fs))| fs.iter().map(move |f| (n, f.clone())))
         .collect();
+    #[cfg(windows)]
+    note_files_elsewhere(&all);
     let metas = par_progress(progress, "Reading metadata", &all, |(_, p)| {
         if let Some(m) = cache.and_then(|c| c.get_json::<Meta>(p, "meta1")) {
             return Some(m);
@@ -475,6 +509,7 @@ pub fn scan(
                     .into_iter()
                     .for_each(|c| s.meta[c].picture_pixels = Some(px));
             }
+            s.slow = v.slow.iter().map(|f| s.files[*f].clone()).collect();
             for (small, big, share) in v.crops {
                 let px = (s.meta[big].pixels() as f64 * share) as u64;
                 same(small)

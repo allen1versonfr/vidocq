@@ -220,6 +220,7 @@ fn video_meta(path: &Path, m: &mut Meta) -> Option<()> {
 }
 
 pub fn read(path: &Path) -> std::io::Result<Meta> {
+    let _work = crate::activity::working("Reading size and dates", path);
     let st = std::fs::metadata(path)?;
     let kind = if is_image(path) {
         "image"

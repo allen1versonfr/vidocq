@@ -12,10 +12,12 @@ use std::{
 };
 
 use eframe::egui;
-use engine::{decode, scan, session::Session};
+use engine::{activity, decode, scan, session::Session};
 use serde_json::{Value, json};
 
-use super::{cleansweep_folders::LeftAlone, cleansweep_viewer as viewer, decoders, dialogs};
+use super::{
+    app_log, cleansweep_folders::LeftAlone, cleansweep_viewer as viewer, decoders, dialogs,
+};
 
 const PREVIEW: usize = 420;
 const CARD: f32 = 278.0;
@@ -102,6 +104,16 @@ fn set_state(set: &Value, dry: bool) -> &'static str {
         None if set["live"] != true => "Done",
         None => "",
     }
+}
+
+/// The file that keeps CleanSweep busy, once it takes a while.
+fn show_file(ui: &mut egui::Ui) {
+    if let Some(now) = activity::now().first()
+        && now.time > Duration::from_secs(2)
+    {
+        ui.label(app_log::describe(now));
+    }
+    ui.ctx().request_repaint_after(Duration::from_millis(500));
 }
 
 fn is_open(set: &Value) -> bool {
@@ -488,6 +500,18 @@ impl CleanSweepPage {
         if !self.problem.is_empty() {
             ui.colored_label(danger_color(ui), &self.problem);
         }
+        if self.running.is_some() {
+            show_file(ui);
+        }
+        let slow = list(&self.overview, "slow");
+        if !slow.is_empty() && matches!(self.view, View::Nothing | View::Sets | View::Summary) {
+            let names: Vec<_> = slow.iter().filter_map(Value::as_str).collect();
+            ui.label(format!(
+                "{} took too long to read, so Vidocq only looked for identical copies of them, not for similar ones.",
+                plural(slow.len() as u64, "video", "videos")
+            ))
+            .on_hover_text(names.join("\n"));
+        }
         ui.separator();
         match self.view {
             View::Welcome => show_welcome(ui, self.licenses.as_deref()),
@@ -600,7 +624,15 @@ impl CleanSweepPage {
         if total > 0 {
             ui.label(format!("{done} of {total}"));
         }
-        ui.weak("You can use the other pages while this runs.");
+        show_file(ui);
+        ui.weak("You can use the other pages while this runs. Big files take longer.");
+        ui.add_space(6.0);
+        if self.preparing.is_none() && ui.button("Stop").clicked() {
+            self.session.stop();
+        }
+        ui.add_space(6.0);
+        ui.label("Stuck? Press this and paste it where you ask for help:");
+        app_log::show(ui);
     }
 
     fn show_review(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {

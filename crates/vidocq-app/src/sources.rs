@@ -1,6 +1,9 @@
 //! What lookups in public sources have in common.
 
-use std::{io::Read, time::Duration};
+use std::{
+    io::Read,
+    time::{Duration, Instant},
+};
 
 use reqwest::{
     blocking::{Client, RequestBuilder},
@@ -9,7 +12,10 @@ use reqwest::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::web::{self, Hit};
+use crate::{
+    app_log,
+    web::{self, Hit},
+};
 
 pub const WIKIDATA: &str = "Wikidata";
 pub const STREET_MAP: &str = "OpenStreetMap";
@@ -123,6 +129,22 @@ pub fn client() -> Result<Client, String> {
 }
 
 pub fn fetch(request: RequestBuilder) -> Result<Value, String> {
+    let host = request
+        .try_clone()
+        .and_then(|request| request.build().ok())
+        .map(|request| request.url().host_str().unwrap_or_default().to_owned())
+        .unwrap_or_default();
+    let began = Instant::now();
+    let answer = ask(request);
+    app_log::note(format!(
+        "Asked {host}: {}, {:.1} s",
+        answer.as_ref().err().map_or("answered", String::as_str),
+        began.elapsed().as_secs_f32()
+    ));
+    answer
+}
+
+fn ask(request: RequestBuilder) -> Result<Value, String> {
     let response = request.send().map_err(|error| {
         if error.is_timeout() {
             "It took too long to answer"

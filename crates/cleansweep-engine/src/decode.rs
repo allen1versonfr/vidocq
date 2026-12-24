@@ -12,7 +12,9 @@ use std::io::Read;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 static FOLDER: OnceLock<PathBuf> = OnceLock::new();
 
@@ -253,6 +255,7 @@ fn read_jpeg(path: &Path, side: Option<usize>, rgb: bool) -> Option<Img> {
 
 /// The photo as stored. With `side`, a JPEG may be decoded at 1/2, 1/4 or 1/8 size, at least about `side` pixels.
 fn open(path: &Path, side: Option<usize>, rgb: bool) -> Option<Img> {
+    let _work = crate::activity::working("Reading the photo", path);
     let b = head(path)?;
     let img = if b.starts_with(&[0xff, 0xd8]) {
         read_jpeg(path, side, rgb)?
@@ -512,6 +515,35 @@ impl Video {
     /// Goes to `t` seconds.
     pub fn seek(&mut self, t: f64) {
         self.set(POS_MSEC, t * 1000.0);
+    }
+    /// Passes over frames until the one at `t` seconds is next. False when that takes longer than `most`, or can't
+    /// be done; then it has to be jumped to. Phones film at an uneven rate, where a jump lands on another frame than
+    /// counting does. `even` turns false then, and this must not be used on the video any more.
+    pub fn read_on(&mut self, t: f64, most: Duration, stop: &AtomicBool, even: &mut bool) -> bool {
+        let (began, fps) = (Instant::now(), self.rate());
+        let wanted = (t * fps + 0.5).floor();
+        let mut before: Option<f64> = None;
+        loop {
+            // The number of the frame that comes next, by the clock of the video.
+            let Some(next) = self.at().map(|at| at * fps + 1.0) else {
+                return false;
+            };
+            if before.is_some_and(|before| (next - before - 1.0).abs() > 0.2) {
+                *even = false;
+                return false;
+            }
+            before = Some(next);
+            if next >= wanted - 0.5 {
+                return next <= wanted + 0.5;
+            }
+            if began.elapsed() > most || stop.load(Ordering::Relaxed) || !self.skip() {
+                return false;
+            }
+        }
+    }
+    /// The next frame in gray.
+    pub fn gray(&mut self) -> Option<Img> {
+        self.next(true)
     }
     /// The grayscale frame at `t` seconds.
     pub fn gray_at(&mut self, t: f64) -> Option<Img> {

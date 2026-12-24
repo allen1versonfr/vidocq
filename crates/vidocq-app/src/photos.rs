@@ -19,7 +19,7 @@ use regex::Regex;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use crate::{clock, gallery, report, web::Window};
+use crate::{app_log, clock, gallery, report, web::Window};
 
 /// Enough for nearly every profile, and it keeps a mistake from filling the disk.
 const MOST: usize = 3_000;
@@ -135,6 +135,23 @@ pub fn start(
     })
 }
 
+fn write_down(step: &Step) {
+    match step {
+        Step::NeedsPerson => app_log::note("Saving: the site asks whether a person is there"),
+        Step::NeedsLogin => app_log::note("Saving: waiting for the login"),
+        Step::Found(count) => app_log::note(format!("Saving: {count} found so far")),
+        Step::Saved(..) => {}
+        Step::Again(count) => app_log::note(format!("Saving: {count} once more")),
+        Step::Done(Ok(summary)) => {
+            app_log::note(format!("Saving done: {}", summary.describe("files")));
+            for missed in summary.missed.iter().take(20) {
+                app_log::note(format!("Not saved: {}", missed.why));
+            }
+        }
+        Step::Done(Err(problem)) => app_log::note(format!("Saving ended: {problem}")),
+    }
+}
+
 /// Runs the work in the background. It is given the signs to stop and to look no further.
 pub fn run(
     repaint: impl Fn() + Send + 'static,
@@ -148,6 +165,7 @@ pub fn run(
     let (stop, done) = (Arc::clone(&cancel), Arc::clone(&enough));
     thread::spawn(move || {
         let tell = |step| {
+            write_down(&step);
             let _ = sender.send(step);
             repaint();
         };

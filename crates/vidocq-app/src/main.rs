@@ -4,6 +4,7 @@ mod account_evidence;
 mod address;
 mod address_lookup;
 mod address_page;
+mod app_log;
 mod association;
 mod benchmark;
 mod bitcoin_page;
@@ -420,7 +421,7 @@ fn smoke(report: &Path) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Page {
     Search,
     Results,
@@ -503,6 +504,8 @@ struct App {
     status: String,
     /// What is wrong with the search form, shown next to its button.
     problem: String,
+    /// The page the log knows about.
+    seen: Option<Page>,
     /// New searches are filed here.
     case: Option<i64>,
     library: library::LibraryPanel,
@@ -575,6 +578,7 @@ impl App {
             db: db.ok(),
             status,
             problem: String::new(),
+            seen: None,
             case: None,
             library: library::LibraryPanel::default(),
             site_check: site_check::SiteCheckPanel::default(),
@@ -882,7 +886,7 @@ impl App {
         let record = self.results.record();
         let target = Target::Existing(record);
         self.launch(ctx, vec![job], String::new(), target, Filed::default());
-        self.status = "A browser window is opening. If the site asks whether you are a person, answer it there. It closes by itself.".into();
+        self.status = "A browser window is opening. If the site asks whether you are a person, wait for the second window, answer it there, then close that window.".into();
     }
 
     /// Looks up one account that a matched profile links to.
@@ -925,6 +929,7 @@ impl App {
         let (sender, message) = mpsc::channel();
         let repaint = ctx.clone();
         let planned = jobs.iter().map(investigation::planned_checks).sum();
+        app_log::note(format!("Search started: {engine}, {planned} checks"));
         let thread_jobs = jobs.clone();
         let thread = thread::spawn(move || {
             let result = investigation::run(&thread_jobs, &thread_cancel, false, &|output| {
@@ -972,6 +977,10 @@ impl App {
         let task = self.task.take().unwrap();
         self.people.refresh();
         let _ = task.thread.join();
+        match &result {
+            Ok(outcome) => investigation::write_down(outcome, task.started.elapsed()),
+            Err(error) => app_log::note(format!("Search ended: {error}")),
+        }
         self.diagnostics.record(
             &task.engine,
             task.started.elapsed(),
@@ -1148,6 +1157,11 @@ impl Drop for App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        let _drawing = app_log::drawing(menu::name(self.page));
+        if self.seen != Some(self.page) {
+            self.seen = Some(self.page);
+            app_log::note(format!("Page: {}", menu::name(self.page)));
+        }
         self.receive();
         if let Err(error) = self.results.poll_web(self.db.as_ref()) {
             self.status = error;
@@ -1346,6 +1360,11 @@ impl App {
                 self.menu.show_setting(ui);
                 let busy = self.busy();
                 self.updates.show(ui, busy);
+                ui.separator();
+                ui.heading("Something not working?");
+                ui.label("Press the button right after it goes wrong, then paste it where you ask for help. It says what Vidocq did, step by step.");
+                app_log::show(ui);
+                ui.weak("It stays on your computer until you paste it somewhere. Who you looked up is left out, but names of photos and videos that made trouble are in it.");
             }
             Page::Diagnostics => self
                 .diagnostics
@@ -1761,6 +1780,8 @@ fn main() -> eframe::Result {
     } else {
         None
     };
+    let data = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
+    app_log::start(data.map(|folder| folder.join("Vidocq")).as_deref());
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1040.0, 780.0])
