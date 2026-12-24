@@ -25,9 +25,10 @@ const LABELS: [(&str, &str); 4] = [
     ("likely", "Probably them"),
     ("ruled_out", "Not them"),
 ];
-pub const FACTS: [(&str, &str); 4] = [
+pub const FACTS: [(&str, &str); 5] = [
     ("display_name", "Name"),
     ("location", "Says they are in"),
+    ("email", "Email"),
     ("joined", "Joined"),
     ("account_id", "Account ID"),
 ];

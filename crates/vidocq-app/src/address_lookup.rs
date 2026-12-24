@@ -445,7 +445,7 @@ pub fn examine(place: Place) -> Report {
     }
 }
 
-/// Organizations connected to the building today. People (Q5) are left out on purpose.
+/// Organizations and people connected to the building today.
 fn wikidata(client: &Client, items: &[String]) -> Result<Vec<Owner>, String> {
     let items: Vec<_> = items.iter().map(|id| format!("wd:{id}")).collect();
     let query = format!(
@@ -454,7 +454,6 @@ fn wikidata(client: &Client, items: &[String]) -> Result<Vec<Owner>, String> {
          (p:P127 ps:P127 \"owner\") (p:P137 ps:P137 \"operator\") (p:P466 ps:P466 \"tenant\") }} \
          ?item ?property ?fact. ?fact ?value ?who. MINUS {{ ?fact pq:P582 [] }} \
          MINUS {{ ?fact wikibase:rank wikibase:DeprecatedRank }} \
-         MINUS {{ ?who wdt:P31 wd:Q5 }} \
          SERVICE wikibase:label {{ bd:serviceParam wikibase:language \
          \"en,mul,es,fr,de,pt,it,nl,pl,ru,ja,zh,ar\". }} }} LIMIT 100",
         items.join(" ")
@@ -550,16 +549,19 @@ fn read_companies(answer: &Value, place: &Place) -> Result<(Vec<Owner>, bool), S
         .filter_map(|record| {
             let entity = &record["attributes"]["entity"];
             let name = text(&entity["legalName"], "name");
-            // A one-person business carries a private person's name and often their home.
-            if name.is_empty() || text(entity, "category") == "SOLE_PROPRIETOR" {
+            if name.is_empty() {
                 return None;
             }
+            let what = match text(entity, "category") {
+                "SOLE_PROPRIETOR" => "one-person business",
+                _ => "company",
+            };
             let about = match (
                 here(&entity["headquartersAddress"]),
                 here(&entity["legalAddress"]),
             ) {
-                (true, _) => "company with its main office here",
-                (false, true) => "company registered here",
+                (true, _) => format!("{what} with its main office here"),
+                (false, true) => format!("{what} registered here"),
                 _ => return None,
             };
             let closed = if text(entity, "status") == "INACTIVE" {
@@ -698,7 +700,7 @@ mod tests {
     }
 
     #[test]
-    fn only_companies_at_the_address_are_listed_and_no_private_people() {
+    fn only_businesses_at_the_address_are_listed() {
         let place = read_places(&json!([result(
             "",
             1,
@@ -720,15 +722,16 @@ mod tests {
             company("C", "70 Fifth Avenue", "SOLE_PROPRIETOR"),
             company("D", "70 Fifth Avenue", "GENERAL")]});
         let (owners, cut) = read_companies(&answer, &place).unwrap();
-        assert_eq!(owners.len(), 1);
+        assert_eq!(owners.len(), 2);
         assert_eq!(owners[0].name, "Fixture A");
+        assert!(owners[1].about.starts_with("one-person business"));
         assert!(cut);
         // The same town in the same state may have several postal codes.
         let place = Place {
             region_code: "US-XX".into(),
             ..place
         };
-        assert_eq!(read_companies(&answer, &place).unwrap().0.len(), 2);
+        assert_eq!(read_companies(&answer, &place).unwrap().0.len(), 3);
         assert!(read_companies(&json!({"errors":[]}), &place).is_err());
     }
 

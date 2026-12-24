@@ -14,6 +14,6 @@ The original rebuild plan places additional discovery features in Phase 12, Cont
 | People | Supported grouping and repeat checks (v0.32.0) | Improve hints for accounts that may belong together. The user always decides. |
 | Street-address evaluation | Lookup of buildings, businesses and organizations in public sources (v0.33.0), local comparison of two addresses (v0.13.0) | Measure how often the sources name the right organization, and add official sources for more countries. |
 
-Street-address evaluation requires a separate supplementary dataset of synthetic, controlled, or authorized addresses, tests for ambiguity and false associations, and a review of results before enabling the capability. Looking up an address sends it to the public sources named in the README. Residents of private addresses are not named. Address evidence alone does not establish a person's identity.
+Street-address evaluation requires a separate supplementary dataset of synthetic, controlled, or authorized addresses, tests for ambiguity and false associations, and a review of results before enabling the capability. Looking up an address sends it to the public sources named in the README. The sources do not list residents of private addresses, but pages from the web search may. Address evidence alone does not establish a person's identity.
 
 The permanent ground-truth dataset must remain unchanged. Scoring and expected answers stay separate from discovery requests. Every new capability needs regression tests, a measured baseline, and a rollback path before release.

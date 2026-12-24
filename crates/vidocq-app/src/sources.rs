@@ -38,7 +38,7 @@ pub struct Listing {
     pub cut: Vec<String>,
     /// Sources that ever answered.
     pub known: Vec<String>,
-    /// Pages of the web search, and how many people finders were left out.
+    /// Pages of the web search, and how many people finders versions before 0.41 left out.
     pub web: Vec<Hit>,
     pub web_hidden: usize,
     /// What is different from the lookup before, or nothing on the first one.

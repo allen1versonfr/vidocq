@@ -1,12 +1,8 @@
 //! The "Real name" page: public profiles and pages that may belong to a person.
 
-use std::{
-    collections::HashSet,
-    sync::{LazyLock, mpsc::TryRecvError},
-};
+use std::{collections::HashSet, sync::mpsc::TryRecvError};
 
 use eframe::egui;
-use regex::Regex;
 use reqwest::Url;
 
 use crate::{
@@ -23,14 +19,6 @@ const PROFILE_SITES: [&str; 6] = [
     "tiktok.com",
     "github.com",
 ];
-
-/// A house number and a street. Vidocq doesn't show where people live.
-static HOME: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?i)\b\d{1,6}[a-z]?\s+(?:[\p{L}\d.'-]+\s+){1,4}(?:street|st|avenue|ave|road|rd|drive|dr|lane|ln|court|ct|boulevard|blvd|place|pl|way|terrace|ter|circle|cir|close|crescent)\b\.?",
-    )
-    .expect("fixed pattern")
-});
 
 fn words(text: &str) -> Vec<String> {
     text.to_lowercase()
@@ -102,6 +90,8 @@ struct Match {
     hit: Hit,
     /// The site and username, when the page is a profile.
     account: Option<(String, String)>,
+    /// A site that lists people with their address, age and family.
+    finder: bool,
     detail: bool,
 }
 
@@ -111,17 +101,14 @@ struct Answer {
     matches: Vec<Match>,
     /// Pages that don't show the whole name.
     others: Vec<Hit>,
-    /// Pages of sites that list private people.
-    hidden: usize,
     seen: HashSet<String>,
     /// Why there may be more than this.
     problem: Option<String>,
 }
 
 impl Answer {
-    fn add(&mut self, found: web::Found) {
-        self.hidden += found.hidden;
-        for mut hit in found.hits {
+    fn add(&mut self, hits: Vec<Hit>) {
+        for hit in hits {
             let account = Url::parse(&hit.url)
                 .ok()
                 .and_then(|url| sites::recognize(&url))
@@ -134,11 +121,9 @@ impl Answer {
                 continue;
             }
             let text = format!("{} {}", hit.title, hit.text);
-            for shown in [&mut hit.title, &mut hit.text] {
-                *shown = HOME.replace_all(shown, "[address left out]").into_owned();
-            }
             if self.person.named_in(&text) {
                 self.matches.push(Match {
+                    finder: web::is_people_finder(&hit.url),
                     hit,
                     account,
                     detail: self.person.detail_in(&text),
@@ -281,16 +266,22 @@ fn show_answer(ui: &mut egui::Ui, answer: &Answer, searching: bool) -> Option<St
         ui.heading(format!("Nothing found for {}", answer.person.name));
         ui.label("Check the spelling, or try it without the city or job. Many people can't be found this way.");
     }
-    let (profiles, pages): (Vec<_>, Vec<_>) = answer
-        .matches
-        .iter()
-        .partition(|found| found.account.is_some());
-    for (title, list) in [("Profiles", profiles), ("Other pages", pages)] {
+    let (finders, rest): (Vec<_>, Vec<_>) = answer.matches.iter().partition(|found| found.finder);
+    let (profiles, pages): (Vec<_>, Vec<_>) =
+        rest.into_iter().partition(|found| found.account.is_some());
+    for (title, list) in [
+        ("Profiles", profiles),
+        ("Other pages", pages),
+        ("People finders", finders),
+    ] {
         if list.is_empty() {
             continue;
         }
         ui.add_space(6.0);
         ui.strong(format!("{title} ({})", list.len()));
+        if list[0].finder {
+            ui.weak("These sites are often out of date and mix up people with the same name.");
+        }
         for found in list {
             ui.group(|ui| {
                 ui.set_width(ui.available_width());
@@ -327,15 +318,6 @@ fn show_answer(ui: &mut egui::Ui, answer: &Answer, searching: bool) -> Option<St
             super::caution_color(ui),
             format!("The search didn't finish, so there may be more. {problem}."),
         );
-    }
-    if answer.hidden > 0 {
-        ui.weak(format!(
-            "Left out: {} from sites that list where private people live.",
-            match answer.hidden {
-                1 => "1 page".to_owned(),
-                count => format!("{count} pages"),
-            }
-        ));
     }
     ui.weak("This list is not saved.");
     wanted
@@ -374,7 +356,7 @@ mod tests {
     }
 
     #[test]
-    fn answers_are_sorted_without_doubles_or_home_addresses() {
+    fn answers_are_sorted_without_doubles_and_nothing_is_left_out() {
         let hit = |title: &str, url: &str, text: &str| Hit {
             title: title.into(),
             url: url.into(),
@@ -385,31 +367,25 @@ mod tests {
             person: person("Sarah Miller", "Denver"),
             ..Answer::default()
         };
-        answer.add(web::Found {
-            hits: vec![
-                hit(
-                    "Sarah Miller",
-                    "https://example.org/a",
-                    "Lives at 12 Old Oak Street, Boulder",
-                ),
-                hit("Tom Miller", "https://example.org/b", ""),
-            ],
-            hidden: 1,
-        });
-        answer.add(web::Found {
-            hits: vec![
-                hit("Sarah Miller", "https://example.org/a/", ""),
-                hit(
-                    "Sarah Miller",
-                    "https://github.com/sarahm",
-                    "Coder in Denver",
-                ),
-                hit("Sarah Miller", "https://github.com/SarahM/", ""),
-            ],
-            hidden: 0,
-        });
-        assert_eq!(answer.matches.len(), 2);
-        assert_eq!((answer.others.len(), answer.hidden), (1, 1));
+        answer.add(vec![
+            hit(
+                "Sarah Miller",
+                "https://example.org/a",
+                "Lives at 12 Old Oak Street, Boulder",
+            ),
+            hit("Tom Miller", "https://example.org/b", ""),
+            hit("Sarah Miller, 34", "https://www.whitepages.com/x", ""),
+        ]);
+        answer.add(vec![
+            hit("Sarah Miller", "https://example.org/a/", ""),
+            hit(
+                "Sarah Miller",
+                "https://github.com/sarahm",
+                "Coder in Denver",
+            ),
+            hit("Sarah Miller", "https://github.com/SarahM/", ""),
+        ]);
+        assert_eq!((answer.matches.len(), answer.others.len()), (3, 1));
         assert_eq!(
             answer.matches[0].account,
             Some(("GitHub".into(), "sarahm".into()))
@@ -417,8 +393,9 @@ mod tests {
         assert!(answer.matches[0].detail);
         assert_eq!(
             answer.matches[1].hit.text,
-            "Lives at [address left out], Boulder"
+            "Lives at 12 Old Oak Street, Boulder"
         );
+        assert!(answer.matches[2].finder && !answer.matches[1].finder);
     }
 
     #[test]

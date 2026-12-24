@@ -39,19 +39,12 @@ pub struct Hit {
     pub exact: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Found {
-    pub hits: Vec<Hit>,
-    /// Pages of people finders, which are left out.
-    pub hidden: usize,
-}
-
 pub enum Step {
     /// The search page asks whether a person is there.
     NeedsPerson,
     /// What one of several searches found, while the next one starts.
-    Part(Found),
-    Done(Result<Found, String>),
+    Part(Vec<Hit>),
+    Done(Result<Vec<Hit>, String>),
 }
 
 /// A search that is under way. Dropping it closes the window.
@@ -81,9 +74,9 @@ pub fn start_all(queries: Vec<String>, repaint: impl Fn() + Send + 'static) -> S
             repaint();
         };
         let found = search_all(&queries, &stop, &|| tell(Step::NeedsPerson), &|hits| {
-            tell(Step::Part(leave_out_people_finders(hits)));
+            tell(Step::Part(hits));
         });
-        tell(Step::Done(found.map(leave_out_people_finders)));
+        tell(Step::Done(found));
     });
     Search { steps, cancel }
 }
@@ -133,7 +126,7 @@ const PEOPLE_FINDERS: [&str; 41] = [
     "zabasearch.com",
 ];
 
-fn is_people_finder(url: &str) -> bool {
+pub fn is_people_finder(url: &str) -> bool {
     let Ok(url) = reqwest::Url::parse(url) else {
         return false;
     };
@@ -142,18 +135,6 @@ fn is_people_finder(url: &str) -> bool {
         host.strip_suffix(site)
             .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
     })
-}
-
-fn leave_out_people_finders(hits: Vec<Hit>) -> Found {
-    let all = hits.len();
-    let hits: Vec<_> = hits
-        .into_iter()
-        .filter(|hit| !is_people_finder(&hit.url))
-        .collect();
-    Found {
-        hidden: all - hits.len(),
-        hits,
-    }
 }
 
 /// Edge comes with every Windows 10 and 11 computer. Chrome is the second choice.
@@ -744,19 +725,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn people_finders_are_left_out_and_counted() {
-        let hit = |url: &str| Hit {
-            title: "Fixture".into(),
-            url: url.into(),
-            ..Hit::default()
-        };
-        let found = leave_out_people_finders(vec![
-            hit("https://www.whitepages.com/phone/1"),
-            hit("https://spokeo.com/x"),
-            hit("https://notspokeo.com/x"),
-            hit("https://example.org/?from=whitepages.com"),
-        ]);
-        assert_eq!((found.hits.len(), found.hidden), (2, 2));
+    fn people_finders_are_recognized() {
+        for finder in ["https://www.whitepages.com/phone/1", "https://spokeo.com/x"] {
+            assert!(is_people_finder(finder), "{finder}");
+        }
+        for other in [
+            "https://notspokeo.com/x",
+            "https://example.org/?from=whitepages.com",
+        ] {
+            assert!(!is_people_finder(other), "{other}");
+        }
     }
 
     #[test]
