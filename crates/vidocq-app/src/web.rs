@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
-        Arc,
+        Arc, Mutex, MutexGuard, TryLockError,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -171,6 +171,22 @@ impl Drop for Search {
     }
 }
 
+/// Several lookups can start together. One window at a time is less confusing, and search
+/// engines trust it more.
+fn wait_for_turn(cancel: &AtomicBool) -> Result<MutexGuard<'static, ()>, String> {
+    static TURN: Mutex<()> = Mutex::new(());
+    loop {
+        match TURN.try_lock() {
+            Ok(turn) => return Ok(turn),
+            Err(TryLockError::Poisoned(turn)) => return Ok(turn.into_inner()),
+            Err(TryLockError::WouldBlock) if cancel.load(Ordering::Relaxed) => {
+                return Err(SKIPPED.into());
+            }
+            Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(100)),
+        }
+    }
+}
+
 /// Asks one question after another in the same window.
 pub fn start(questions: Vec<Question>, repaint: impl Fn() + Send + 'static) -> Search {
     let (sender, steps) = mpsc::channel();
@@ -181,12 +197,14 @@ pub fn start(questions: Vec<Question>, repaint: impl Fn() + Send + 'static) -> S
             let _ = sender.send(step);
             repaint();
         };
-        let done = search_all(
-            &questions,
-            &stop,
-            &|| tell(Step::NeedsPerson),
-            &|engine, found| tell(Step::Part(engine, found)),
-        );
+        let done = wait_for_turn(&stop).and_then(|_turn| {
+            search_all(
+                &questions,
+                &stop,
+                &|| tell(Step::NeedsPerson),
+                &|engine, found| tell(Step::Part(engine, found)),
+            )
+        });
         tell(Step::Done(done));
     });
     Search { steps, cancel }

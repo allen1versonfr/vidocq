@@ -11,6 +11,7 @@ use crate::{
     clock,
     history::Kind,
     lookup::{self, Card},
+    search_box::Glance,
     sources::Listing,
     web::Hit,
 };
@@ -133,6 +134,24 @@ impl AddressPage {
             repaint.request_repaint();
         });
         self.running = Some(receiver);
+    }
+
+    /// Looks up an address that was typed into the search box, and files it in a case.
+    pub fn find(&mut self, ctx: &egui::Context, address: String, case: Option<i64>) {
+        self.input = address;
+        self.look_up(ctx);
+        self.card.file_in = case;
+    }
+
+    pub fn glance(&self) -> Glance {
+        let mut glance = self.card.glance(&self.input, self.busy());
+        if !self.choices.is_empty() {
+            glance.text = format!(
+                "The map knows {} places like this. Open it and pick the right one.",
+                self.choices.len()
+            );
+        }
+        glance
     }
 
     fn look_up(&mut self, ctx: &egui::Context) {

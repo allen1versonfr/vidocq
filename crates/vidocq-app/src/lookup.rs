@@ -12,6 +12,7 @@ use crate::{
     address_lookup,
     history::{self, Kind, Lookup},
     library, people, phone_lookup, report,
+    search_box::{self, Glance},
     sources::Listing,
     web::{self, Findings, Hit},
 };
@@ -223,6 +224,8 @@ pub struct Card<R> {
     found: Option<Findings>,
     /// The other sources are done.
     done: bool,
+    /// The case this goes into as soon as it is saved.
+    pub file_in: Option<i64>,
 }
 
 impl<R> Default for Card<R> {
@@ -240,6 +243,7 @@ impl<R> Default for Card<R> {
             needs_person: false,
             found: None,
             done: false,
+            file_in: None,
         }
     }
 }
@@ -247,6 +251,7 @@ impl<R> Default for Card<R> {
 impl<R: Report> Card<R> {
     /// Shows a lookup that is still running.
     pub fn begin(&mut self, database: Option<&Connection>, report: R) {
+        let case = self.file_in;
         *self = Self::default();
         // An earlier lookup stays as it is until the new one is done.
         match database.map(|database| saved(database, R::KIND, report.name())) {
@@ -265,6 +270,11 @@ impl<R: Report> Card<R> {
             }
             None => self.report = Some(report),
         }
+        if let (Some(database), Some(id), Some(_)) = (database, self.saved, case)
+            && let Err(error) = history::set_lookup_case(database, R::KIND, id, case)
+        {
+            self.problem = error.to_string();
+        }
         self.find_mentions(database);
     }
 
@@ -273,6 +283,48 @@ impl<R: Report> Card<R> {
         let questions = web::questions(queries);
         self.found = Some(Findings::default());
         self.web = Some(web::start(questions, move || repaint.request_repaint()));
+    }
+
+    /// What was found so far, in one line. `typed` is used until there is a report.
+    pub fn glance(&self, typed: &str, busy: bool) -> Glance {
+        let kind = match R::KIND {
+            Kind::Phone => "Phone number",
+            Kind::Address => "Address",
+        };
+        let Some(report) = &self.report else {
+            return Glance {
+                title: format!("{kind}: {typed}"),
+                text: self.problem.clone(),
+                busy,
+            };
+        };
+        let listing = report.listing();
+        let hits = self
+            .found
+            .as_ref()
+            .map_or(&listing.web, |found| &found.hits);
+        let exact = hits.iter().filter(|hit| hit.exact).count();
+        let mut found: Vec<_> = listing
+            .owners
+            .iter()
+            .take(3)
+            .map(|owner| owner.name.clone())
+            .collect();
+        found.extend(search_box::count(
+            exact,
+            "web page shows it",
+            "web pages show it",
+        ));
+        let text = match found.is_empty() {
+            false => format!("{}.", found.join(" · ")),
+            true if busy => String::new(),
+            true => "Nothing found that clearly shows it.".into(),
+        };
+        Glance {
+            title: report.title(),
+            text,
+            busy,
+        }
     }
 
     pub fn searching(&self) -> bool {

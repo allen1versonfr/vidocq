@@ -50,6 +50,7 @@ mod profile_details;
 mod reliability;
 mod report;
 mod results;
+mod search_box;
 mod site_check;
 mod sites;
 mod sound;
@@ -77,6 +78,7 @@ use std::{
 use eframe::egui;
 use history::Filed;
 use rusqlite::Connection;
+use search_box::What;
 use serde_json::{Value, json};
 use vidocq_core::{
     EngineSource, ProfileMatch, SearchRequest, normalize_discoveries, normalize_username,
@@ -481,6 +483,12 @@ struct Task {
 struct App {
     page: Page,
     names: String,
+    /// What the user says is in the search box. Vidocq works it out otherwise.
+    what: Option<What>,
+    /// Looked up together with the accounts on the Results page, or instead of them.
+    along: Vec<What>,
+    /// Whether the last search was also about accounts.
+    accounts: bool,
     engine: Engine,
     also_sherlock: bool,
     include_variants: bool,
@@ -551,6 +559,9 @@ impl App {
         Self {
             page,
             names: String::new(),
+            what: None,
+            along: Vec::new(),
+            accounts: true,
             engine: Engine::Native,
             also_sherlock: false,
             include_variants: false,
@@ -595,13 +606,100 @@ impl App {
         }
     }
 
+    /// Looks up whatever is in the search box, everywhere it fits.
     fn start(&mut self, ctx: &egui::Context) {
         self.problem.clear();
-        let usernames = match read_names(&self.names) {
-            Ok(usernames) => usernames,
+        let plan = match search_box::plan(&self.names, self.what, self.phone.region()) {
+            Ok(plan) => plan,
             Err(problem) => {
                 self.problem = problem;
                 return;
+            }
+        };
+        let accounts = !plan.usernames.is_empty();
+        if accounts && !self.search_accounts(ctx, &plan.usernames.join("\n")) {
+            return;
+        }
+        for (what, text) in &plan.others {
+            self.look_up(ctx, *what, text.clone());
+        }
+        self.what = None;
+        self.accounts = accounts;
+        self.along = plan.others.iter().map(|(what, _)| *what).collect();
+        self.page = match (accounts, self.along.as_slice()) {
+            // Only one thing to show, so go right there.
+            (false, [what]) => page_of(*what),
+            _ => Page::Results,
+        };
+    }
+
+    fn look_up(&mut self, ctx: &egui::Context, what: What, text: String) {
+        match what {
+            What::Username => {}
+            What::Name => self.name.open(ctx, &text),
+            What::Phone => self.phone.find(ctx, self.db.as_ref(), text, self.case),
+            What::Email => self.email.open(ctx, text),
+            What::Address => self.address.find(ctx, text, self.case),
+            What::Website => self.website.open(ctx, text),
+            What::Car => self.car.open(ctx, text),
+            What::Bitcoin => self.bitcoin.open(ctx, text),
+        }
+    }
+
+    /// Goes to the search box with a username that another page found.
+    fn suggest(&mut self, username: String) {
+        self.names = username;
+        self.what = Some(What::Username);
+        self.page = Page::Search;
+    }
+
+    /// One line for everything that was looked up besides accounts.
+    fn show_along(&mut self, ui: &mut egui::Ui) {
+        if self.along.is_empty() {
+            return;
+        }
+        ui.heading("What Vidocq found");
+        for what in self.along.clone() {
+            let glance = match what {
+                What::Username => continue,
+                What::Name => self.name.glance(),
+                What::Phone => self.phone.glance(),
+                What::Email => self.email.glance(),
+                What::Address => self.address.glance(),
+                What::Website => self.website.glance(),
+                What::Car => self.car.glance(),
+                What::Bitcoin => self.bitcoin.glance(),
+            };
+            ui.group(|ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(glance.title);
+                    if ui.button("See everything").clicked() {
+                        self.page = page_of(what);
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    if glance.busy {
+                        ui.spinner();
+                        ui.label("Still looking.");
+                    }
+                    ui.label(glance.text);
+                });
+            });
+        }
+        if self.accounts && self.along.contains(&What::Email) {
+            ui.label("The accounts below use the name from the email. It can also be somebody else with the same name.");
+        }
+        ui.add_space(6.0);
+    }
+
+    /// Asks the sites who uses these names. Says no when the settings don't allow it.
+    fn search_accounts(&mut self, ctx: &egui::Context, names: &str) -> bool {
+        let usernames = match read_names(names) {
+            Ok(usernames) => usernames,
+            Err(problem) => {
+                self.problem = problem;
+                return false;
             }
         };
         let engines = self.engines();
@@ -609,14 +707,14 @@ impl App {
             .iter()
             .any(|&engine| self.platforms.selected(engine).is_empty())
         {
-            self.problem = "Tick at least one site under More options.".into();
-            return;
+            self.problem = "Tick at least one site under More options for usernames.".into();
+            return false;
         }
         let calibration = match self.calibration(&engines) {
             Ok(calibration) => calibration,
             Err(error) => {
                 self.problem = error;
-                return;
+                return false;
             }
         };
         let jobs = engines
@@ -648,7 +746,6 @@ impl App {
             self.status = error;
         }
         self.results.search_web(ctx, self.db.as_ref(), &usernames);
-        self.page = Page::Results;
         self.launch(
             ctx,
             jobs,
@@ -659,6 +756,7 @@ impl App {
                 person: None,
             },
         );
+        true
     }
 
     fn engines(&self) -> Vec<Engine> {
@@ -716,6 +814,12 @@ impl App {
         self.launch(ctx, jobs, query, Target::Repeat(record), filed);
     }
 
+    /// The Results page is about accounts alone again.
+    fn only_accounts(&mut self) {
+        self.along.clear();
+        self.accounts = true;
+    }
+
     /// Checks every username and account of a person.
     fn check_person(
         &mut self,
@@ -757,6 +861,7 @@ impl App {
             case: None,
             person: Some(person.id),
         };
+        self.only_accounts();
         self.launch(ctx, jobs, person.name, Target::Repeat(last), filed);
     }
 
@@ -926,6 +1031,19 @@ impl App {
     }
 }
 
+fn page_of(what: What) -> Page {
+    match what {
+        What::Username => Page::Results,
+        What::Name => Page::Name,
+        What::Phone => Page::Phone,
+        What::Email => Page::Email,
+        What::Address => Page::Address,
+        What::Website => Page::Website,
+        What::Car => Page::Car,
+        What::Bitcoin => Page::Bitcoin,
+    }
+}
+
 /// The account that a pasted profile link belongs to.
 fn linked_account(text: &str) -> Option<(&'static sites::Site, String)> {
     let mut url = if text.contains("://") {
@@ -1035,6 +1153,7 @@ impl eframe::App for App {
             self.status = error;
         }
         self.name.poll();
+        self.email.poll();
         self.phone.poll(self.db.as_ref());
         self.address.poll(ctx, self.db.as_ref());
         self.vsco.poll(ctx, self.db.as_ref());
@@ -1114,6 +1233,10 @@ impl App {
         match self.page {
             Page::Search => self.show_search(ctx, ui),
             Page::Results => {
+                self.show_along(ui);
+                if !self.accounts {
+                    return;
+                }
                 let busy = self.task.is_some();
                 match self
                     .results
@@ -1123,16 +1246,13 @@ impl App {
                     Some(results::Action::Repeat) => self.ask_again(ctx, true),
                     Some(results::Action::Follow(trail)) => match trail {
                         leads::Trail::Account(lead) => self.follow(ctx, lead),
-                        leads::Trail::Name(name) => {
-                            self.names = name;
-                            self.page = Page::Search;
-                        }
+                        leads::Trail::Name(name) => self.suggest(name),
                         leads::Trail::Website(host) => {
                             self.website.open(ctx, host);
                             self.page = Page::Website;
                         }
                         leads::Trail::Email(address) => {
-                            self.email.open(address);
+                            self.email.open(ctx, address);
                             self.page = Page::Email;
                         }
                     },
@@ -1196,14 +1316,12 @@ impl App {
             Page::CleanSweep => self.cleansweep.show(ctx, ui),
             Page::Email => {
                 if let Some(name) = self.email.show(ui) {
-                    self.names = name;
-                    self.page = Page::Search;
+                    self.suggest(name);
                 }
             }
             Page::Name => {
                 if let Some(name) = self.name.show(ui) {
-                    self.names = name;
-                    self.page = Page::Search;
+                    self.suggest(name);
                 }
             }
             Page::OldPages => self.old_pages.show(ui),
@@ -1240,7 +1358,10 @@ impl App {
             return;
         };
         match self.results.open(db, id) {
-            Ok(()) => self.page = Page::Results,
+            Ok(()) => {
+                self.only_accounts();
+                self.page = Page::Results;
+            }
             Err(error) => self.status = error,
         }
     }
@@ -1303,11 +1424,11 @@ impl App {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.heading("Who are you looking for?");
-                ui.label("Type a username. Vidocq asks lots of websites if someone there uses it.");
+                ui.heading("What do you want to look up?");
+                ui.label("Type anything: a username, a name, a phone number, an email, an address or a website. Vidocq works out what it is and looks everywhere it can.");
                 let field = ui.add(
                     egui::TextEdit::multiline(&mut self.names)
-                        .hint_text("For example: alex_smith99")
+                        .hint_text("For example: alex_smith99 or 202-555-0100")
                         .font(egui::FontId::proportional(18.0))
                         .desired_rows(2)
                         .desired_width(460.0)
@@ -1320,7 +1441,9 @@ impl App {
                     && ui.input(|input| {
                         input.key_pressed(egui::Key::Enter) && !input.modifiers.shift
                     });
-                let ready = self.task.is_none();
+                let accounts = self.show_guess(ui);
+                // Only one search for accounts can run at a time.
+                let ready = !accounts || self.task.is_none();
                 let button = egui::Button::new(egui::RichText::new("Search").size(18.0).strong())
                     .min_size(egui::vec2(130.0, 36.0));
                 let clicked = ui.add_enabled(ready, button).clicked();
@@ -1331,16 +1454,54 @@ impl App {
                     ui.colored_label(ui.visuals().error_fg_color, &self.problem);
                 }
                 ui.label(
-                    "You can also paste a profile link. For several people, press Shift+Enter \
-                     and put each name on its own line.",
+                    "You can also paste a profile link. For several things at once, press \
+                     Shift+Enter and put each on its own line.",
                 );
                 self.show_case_choice(ui);
                 ui.add_space(8.0);
-                ui.collapsing("More options", |ui| self.show_options(ui));
+                ui.collapsing("More options for usernames", |ui| self.show_options(ui));
                 if ready && (clicked || enter) {
                     self.start(ctx);
                 }
             });
+    }
+
+    /// Says what the text in the search box is taken for, and lets the user correct it.
+    /// Returns whether accounts would be searched.
+    fn show_guess(&mut self, ui: &mut egui::Ui) -> bool {
+        if self.names.trim().is_empty() {
+            self.what = None;
+            return true;
+        }
+        let plan = search_box::plan(&self.names, self.what, self.phone.region());
+        if let Ok(plan) = &plan {
+            ui.label(format!("Vidocq will look for {}.", plan.describe()));
+        }
+        ui.horizontal(|ui| {
+            ui.label("Not right? It is a:");
+            egui::ComboBox::from_id_salt("what")
+                .width(220.0)
+                .height(320.0)
+                .selected_text(self.what.map_or("Let Vidocq work it out", What::label))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.what, None, "Let Vidocq work it out");
+                    for what in What::ALL {
+                        ui.selectable_value(&mut self.what, Some(what), what.label());
+                    }
+                });
+        });
+        let phone = |plan: &search_box::Plan| {
+            plan.others.iter().any(|(what, text)| {
+                *what == What::Phone && !text.trim_start().starts_with(['+', '0'])
+            })
+        };
+        if plan.as_ref().is_ok_and(phone) || self.what == Some(What::Phone) {
+            ui.horizontal(|ui| {
+                ui.label("Country of the phone number:");
+                self.phone.choose_country(ui);
+            });
+        }
+        plan.is_ok_and(|plan| !plan.usernames.is_empty())
     }
 
     fn show_case_choice(&mut self, ui: &mut egui::Ui) {

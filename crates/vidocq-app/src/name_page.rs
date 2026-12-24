@@ -6,7 +6,9 @@ use eframe::egui;
 use reqwest::Url;
 
 use crate::{
-    lookup, sites,
+    lookup,
+    search_box::{self, Glance},
+    sites,
     web::{self, Hit},
 };
 
@@ -165,6 +167,32 @@ impl NamePage {
                 });
             }
             Err(problem) => self.problem = problem,
+        }
+    }
+
+    /// Looks up a name that was typed into the search box, such as "Jane Doe, Boston".
+    pub fn open(&mut self, ctx: &egui::Context, text: &str) {
+        let (name, detail) = search_box::split_person(text);
+        (self.name, self.detail) = (name.to_owned(), detail.to_owned());
+        self.start(ctx);
+    }
+
+    pub fn glance(&self) -> Glance {
+        let matches = self
+            .answer
+            .as_ref()
+            .map_or(0, |answer| answer.matches.len());
+        let busy = self.search.is_some();
+        let text = match search_box::count(matches, "possible match", "possible matches") {
+            _ if !self.problem.is_empty() => self.problem.clone(),
+            Some(text) => format!("{text} on the web."),
+            None if busy => String::new(),
+            None => "No page was found with this name.".into(),
+        };
+        Glance {
+            title: format!("Real name: {}", self.name),
+            text,
+            busy,
         }
     }
 

@@ -224,6 +224,10 @@ Open BeReal and Venmo links under More tools to validate the syntax of a supplie
 
 Open Schools and groups under More tools to record college/university or sorority information from voluntarily supplied evidence. Enter an organization, relationship, dated source reference and reviewer assessment. Records can be removed or explicitly saved as local JSON to a new path. Check a supplied affiliation claim compares the organization and role against the records and highlights conflicting reviewer assessments. Assessment is user-provided. The app does not query membership listings or identify an individual's affiliations.
 
+## The search box
+
+The box on the Search page takes anything: a username, profile link, real name, phone number, email, address, website, VIN or Bitcoin address. Under the box Vidocq says what it takes the text for. If that is wrong, choose the right kind from the list next to it, which is also the way to look up a license plate. A phone number, address and so on opens on its own page. When there are several things to look up, the Results page lists them with a line about each and **See everything**. An email is also searched as a username and as a website, except for big mailbox companies such as Gmail and for shared names such as info@. Names like alex.me are looked up both as a website and as a username. Several usernames can be searched at once, but only one of each other kind.
+
 ## Phone numbers
 
 Open Phone number and type a number the way it is usually written. Spaces, dashes, brackets, `00`, `011`, `tel:` links and extensions are accepted. Choose the country when the number has no country code.
@@ -260,7 +264,7 @@ Type a first and last name, and a city, job or school if you know it. Vidocq ask
 
 ## Email
 
-Tells whether an address belongs to a website that gives out throwaway addresses, using a list inside the app, see [crates/vidocq-app/data](crates/vidocq-app/data/README.md). Nothing is sent. An address that is not on the list can still be fake. A button searches for the part before the @ as a username.
+Searches the web for pages that show the address, see Web search. Also tells whether it belongs to a website that gives out throwaway addresses, using a list inside the app, see [crates/vidocq-app/data](crates/vidocq-app/data/README.md). The web pages are not saved. An address that is not on the list can still be fake. A button searches for the part before the @ as a username.
 
 ## Website
 

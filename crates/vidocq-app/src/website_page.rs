@@ -16,6 +16,7 @@ use crate::{
     clock,
     job::Job,
     lookup,
+    search_box::Glance,
     sources::{self, text},
 };
 
@@ -476,6 +477,11 @@ pub enum Next {
     OldPages(String),
 }
 
+/// The name of a website, if the text can be one.
+pub fn domain(input: &str) -> Option<String> {
+    read_name(input).ok()
+}
+
 #[derive(Default)]
 pub struct WebsitePage {
     input: String,
@@ -497,6 +503,34 @@ impl WebsitePage {
                 self.job.start(ctx, move || look_up(&name));
             }
             Err(problem) => self.job.fail(problem),
+        }
+    }
+
+    pub fn glance(&mut self) -> Glance {
+        let busy = self.job.busy();
+        let text = match &self.job.answer {
+            Some(Ok(report)) => match &report.registration {
+                Registration::Found(record) => {
+                    let owner = record.owner.as_deref();
+                    let mut text = owner.map_or_else(
+                        || "The owner is hidden.".to_owned(),
+                        |owner| format!("Owner: {owner}."),
+                    );
+                    if let Some(day) = &record.registered {
+                        text += &format!(" Registered since {day}.");
+                    }
+                    text
+                }
+                Registration::Free(_) => "Nobody has registered it.".into(),
+                Registration::Unknown(reason) => format!("Couldn't be checked: {reason}"),
+            },
+            Some(Err(problem)) => problem.clone(),
+            None => String::new(),
+        };
+        Glance {
+            title: format!("Website: {}", self.input),
+            text,
+            busy,
         }
     }
 

@@ -179,6 +179,12 @@ fn is_direction(word: &str) -> bool {
     DIRECTIONS.iter().any(|pair| is_either(word, *pair))
 }
 
+/// Whether an address may be meant, going by a word such as "Ave".
+pub fn is_street_word(word: &str) -> bool {
+    STREET_WORDS.iter().any(|pair| is_either(word, *pair))
+        || STREET_ENDS.iter().any(|end| word.eq_ignore_ascii_case(end))
+}
+
 /// "South Main Street" as "S Main St", or the other way round.
 fn respell(road: &str, long: bool) -> String {
     let parts: Vec<_> = road.split_whitespace().collect();

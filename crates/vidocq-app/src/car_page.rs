@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use crate::{
     job::Job,
+    search_box::Glance,
     sources::{fetch, text},
     website_page::{client, line},
 };
@@ -481,6 +482,18 @@ fn look_up(question: &Question) -> Result<Report, String> {
     Ok(report)
 }
 
+/// Whether this can be a VIN, and whether that is sure.
+pub fn looks_like_vin(input: &str) -> Option<bool> {
+    let Ok(Question::Vin(code)) = read_question(input) else {
+        return None;
+    };
+    // European ones have no check digit, but nearly all end with a number.
+    let numbered = code[13..].bytes().all(|byte| byte.is_ascii_digit());
+    let letters = code.bytes().any(|byte| byte.is_ascii_uppercase());
+    let sure = letters && adds_up(&code);
+    (sure || (letters && numbered)).then_some(sure)
+}
+
 #[derive(Default)]
 pub struct CarPage {
     input: String,
@@ -489,6 +502,40 @@ pub struct CarPage {
 }
 
 impl CarPage {
+    /// Looks up a car that was typed into the search box.
+    pub fn open(&mut self, ctx: &egui::Context, code: String) {
+        self.input = code;
+        self.start(ctx);
+    }
+
+    fn start(&mut self, ctx: &egui::Context) {
+        match read_question(&self.input) {
+            Ok(question) => {
+                self.asked = Some(question.clone());
+                self.job.start(ctx, move || look_up(&question));
+            }
+            Err(problem) => self.job.fail(problem),
+        }
+    }
+
+    pub fn glance(&mut self) -> Glance {
+        let busy = self.job.busy();
+        let text = match &self.job.answer {
+            Some(Ok(report)) => match (report.people.first(), report.facts.is_empty()) {
+                (Some(person), _) => format!("{}: {}", person.role, person.name),
+                (None, false) => "What car it is was found, but not whose.".into(),
+                (None, true) => "Nothing found in the records that answered.".into(),
+            },
+            Some(Err(problem)) => problem.clone(),
+            None => String::new(),
+        };
+        Glance {
+            title: format!("Car: {}", self.input),
+            text,
+            busy,
+        }
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui) {
         let busy = self.job.busy();
         ui.heading("What car is it, and whose?");
@@ -504,13 +551,7 @@ impl CarPage {
             .min_size(egui::vec2(130.0, 36.0));
         go |= ui.add_enabled(!busy, button).clicked();
         if go && !busy {
-            match read_question(&self.input) {
-                Ok(question) => {
-                    self.asked = Some(question.clone());
-                    self.job.start(ui.ctx(), move || look_up(&question));
-                }
-                Err(problem) => self.job.fail(problem),
-            }
+            self.start(ui.ctx());
         }
         ui.weak("Vidocq asks US government records. The owner is not told.");
         if busy {

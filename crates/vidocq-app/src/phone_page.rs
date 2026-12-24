@@ -11,6 +11,7 @@ use crate::{
     lookup::{self, Card},
     phone::{self, Facts},
     phone_lookup::{self, Report},
+    search_box::Glance,
     sources::Listing,
 };
 
@@ -134,6 +135,32 @@ impl Default for PhonePage {
 }
 
 impl PhonePage {
+    pub fn region(&self) -> &'static str {
+        self.region
+    }
+
+    pub fn choose_country(&mut self, ui: &mut egui::Ui) {
+        country_menu(ui, &mut self.region, &mut self.find_country);
+    }
+
+    /// Looks up a number that was typed into the search box, and files it in a case.
+    pub fn find(
+        &mut self,
+        ctx: &egui::Context,
+        database: Option<&Connection>,
+        number: String,
+        case: Option<i64>,
+    ) {
+        self.detach();
+        self.input = number;
+        self.card.file_in = case;
+        self.look_up(ctx, database);
+    }
+
+    pub fn glance(&self) -> Glance {
+        self.card.glance(&self.input, self.busy())
+    }
+
     fn look_up(&mut self, ctx: &egui::Context, database: Option<&Connection>) {
         let facts = match phone::facts(&self.input, self.region) {
             Ok(facts) => facts,

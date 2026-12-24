@@ -15,6 +15,7 @@ use serde_json::Value;
 use crate::{
     clock,
     job::Job,
+    search_box::Glance,
     sources::{self, fetch, text},
     website_page::{client, line},
 };
@@ -283,6 +284,10 @@ fn dollars(prices: &[(i64, f64)], satoshi: i64, time: i64) -> Option<String> {
     Some(format!("about ${text}"))
 }
 
+pub fn is_address(input: &str) -> bool {
+    read_address(input).is_ok()
+}
+
 #[derive(Default)]
 pub struct BitcoinPage {
     input: String,
@@ -291,6 +296,30 @@ pub struct BitcoinPage {
 }
 
 impl BitcoinPage {
+    /// Looks up an address that was typed into the search box.
+    pub fn open(&mut self, ctx: &egui::Context, address: String) {
+        self.input = address;
+        self.start(ctx);
+    }
+
+    pub fn glance(&mut self) -> Glance {
+        let busy = self.job.busy();
+        let text = match &self.job.answer {
+            Some(Ok(report)) => format!(
+                "{} payments, {} on it now.",
+                report.count,
+                bitcoins(report.received - report.sent)
+            ),
+            Some(Err(problem)) => problem.clone(),
+            None => String::new(),
+        };
+        Glance {
+            title: format!("Bitcoin address: {}", self.input),
+            text,
+            busy,
+        }
+    }
+
     fn start(&mut self, ctx: &egui::Context) {
         match read_address(&self.input) {
             Ok(address) => {
