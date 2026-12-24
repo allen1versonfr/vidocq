@@ -64,6 +64,10 @@ Every site was asked once about its example account and a made-up name, with a s
 - None said yes to the made-up name. Sherlock's list had 49 of those.
 - 439 of the 691 are neither in Sherlock nor in Vidocq. Of these, 172 gave the right answer.
 
-Good candidates from those 172: Stack Overflow, PayPal.Me, Revolut, ok.ru, Zhihu, Game Jolt, FACEIT, BandLab, Picsart, W3Schools, iNaturalist, Vivino, Streamlabs, Neocities, Boosty, Steemit and Gettr. Blocked here but worth trying on a normal PC: Etsy, eBay, Quora, Fiverr, Kickstarter, Truth Social, Gab, Beacons, Quizlet and Depop.
+Added to the Rust engine in v0.38.0, with own rules: PayPal.Me, Revolut, eToro, StreamElements, Streamlabs, DonationAlerts, Tinder, LINE, OK.ru, Zhihu, GETTR, Boosty, TwitCasting, BitChute, Steemit, Neocities, Bio Site, Bio Link, mssg.me, FACEIT, Game Jolt, Habbo.es, BandLab, stats.fm, Peerlist, Codementor, iNaturalist, Vivino and Zomato.
+
+Left out: Stack Overflow, because many accounts can share one name there, so a match would not point to one account. Picsart, because it failed a second test.
+
+Blocked here but worth trying on a normal PC: Etsy, eBay, Quora, Fiverr, Kickstarter, Truth Social, Gab, Beacons, Quizlet and Depop.
 
 Copying the list into Vidocq would bring its share-alike license along. The plan is to write own rules for chosen sites and use WhatsMyName only to learn which sites exist.

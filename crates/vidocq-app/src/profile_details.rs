@@ -167,9 +167,16 @@ pub fn picture(site: &Site, body: &str) -> Option<Url> {
     };
     let url = link(&address)?;
     let path = url.path().to_lowercase();
-    let stand_in = ["missing", "default", "no-title", "no-avatar", "noavatar"]
-        .iter()
-        .any(|word| path.contains(word));
+    let stand_in = [
+        "missing",
+        "default",
+        "no-title",
+        "no-avatar",
+        "noavatar",
+        "pplogo",
+    ]
+    .iter()
+    .any(|word| path.contains(word));
     (url.scheme() == "https" && !stand_in).then_some(url)
 }
 
@@ -312,6 +319,18 @@ pub fn from_html(platform: &str, html: &str) -> Option<ProfileDetails> {
         "Venmo" => title.rsplit_once(" | @").map(|(name, _)| name),
         "Snapchat" => title.strip_suffix(" on Snapchat"),
         "LinkedIn" => title.strip_suffix(" | LinkedIn"),
+        "PayPal.Me" => title
+            .strip_prefix("Pay ")
+            .and_then(|name| name.strip_suffix(" using PayPal.Me")),
+        "Tinder" => title.split(" (@").next().filter(|name| *name != title),
+        "OK.ru" => title.strip_suffix(" | OK.RU"),
+        "Zomato" => title.strip_suffix(" | Zomato"),
+        "Neocities" => title.strip_prefix("Neocities - "),
+        "Bio Site" => title.strip_suffix(" — Bio Sites"),
+        "Peerlist" => title.strip_suffix(" • Peerlist"),
+        "Codementor" => title.rsplit_once(" - ").map(|(name, _)| name),
+        // Every page has the same title.
+        "LINE" => None,
         "Twitch" => title.strip_suffix(" - Twitch"),
         "YouTube" => title.strip_suffix(" - YouTube").or(Some(title.as_str())),
         _ => Some(title.as_str()),
