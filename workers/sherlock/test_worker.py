@@ -1,13 +1,16 @@
 import unittest
 from concurrent.futures import Future
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import requests
 
+import sherlock_project
 from sherlock_project.result import QueryStatus
+from sherlock_project.sites import SitesInformation
 
-from worker import check_site, classify, instagram_check, instagram_outcome, profile_redirect_outcome, request_timeout, search
+from worker import REMOVED, check_site, classify, instagram_check, instagram_outcome, profile_redirect_outcome, request_timeout, search, execute
 
 
 def response(code, html="", location=None):
@@ -126,6 +129,14 @@ class InstagramTests(unittest.TestCase):
         instagram = next(check for check in result["checks"] if check["platform"] == "Instagram")
         self.assertEqual(instagram["probe"], "instagram_public_page")
         self.assertEqual(result["unavailable"], 1)
+
+    def test_removed_sites_are_real_names_and_stay_away(self):
+        catalog = Path(sherlock_project.__file__).parent / "resources" / "data.json"
+        known = {site.name for site in SitesInformation(str(catalog), honor_exclusions=False)}
+        self.assertEqual(REMOVED - known, set())
+        offered = set(execute({"health": True})["platforms"])
+        self.assertEqual(offered & REMOVED, set())
+        self.assertTrue({"GitHub", "GitLab", "Instagram"} <= offered)
 
     def test_blocked_and_missing_pages_are_distinct(self):
         self.assertEqual(instagram_outcome(response(403), "example"), "blocked")

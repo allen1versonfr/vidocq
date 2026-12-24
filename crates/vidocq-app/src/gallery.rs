@@ -5,7 +5,7 @@ use reqwest::Url;
 use serde_json::Value;
 
 /// Part of the address the page gets its list from.
-pub const LIST: &str = "/medias/profile";
+pub const LIST: &[&str] = &["/medias/profile"];
 const STATE: &str = "window.__PRELOADED_STATE__ =";
 
 #[derive(Debug, PartialEq, Eq)]

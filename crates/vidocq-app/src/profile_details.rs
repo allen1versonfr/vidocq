@@ -6,7 +6,7 @@ use vidocq_core::ProfileDetails;
 
 use crate::{
     clock,
-    sites::{JoinedFormat, Site},
+    sites::{JoinedFormat, Kind, Site},
 };
 
 const TEXT_LIMIT: usize = 500;
@@ -108,6 +108,7 @@ fn joined(value: &Value) -> Option<String> {
 fn joined_unix(value: &Value, per_second: i64) -> Option<String> {
     value
         .as_i64()
+        .or_else(|| value.as_f64().map(|time| time as i64))
         .or_else(|| value.as_str()?.parse().ok())
         .map(|time| time / per_second)
         .filter(|seconds| (1..=32_503_680_000).contains(seconds))
@@ -125,9 +126,23 @@ fn finish(mut details: ProfileDetails) -> Option<ProfileDetails> {
     (details != ProfileDetails::default()).then_some(details)
 }
 
+/// A field of the feed itself, not of something published in it.
+pub fn feed_field(feed: &str, name: &str) -> Option<String> {
+    let head = feed.split("<item").next()?;
+    let (_, rest) = head.split_once(&format!("<{name}>"))?;
+    let value = rest.split_once(&format!("</{name}>"))?.0.trim();
+    let value = value
+        .strip_prefix("<![CDATA[")
+        .and_then(|value| value.strip_suffix("]]>"))
+        .unwrap_or(value);
+    plain(value)
+}
+
 /// The address of the profile picture, unless it is a site's stand-in image.
 pub fn picture(site: &Site, body: &str) -> Option<Url> {
-    let address = if site.html() {
+    let address = if site.kind == Kind::Feed {
+        feed_field(body, "url")?
+    } else if site.html() {
         let tiktok = regex::Regex::new(r#""avatarLarger":("[^"]+")"#).unwrap();
         match tiktok.captures(body) {
             Some(found) if site.name == "TikTok" => serde_json::from_str(&found[1]).ok()?,
@@ -152,9 +167,16 @@ pub fn picture(site: &Site, body: &str) -> Option<Url> {
     };
     let url = link(&address)?;
     let path = url.path().to_lowercase();
-    let stand_in = ["missing", "default", "no-title", "no-avatar", "noavatar"]
-        .iter()
-        .any(|word| path.contains(word));
+    let stand_in = [
+        "missing",
+        "default",
+        "no-title",
+        "no-avatar",
+        "noavatar",
+        "pplogo",
+    ]
+    .iter()
+    .any(|word| path.contains(word));
     (url.scheme() == "https" && !stand_in).then_some(url)
 }
 
@@ -218,6 +240,7 @@ pub fn from_json(site: &Site, body: &Value) -> Option<ProfileDetails> {
         },
         // Last.fm writes "None" when no country is set.
         location: joined_text(&paths.location, ", ").filter(|place| place != "None"),
+        email: string(at("/email")).filter(|email| email.contains('@')),
         joined: match paths.joined_format {
             JoinedFormat::Text => joined(at(&paths.joined)),
             JoinedFormat::Unix => joined_unix(at(&paths.joined), 1),
@@ -229,7 +252,38 @@ pub fn from_json(site: &Site, body: &Value) -> Option<ProfileDetails> {
 
 /// Fields from a public profile page.
 pub fn from_html(platform: &str, html: &str) -> Option<ProfileDetails> {
+    if matches!(platform, "Medium" | "Letterboxd") {
+        let title = feed_field(html, "title")?;
+        let name = match platform {
+            "Medium" => title
+                .strip_prefix("Stories by ")
+                .and_then(|name| name.strip_suffix(" on Medium")),
+            _ => title.strip_prefix("Letterboxd - "),
+        };
+        return finish(ProfileDetails {
+            display_name: name.and_then(text),
+            ..Default::default()
+        });
+    }
     let document = scraper::Html::parse_document(html);
+    if platform == "Linktree" {
+        let selector = scraper::Selector::parse("script#__NEXT_DATA__").unwrap();
+        let data: Value =
+            serde_json::from_str(&document.select(&selector).next()?.inner_html()).ok()?;
+        let page = &data["props"]["pageProps"];
+        return finish(ProfileDetails {
+            account_id: id(&page["account"]["id"]),
+            display_name: string(&page["account"]["pageTitle"]),
+            bio: string(&page["account"]["description"]),
+            links: [&page["socialLinks"], &page["links"]]
+                .into_iter()
+                .filter_map(Value::as_array)
+                .flatten()
+                .filter_map(|item| item["url"].as_str().and_then(link))
+                .collect(),
+            ..Default::default()
+        });
+    }
     if platform == "TikTok" {
         let selector =
             scraper::Selector::parse("script#__UNIVERSAL_DATA_FOR_REHYDRATION__").unwrap();
@@ -261,6 +315,23 @@ pub fn from_html(platform: &str, html: &str) -> Option<ProfileDetails> {
     // Page titles read "Name (@handle) • Instagram photos and videos", "Name - Twitch" and so on.
     let name = match platform {
         "Instagram" => title.split(" (@").next().filter(|name| *name != title),
+        "Threads" => title.split(" (@").next().filter(|name| *name != title),
+        "Pinterest" => title.rsplit_once(" (").map(|(name, _)| name),
+        "Venmo" => title.rsplit_once(" | @").map(|(name, _)| name),
+        "Snapchat" => title.strip_suffix(" on Snapchat"),
+        "LinkedIn" => title.strip_suffix(" | LinkedIn"),
+        "PayPal.Me" => title
+            .strip_prefix("Pay ")
+            .and_then(|name| name.strip_suffix(" using PayPal.Me")),
+        "Tinder" => title.split(" (@").next().filter(|name| *name != title),
+        "OK.ru" => title.strip_suffix(" | OK.RU"),
+        "Zomato" => title.strip_suffix(" | Zomato"),
+        "Neocities" => title.strip_prefix("Neocities - "),
+        "Bio Site" => title.strip_suffix(" — Bio Sites"),
+        "Peerlist" => title.strip_suffix(" • Peerlist"),
+        "Codementor" => title.rsplit_once(" - ").map(|(name, _)| name),
+        // Every page has the same title.
+        "LINE" => None,
         "Twitch" => title.strip_suffix(" - Twitch"),
         "YouTube" => title.strip_suffix(" - YouTube").or(Some(title.as_str())),
         _ => Some(title.as_str()),
@@ -268,7 +339,7 @@ pub fn from_html(platform: &str, html: &str) -> Option<ProfileDetails> {
     finish(ProfileDetails {
         display_name: name.and_then(text),
         // Instagram and Spotify descriptions are generated page text, not something the user wrote.
-        bio: matches!(platform, "Twitch" | "VSCO" | "YouTube")
+        bio: matches!(platform, "Telegram" | "Twitch" | "VSCO" | "YouTube")
             .then(|| property("og:description"))
             .flatten()
             .and_then(|value| text(&value)),
@@ -288,7 +359,7 @@ mod tests {
             find("GitHub").unwrap(),
             &json!({"id":7,"login":"fixture","name":"Fixture Person","bio":"Line one\nline two",
                 "location":"Nowhere","created_at":"2015-02-03T04:05:06Z","blog":"example.org",
-                "twitter_username":"fixture_x","email":"private@example.org"}),
+                "twitter_username":"fixture_x","email":"fixture@example.org"}),
         )
         .unwrap();
         assert_eq!(details.account_id.as_deref(), Some("7"));
@@ -298,11 +369,7 @@ mod tests {
             details.links.iter().map(Url::as_str).collect::<Vec<_>>(),
             ["https://example.org/", "https://x.com/fixture_x"]
         );
-        assert!(
-            !serde_json::to_string(&details)
-                .unwrap()
-                .contains("private@")
-        );
+        assert_eq!(details.email.as_deref(), Some("fixture@example.org"));
 
         let news = from_json(
             find("Hacker News").unwrap(),

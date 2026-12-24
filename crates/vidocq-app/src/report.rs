@@ -95,7 +95,7 @@ fn push_section(out: &mut String, section: &Section) {
         .filter(|row| row["removed"] != true)
         .cloned()
         .collect();
-    let clues = leads::clues(&rows);
+    let ties = leads::ties(&rows);
     let failed: Vec<_> = section
         .checks
         .iter()
@@ -121,8 +121,8 @@ fn push_section(out: &mut String, section: &Section) {
         }
         *out += "</ul>";
     }
-    for (row, clues) in rows.iter().zip(clues) {
-        push_match(out, row, &clues);
+    for (index, row) in rows.iter().enumerate() {
+        push_match(out, row, ties.sign(index), &ties.clues(index));
     }
     if !failed.is_empty() {
         *out += "<h3>Couldn't be checked</h3><p class=\"soft\">An account may still exist here.\
@@ -208,7 +208,7 @@ fn push_lookup(out: &mut String, lookup: &LookupSection) {
     }
 }
 
-fn push_match(out: &mut String, row: &Value, clues: &[String]) {
+fn push_match(out: &mut String, row: &Value, sign: leads::Sign, clues: &[String]) {
     let (profile, details) = (&row["profile"], &row["profile"]["details"]);
     *out += "<div class=\"card\">";
     let small = text(&profile["picture"], "small");
@@ -243,7 +243,12 @@ fn push_match(out: &mut String, row: &Value, clues: &[String]) {
     }
     if !clues.is_empty() {
         *out += &format!(
-            "<br><b>Hints (not proof):</b> {}",
+            "<br><b>Same person as another account here?</b> {} (a hint, not proof): {}",
+            if sign == leads::Sign::Strong {
+                "Strong sign"
+            } else {
+                "Weak sign"
+            },
             escape(&clues.join(" · "))
         );
     }

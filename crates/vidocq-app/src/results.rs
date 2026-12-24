@@ -15,7 +15,7 @@ use super::{
     dialogs, export,
     history::{self, Filed},
     investigation,
-    leads::{self, Lead},
+    leads::{self, Sign, Ties, Trail},
     library, people, photos, picture, sites,
 };
 
@@ -25,9 +25,10 @@ const LABELS: [(&str, &str); 4] = [
     ("likely", "Probably them"),
     ("ruled_out", "Not them"),
 ];
-pub const FACTS: [(&str, &str); 4] = [
+pub const FACTS: [(&str, &str); 5] = [
     ("display_name", "Name"),
     ("location", "Says they are in"),
+    ("email", "Email"),
     ("joined", "Joined"),
     ("account_id", "Account ID"),
 ];
@@ -84,9 +85,11 @@ pub enum Action {
     Retry,
     /// Run the same search again and show what changed.
     Repeat,
-    Follow(Lead),
+    Follow(Trail),
     /// Check this site and username in a browser window.
     Window(String, String),
+    /// Look for old copies of this profile.
+    OldPages(String),
     /// Open the Search page.
     NewSearch,
 }
@@ -116,8 +119,8 @@ pub struct ResultsPanel {
     edited: Option<Instant>,
     running: Running,
     /// Per row, refreshed when rows or checks change.
-    leads: Vec<Vec<Lead>>,
-    clues: Vec<Vec<String>>,
+    leads: Vec<Vec<Trail>>,
+    ties: Ties,
     stale: bool,
     saving: Option<Saving>,
     saved: Option<SavedPhotos>,
@@ -126,13 +129,28 @@ pub struct ResultsPanel {
 /// Photos of one profile that are being saved.
 pub struct Saving {
     run: photos::Run,
-    site: &'static sites::Site,
+    /// Set when Vidocq can try again by itself.
+    site: Option<&'static sites::Site>,
     username: String,
     line: String,
     looking: bool,
+    /// What is saved, such as "photos".
+    noun: &'static str,
 }
 
 impl Saving {
+    /// `username` is whose photos or posts these are.
+    pub fn new(run: photos::Run, noun: &'static str, username: String) -> Self {
+        Self {
+            run,
+            site: None,
+            username,
+            line: "Opening the profile in a browser window…".into(),
+            looking: true,
+            noun,
+        }
+    }
+
     /// Asks for a folder first. Nothing starts without one.
     pub fn start(ctx: &egui::Context, site: &'static sites::Site, username: &str) -> Option<Self> {
         let title = dialogs::folder_name(&format!("{} - {username}", site.name));
@@ -150,14 +168,12 @@ impl Saving {
         let title = format!("{} - {username}", site.name);
         let page = site.profile(username);
         let repaint = ctx.clone();
+        let run = photos::start(title, page, pattern, folder, move || {
+            repaint.request_repaint();
+        });
         Some(Self {
-            run: photos::start(title, page, pattern, folder, move || {
-                repaint.request_repaint();
-            }),
-            site,
-            username: username.to_owned(),
-            line: "Opening the profile in a browser window…".into(),
-            looking: true,
+            site: Some(site),
+            ..Self::new(run, "photos", username.to_owned())
         })
     }
 }
@@ -165,8 +181,9 @@ impl Saving {
 /// How saving photos ended, with what was missed.
 pub struct SavedPhotos {
     summary: photos::Summary,
-    site: &'static sites::Site,
+    site: Option<&'static sites::Site>,
     username: String,
+    noun: &'static str,
 }
 
 impl SavedPhotos {
@@ -180,16 +197,20 @@ impl SavedPhotos {
                 ui.colored_label(
                     super::caution_color(ui),
                     egui::RichText::new(match summary.missed.len() {
-                        0 => format!("Not every photo of {} was found", self.username),
-                        1 => format!("1 photo of {} is missing", self.username),
-                        count => format!("{count} photos of {} are missing", self.username),
+                        0 => format!("Not all {} of {} were found", self.noun, self.username),
+                        1 => format!(
+                            "1 {} of {} is missing",
+                            self.noun.trim_end_matches('s'),
+                            self.username
+                        ),
+                        count => format!("{count} {} of {} are missing", self.noun, self.username),
                     })
                     .strong(),
                 );
                 if let Some(why) = &summary.unseen {
                     ui.label(format!(
-                        "{} has more photos that Vidocq couldn't see. {why}.",
-                        self.site.name
+                        "There are more {} that Vidocq couldn't see. {why}.",
+                        self.noun
                     ));
                 }
                 egui::ScrollArea::vertical()
@@ -205,10 +226,14 @@ impl SavedPhotos {
                             });
                         }
                     });
-                again = ui
-                    .button("Try the missing ones again")
-                    .on_hover_text("Photos you already have are not saved twice.")
-                    .clicked();
+                if self.site.is_some() {
+                    again = ui
+                        .button("Try the missing ones again")
+                        .on_hover_text("Photos you already have are not saved twice.")
+                        .clicked();
+                } else {
+                    ui.label("Save the same profile in the same folder again to get only the missing ones.");
+                }
             });
         }
         if !summary.videos.is_empty() {
@@ -510,7 +535,7 @@ impl ResultsPanel {
     ) -> Option<Action> {
         if std::mem::take(&mut self.stale) {
             self.leads = leads::suggest(&self.rows, &self.checks);
-            self.clues = leads::clues(&self.rows);
+            self.ties = leads::ties(&self.rows);
         }
         show_saving(ui, &mut self.saving, &mut self.saved, status);
         let mut action = None;
@@ -559,8 +584,9 @@ impl ResultsPanel {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 self.show_changes(ui);
+                self.show_connections(ui);
                 match self.show_matches(ui, database, busy, status) {
-                    Some(lead) => action = Some(Action::Follow(lead)),
+                    Some(wanted) => action = Some(wanted),
                     None => ui.add_space(6.0),
                 }
                 if let Some(wanted) = self.show_unanswered(ui, busy) {
@@ -680,6 +706,51 @@ impl ResultsPanel {
         ui.add_space(6.0);
     }
 
+    /// Which account led to which.
+    fn show_connections(&mut self, ui: &mut egui::Ui) {
+        let steps = self.ties.tree(&self.rows);
+        if steps.is_empty() {
+            return;
+        }
+        let mut wanted = None;
+        egui::CollapsingHeader::new(format!("How these accounts connect ({})", steps.len()))
+            .id_salt("connections")
+            .default_open(steps.len() <= 12)
+            .show(ui, |ui| {
+                ui.weak("These are hints, not proof. Click a name to see only that account.");
+                for step in &steps {
+                    let profile = &self.rows[step.row]["profile"];
+                    ui.horizontal(|ui| {
+                        if step.depth > 0 {
+                            let size = egui::vec2(24.0 * step.depth as f32, 20.0);
+                            let (area, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                            let line = ui.visuals().widgets.noninteractive.fg_stroke;
+                            let corner = egui::pos2(area.right() - 14.0, area.center().y);
+                            let painter = ui.painter();
+                            painter.line_segment([egui::pos2(corner.x, area.top()), corner], line);
+                            painter
+                                .line_segment([corner, egui::pos2(area.right(), corner.y)], line);
+                        }
+                        let name = format!(
+                            "{} / {}",
+                            sites::title(text(profile, "platform")),
+                            text(profile, "username")
+                        );
+                        if ui.link(name).clicked() {
+                            wanted = Some(text(profile, "url").to_owned());
+                        }
+                        if !step.why.is_empty() {
+                            ui.add(egui::Label::new(egui::RichText::new(&step.why).weak()).wrap());
+                        }
+                    });
+                }
+            });
+        if let Some(url) = wanted {
+            self.filter = url;
+        }
+        ui.add_space(6.0);
+    }
+
     fn show_unanswered(&self, ui: &mut egui::Ui, busy: bool) -> Option<Action> {
         if self.checks.is_empty() {
             if !self.rows.is_empty() {
@@ -780,7 +851,7 @@ impl ResultsPanel {
         database: Option<&Connection>,
         busy: bool,
         status: &mut String,
-    ) -> Option<Lead> {
+    ) -> Option<Action> {
         let filter = self.filter.trim().to_lowercase();
         let mut order: Vec<_> = (0..self.rows.len())
             .filter(|&index| {
@@ -797,12 +868,13 @@ impl ResultsPanel {
             });
         }
         let mut edited = false;
-        let mut follow = None;
+        let mut action = None;
         for index in order {
             ui.push_id(index, |ui| {
                 ui.group(|ui| {
                     ui.set_width(ui.available_width());
-                    let clues = self.clues.get(index).map_or(&[][..], Vec::as_slice);
+                    let sign = (self.rows.len() > 1)
+                        .then(|| (self.ties.sign(index), self.ties.clues(index)));
                     let leads = self.leads.get(index).map_or(&[][..], Vec::as_slice);
                     let small = text(&self.rows[index]["profile"]["picture"], "small");
                     let picture = if small.is_empty() {
@@ -822,7 +894,7 @@ impl ResultsPanel {
                             ui.image((picture.id(), egui::vec2(56.0, 56.0)));
                         }
                         ui.vertical(|ui| {
-                            edited |= show_match(ui, &mut self.rows[index], clues);
+                            edited |= show_match(ui, &mut self.rows[index], sign.as_ref());
                             if let Some(database) = database
                                 && let Some(message) = show_proof(ui, database, &self.rows[index])
                             {
@@ -840,9 +912,18 @@ impl ResultsPanel {
                             }
                         });
                     });
-                    show_photos(ui, &self.rows[index]["profile"], &mut self.saving);
+                    ui.horizontal_wrapped(|ui| {
+                        show_photos(ui, &self.rows[index]["profile"], &mut self.saving);
+                        let button = ui.small_button("See old versions").on_hover_text(
+                            "Looks for copies of this profile from earlier, kept by the Wayback Machine.",
+                        );
+                        if button.clicked() {
+                            let link = text(&self.rows[index]["profile"], "url").to_owned();
+                            action = Some(Action::OldPages(link));
+                        }
+                    });
                     if let Some(lead) = show_leads(ui, leads, busy) {
-                        follow = Some(lead);
+                        action = Some(Action::Follow(lead));
                     }
                 });
             });
@@ -850,7 +931,7 @@ impl ResultsPanel {
         if edited {
             self.edited = Some(Instant::now());
         }
-        follow
+        action
     }
 }
 
@@ -887,10 +968,11 @@ pub fn show_saving(
     let Some(current) = saving else {
         if let Some(last) = saved
             && last.show(ui)
+            && let Some(site) = last.site
         {
             status.clear();
             let folder = last.summary.folder.clone();
-            *saving = Saving::run(ui.ctx(), last.site, &last.username, folder);
+            *saving = Saving::run(ui.ctx(), site, &last.username, folder);
         }
         return;
     };
@@ -902,15 +984,19 @@ pub fn show_saving(
             photos::Step::NeedsPerson => {
                 current.line = "Look at the browser window that opened. The site wants to know that you are a person. Answer it there, or press \"That's enough\" to save only the photos found so far.".into();
             }
+            photos::Step::NeedsLogin => {
+                current.line = "Log in in the browser window that opened. Vidocq waits for you and goes on by itself.".into();
+            }
             photos::Step::Found(count) => {
-                current.line = format!("Looking through the page. {count} photos so far…");
+                current.line =
+                    format!("Looking through the page. {count} {} so far…", current.noun);
             }
             photos::Step::Saved(count, all) => {
                 current.looking = false;
-                current.line = format!("Saving photo {count} of {all}…");
+                current.line = format!("Saving {count} of {all}…");
             }
             photos::Step::Again(count) => {
-                current.line = format!("Trying {count} missing photos again…");
+                current.line = format!("Trying {count} missing {} again…", current.noun);
             }
             photos::Step::Done(result) => done = Some(result),
         }
@@ -926,7 +1012,7 @@ pub fn show_saving(
     });
     match done {
         Some(Ok(summary)) => {
-            *status = summary.describe();
+            *status = summary.describe(current.noun);
             if summary.new + summary.already > 0 {
                 dialogs::show(&summary.folder);
             }
@@ -934,30 +1020,49 @@ pub fn show_saving(
                 summary,
                 site: current.site,
                 username: current.username.clone(),
+                noun: current.noun,
             });
             *saving = None;
         }
         Some(Err(problem)) => {
-            *status = format!("The photos could not be saved. {problem}.");
+            *status = format!("The {} could not be saved. {problem}.", current.noun);
             *saving = None;
         }
         None if stop => {
-            *status = "Stopped. Photos that were already saved are still in the folder.".into();
+            *status = "Stopped. Files that were already saved are still in the folder.".into();
             *saving = None;
         }
         None => {}
     }
 }
 
-fn show_leads(ui: &mut egui::Ui, leads: &[Lead], busy: bool) -> Option<Lead> {
+fn show_leads(ui: &mut egui::Ui, leads: &[Trail], busy: bool) -> Option<Trail> {
     let mut follow = None;
     if !leads.is_empty() {
         ui.horizontal_wrapped(|ui| {
-            ui.label("This profile links to another account:");
+            ui.label("This profile mentions:");
             for lead in leads {
-                let button =
-                    egui::Button::new(format!("Look up {} on {}", lead.username, lead.platform));
-                if ui.add_enabled(!busy, button).clicked() {
+                let (label, help) = match lead {
+                    Trail::Account(lead) => (
+                        format!("Look up {} on {}", lead.username, lead.platform),
+                        "It can be another account of the same person, or somebody else.",
+                    ),
+                    Trail::Name(name) => (
+                        format!("Search for {name}"),
+                        "Puts this name in the search box. It can be somebody else.",
+                    ),
+                    Trail::Website(host) => (
+                        format!("Who runs {host}?"),
+                        "Shows who registered this website and when.",
+                    ),
+                    Trail::Email(address) => (
+                        format!("Check {address}"),
+                        "Shows whether this is a throwaway address. Nobody gets an email.",
+                    ),
+                };
+                let ready = !busy || !matches!(lead, Trail::Account(_));
+                let button = ui.add_enabled(ready, egui::Button::new(label));
+                if button.on_hover_text(help).clicked() {
                     follow = Some(lead.clone());
                 }
             }
@@ -993,7 +1098,7 @@ pub fn show_details(ui: &mut egui::Ui, details: &Value) {
     }
 }
 
-fn show_match(ui: &mut egui::Ui, row: &mut Value, clues: &[String]) -> bool {
+fn show_match(ui: &mut egui::Ui, row: &mut Value, sign: Option<&(Sign, Vec<String>)>) -> bool {
     let mut edited = false;
     let profile = &row["profile"];
     let details = &profile["details"];
@@ -1021,8 +1126,32 @@ fn show_match(ui: &mut egui::Ui, row: &mut Value, clues: &[String]) -> bool {
         }
     });
     show_details(ui, details);
-    if !clues.is_empty() {
-        ui.add(egui::Label::new(format!("Hints (not proof): {}", clues.join("  ·  "))).wrap());
+    if let Some((sign, clues)) = sign {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Same person as another account here?");
+            let (label, color, help) = match sign {
+                Sign::Strong => (
+                    "Strong sign",
+                    super::good_color(ui),
+                    "Two accounts link to each other. Only somebody with access to both can do \
+                     that. It can still be partners, friends or a company.",
+                ),
+                Sign::Weak => (
+                    "Weak sign",
+                    super::caution_color(ui),
+                    "Anyone can copy a name, a picture or a bio, or link to somebody else's account.",
+                ),
+                Sign::None => (
+                    "No signs",
+                    ui.visuals().weak_text_color(),
+                    "Only the username matches. Many people can use the same one.",
+                ),
+            };
+            ui.colored_label(color, label).on_hover_text(help);
+            if !clues.is_empty() {
+                ui.add(egui::Label::new(clues.join("  ·  ")).wrap());
+            }
+        });
     }
     if let Some(engines) = row["disputed_by"].as_array() {
         let engines: Vec<_> = engines

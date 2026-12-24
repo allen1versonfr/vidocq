@@ -17,6 +17,11 @@ pub enum Kind {
     Tiktok,
     OpenGraph,
     Youtube,
+    Telegram,
+    /// The feed of what an account publishes.
+    Feed,
+    /// A page that names its account in `page_name`.
+    Page,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -146,6 +151,8 @@ pub struct Site {
     #[serde(default)]
     pub supplemental: bool,
     request: String,
+    /// Sent as JSON where the site only answers posted questions.
+    post: Option<String>,
     profile: String,
     /// Other addresses of the same profile.
     #[serde(default)]
@@ -158,9 +165,20 @@ pub struct Site {
     pub known: String,
     #[serde(default)]
     pub case_sensitive: bool,
+    /// The site only finds names written in small letters.
+    #[serde(default)]
+    lowercase: bool,
     /// Status codes that mean the account does not exist.
     #[serde(default)]
     pub missing_status: Vec<u16>,
+    /// Status codes this site uses to turn visitors away.
+    #[serde(default)]
+    pub refused_status: Vec<u16>,
+    /// Text on an ordinary page that says this account does not exist.
+    missing_text: Option<String>,
+    /// The structured answer can also be read in a browser window.
+    #[serde(default)]
+    window: bool,
     #[serde(default = "body_limit")]
     body_limit_kb: u64,
     /// Media types accepted in addition to the usual one.
@@ -180,6 +198,9 @@ pub struct Site {
     pub id: Option<Id>,
     /// A returned address that must be this profile's.
     profile_url: Option<String>,
+    /// Accepted `og:type` values of a profile page.
+    #[serde(default = "profile_type")]
+    pub page_type: Vec<String>,
     /// Page metadata that must name the account.
     #[serde(default)]
     pub evidence: Vec<String>,
@@ -187,8 +208,16 @@ pub struct Site {
     pub details: DetailPaths,
     /// Addresses of the photos on a profile page, for sites whose photos can be saved.
     pub photos: Option<String>,
+    /// Captures the account a page belongs to.
+    page_name: Option<String>,
     #[serde(skip)]
     username_pattern: Option<Regex>,
+    #[serde(skip)]
+    page_name_pattern: Option<Regex>,
+}
+
+fn profile_type() -> Vec<String> {
+    vec!["profile".into()]
 }
 
 fn body_limit() -> u64 {
@@ -203,6 +232,12 @@ fn parse(text: &str) -> Result<Vec<Site>, String> {
     for site in &mut sites {
         site.username_pattern = site
             .username
+            .as_deref()
+            .map(Regex::new)
+            .transpose()
+            .map_err(|error| error.to_string())?;
+        site.page_name_pattern = site
+            .page_name
             .as_deref()
             .map(Regex::new)
             .transpose()
@@ -224,7 +259,28 @@ pub fn find(name: &str) -> Option<&'static Site> {
 impl Site {
     /// Usernames are restricted to URL-safe characters by `valid`.
     pub fn endpoint(&self, username: &str) -> Url {
+        let username = if self.lowercase {
+            &username.to_ascii_lowercase()
+        } else {
+            username
+        };
         Url::parse(&self.request.replace("{}", username)).expect("site request address")
+    }
+
+    pub fn question(&self, username: &str) -> Option<String> {
+        self.post.as_ref().map(|body| body.replace("{}", username))
+    }
+
+    /// Whether the page names this account and no other.
+    pub fn page_names(&self, username: &str, page: &str) -> bool {
+        self.page_name_pattern.as_ref().is_some_and(|pattern| {
+            let mut names = pattern.captures_iter(page).map(|found| {
+                found
+                    .get(1)
+                    .is_some_and(|name| self.same_name(name.as_str(), username))
+            });
+            names.next() == Some(true) && names.all(|same| same)
+        })
     }
 
     /// The request address for records, also for names that were never requested.
@@ -249,6 +305,17 @@ impl Site {
 
     pub fn html(&self) -> bool {
         self.kind != Kind::Json
+    }
+
+    /// Whether a visit in a browser window can be read.
+    pub fn windowed(&self) -> bool {
+        self.window || (self.html() && self.kind != Kind::Feed)
+    }
+
+    pub fn says_missing(&self, username: &str, page: &str) -> bool {
+        self.missing_text
+            .as_ref()
+            .is_some_and(|text| page.contains(&text.replace("{}", username)))
     }
 
     pub fn body_limit(&self) -> u64 {
@@ -310,7 +377,7 @@ impl Site {
         let identity = self.identity.as_ref().is_none_or(|path| {
             body.pointer(path)
                 .and_then(Value::as_str)
-                .is_some_and(|name| self.same_name(name, username))
+                .is_some_and(|name| self.same_name(name.trim_start_matches('@'), username))
         });
         let id = self.id.as_ref().is_none_or(|id| {
             let Some(value) = body.pointer(&id.path) else {
@@ -353,15 +420,15 @@ impl Site {
             && (self.profile.contains('?') || address.query().is_none())
     }
 
-    fn account_in(&self, url: &Url) -> Option<String> {
+    pub fn account_in(&self, url: &Url) -> Option<String> {
         std::iter::once(&self.profile)
             .chain(&self.aliases)
             .find_map(|template| {
                 let query = template.contains('?');
                 let address = address_key(url, query)?;
-                let template = Url::parse(&template.replace("{}", "USERNAME")).ok()?;
+                let template = Url::parse(&template.replace("{}", PLACE)).ok()?;
                 let template = address_key(&template, query)?;
-                let (prefix, suffix) = template.split_once("USERNAME")?;
+                let (prefix, suffix) = template.split_once(PLACE)?;
                 // Host and fixed path parts are compared without case.
                 let head = address.get(..prefix.len())?;
                 let rest = &address[prefix.len()..];
@@ -376,6 +443,9 @@ impl Site {
             })
     }
 }
+
+/// Stands for the username in an address. Small letters, because host names lose their case.
+const PLACE: &str = "username";
 
 fn address_key(url: &Url, with_query: bool) -> Option<String> {
     let host = url.host_str()?;
@@ -392,9 +462,10 @@ fn address_key(url: &Url, with_query: bool) -> Option<String> {
 }
 
 /// Page names that look like usernames in an address but are not accounts.
-const RESERVED: [&str; 34] = [
+const RESERVED: [&str; 43] = [
     "about",
     "account",
+    "addstickers",
     "apps",
     "blog",
     "channel",
@@ -404,19 +475,25 @@ const RESERVED: [&str; 34] = [
     "events",
     "explore",
     "features",
+    "games",
     "groups",
     "help",
     "home",
     "i",
+    "ideas",
     "intent",
+    "jobs",
     "join",
+    "joinchat",
     "legal",
     "login",
     "news",
     "notifications",
     "orgs",
     "p",
+    "pricing",
     "privacy",
+    "proxy",
     "reel",
     "search",
     "settings",
@@ -425,6 +502,8 @@ const RESERVED: [&str; 34] = [
     "sponsors",
     "tag",
     "tags",
+    "terms",
+    "today",
     "topics",
     "watch",
 ];
@@ -488,6 +567,8 @@ mod tests {
                 recognize(&Url::parse(&site.profile(&name)).unwrap()).map(|(s, n)| (&s.name, n)),
                 Some((&site.name, name)),
             );
+            assert_eq!(site.kind == Kind::Page, site.page_name.is_some());
+            assert!(!site.page_names("abcdefgh1234xy", ""), "{}", site.name);
             if site.kind == Kind::Json {
                 assert!(
                     site.identity.is_some() || site.id.is_some(),
@@ -539,6 +620,14 @@ mod tests {
             Some(("X", "fixture".into()))
         );
         assert_eq!(
+            name("https://Fixture.mssg.me/"),
+            Some(("mssg.me", "fixture".into()))
+        );
+        assert_eq!(
+            name("https://fixture.neocities.org"),
+            Some(("Neocities", "fixture".into()))
+        );
+        assert_eq!(
             name("https://news.ycombinator.com/user?id=fixture"),
             Some(("Hacker News", "fixture".into()))
         );
@@ -552,6 +641,8 @@ mod tests {
             "https://github.com/",
             "https://example.org/fixture",
             "https://news.ycombinator.com/item?id=1",
+            "https://www.mssg.me/",
+            "https://boosty.to/pricing",
         ] {
             assert_eq!(name(other), None, "{other}");
         }

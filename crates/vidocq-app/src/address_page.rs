@@ -70,7 +70,7 @@ impl lookup::Report for Report {
     }
 
     fn remarks(&self) -> Vec<String> {
-        let mut remarks = vec!["Vidocq does not list people who live at a private address.".into()];
+        let mut remarks = vec!["The map and the company registers do not say who lives at a private address. Pages from the web search may, and can be out of date.".into()];
         remarks.extend(warning(&self.place).map(str::to_owned));
         remarks
     }
@@ -337,7 +337,7 @@ impl AddressPage {
                 {
                     ui.label("Look at the web pages below.");
                 }
-                ui.label("Vidocq doesn't name people who live at a private address.");
+                ui.label("The map and the company registers don't say who lives at a private address. Pages under \"On the web\" may.");
             }
             ui.horizontal_wrapped(|ui| {
                 if ui.button("See it on Google Maps").clicked() {

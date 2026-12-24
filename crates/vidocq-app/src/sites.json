@@ -449,5 +449,726 @@
     "missing_status": [404],
     "identity": "/username",
     "details": {"picture": "/avatar", "name": ["/name"], "bio": "/description", "html": true, "location": ["/location"], "joined": "/createDate", "links": ["/website"]}
+  },
+  {
+    "name": "Kick",
+    "known": "xqc",
+    "request": "https://kick.com/api/v2/channels/{}",
+    "profile": "https://kick.com/{}",
+    "missing_status": [404],
+    "identity": "/slug",
+    "id": {"path": "/user_id", "format": "number"},
+    "details": {"picture": "/user/profile_pic", "name": ["/user/username"], "bio": "/user/bio", "handles": {"https://x.com/": "/user/twitter", "https://www.instagram.com/": "/user/instagram", "https://www.tiktok.com/@": "/user/tiktok"}}
+  },
+  {
+    "name": "Substack",
+    "known": "astralcodexten",
+    "body_limit_kb": 1024,
+    "request": "https://substack.com/api/v1/user/{}/public_profile",
+    "profile": "https://substack.com/@{}",
+    "missing_status": [404],
+    "identity": "/handle",
+    "id": {"path": "/id", "format": "number"},
+    "details": {"picture": "/photo_url", "name": ["/name"], "bio": "/bio", "joined": "/profile_set_up_at", "links": ["/publicationUsers/*/publication/custom_domain", "/userLinks/*/value"]}
+  },
+  {
+    "name": "Archive.org",
+    "known": "brewster",
+    "lowercase": true,
+    "request": "https://archive.org/metadata/@{}/metadata",
+    "profile": "https://archive.org/details/@{}",
+    "rules": [{"when": [{"path": "/error", "contains": "couldn't locate item"}], "outcome": "not_found"}],
+    "require": [{"path": "/result/mediatype", "equals": ["account"]}],
+    "identity": "/result/identifier",
+    "details": {"bio": "/result/description", "joined": "/result/publicdate"}
+  },
+  {
+    "name": "Telegram",
+    "known": "durov",
+    "kind": "telegram",
+    "request": "https://t.me/{}",
+    "profile": "https://t.me/{}",
+    "aliases": ["https://telegram.me/{}"],
+    "username": "^[A-Za-z][A-Za-z0-9_]{3,31}$"
+  },
+  {
+    "name": "Pinterest",
+    "known": "pinterest",
+    "kind": "open_graph",
+    "evidence": ["canonical"],
+    "request": "https://www.pinterest.com/{}/",
+    "profile": "https://www.pinterest.com/{}/",
+    "missing_text": "[\\\"username\\\",\\\"{}\\\"]]\":{\"fetching\":false,\"error\":{\"message\":\"404 - ",
+    "body_limit_kb": 6144
+  },
+  {
+    "name": "Linktree",
+    "known": "linktree",
+    "kind": "open_graph",
+    "evidence": ["username"],
+    "request": "https://linktr.ee/{}",
+    "profile": "https://linktr.ee/{}",
+    "missing_status": [404],
+    "body_limit_kb": 2048
+  },
+  {
+    "name": "Venmo",
+    "known": "venmo",
+    "kind": "open_graph",
+    "page_type": ["summary_large_image", "profile"],
+    "evidence": ["title"],
+    "request": "https://account.venmo.com/u/{}",
+    "profile": "https://account.venmo.com/u/{}",
+    "aliases": ["https://venmo.com/u/{}"],
+    "missing_status": [404],
+    "body_limit_kb": 2048
+  },
+  {
+    "name": "Reddit",
+    "known": "spez",
+    "window": true,
+    "request": "https://www.reddit.com/user/{}/about.json",
+    "detail_query": [["raw_json", "1"]],
+    "profile": "https://www.reddit.com/user/{}/",
+    "aliases": ["https://www.reddit.com/u/{}/", "https://old.reddit.com/user/{}/"],
+    "missing_status": [404],
+    "refused_status": [403, 429],
+    "identity": "/data/name",
+    "require": [{"path": "/kind", "equals": ["t2"]}],
+    "details": {"picture": "/data/icon_img", "name": ["/data/subreddit/title"], "bio": "/data/subreddit/public_description", "joined": "/data/created_utc", "joined_format": "unix"}
+  },
+  {
+    "name": "Snapchat",
+    "known": "teamsnapchat",
+    "kind": "open_graph",
+    "page_type": ["website", "profile"],
+    "evidence": ["canonical"],
+    "request": "https://www.snapchat.com/@{}",
+    "profile": "https://www.snapchat.com/@{}",
+    "aliases": ["https://www.snapchat.com/add/{}"],
+    "missing_status": [404],
+    "body_limit_kb": 2048
+  },
+  {
+    "name": "Letterboxd",
+    "known": "dave",
+    "kind": "feed",
+    "request": "https://letterboxd.com/{}/rss/",
+    "profile": "https://letterboxd.com/{}/",
+    "missing_status": [404],
+    "body_limit_kb": 2048
+  },
+  {
+    "name": "LinkedIn",
+    "known": "williamhgates",
+    "kind": "open_graph",
+    "evidence": ["canonical"],
+    "request": "https://www.linkedin.com/in/{}",
+    "profile": "https://www.linkedin.com/in/{}",
+    "missing_status": [404],
+    "refused_status": [429],
+    "body_limit_kb": 4096
+  },
+  {
+    "name": "Medium",
+    "known": "ev",
+    "kind": "feed",
+    "request": "https://medium.com/feed/@{}",
+    "profile": "https://medium.com/@{}",
+    "missing_status": [404, 410],
+    "body_limit_kb": 4096
+  },
+  {
+    "name": "Threads",
+    "known": "zuck",
+    "kind": "open_graph",
+    "page_type": ["profile", "article"],
+    "evidence": ["canonical", "title"],
+    "request": "https://www.threads.com/@{}",
+    "profile": "https://www.threads.com/@{}",
+    "aliases": ["https://www.threads.net/@{}"],
+    "username": "^[A-Za-z0-9_][A-Za-z0-9_.]{0,29}$",
+    "body_limit_kb": 4096
+  },
+  {
+    "name": "PayPal.Me",
+    "known": "blackrock",
+    "kind": "page",
+    "page_name": "\"paypalmeSlugName\":\"([^\"]+)\"",
+    "request": "https://www.paypal.com/paypalme/{}",
+    "profile": "https://www.paypal.com/paypalme/{}",
+    "aliases": [
+      "https://paypal.me/{}"
+    ],
+    "missing_text": "content=\"Get your very own PayPal.Me link\"",
+    "body_limit_kb": 2048
+  },
+  {
+    "name": "Revolut",
+    "known": "honey",
+    "request": "https://revolut.me/api/web-profile/{}",
+    "profile": "https://revolut.me/{}",
+    "missing_status": [
+      404
+    ],
+    "identity": "/username",
+    "details": {
+      "name": [
+        "/firstName",
+        "/lastName"
+      ],
+      "location": [
+        "/country"
+      ]
+    }
+  },
+  {
+    "name": "eToro",
+    "known": "jeepsontrading",
+    "request": "https://www.etoro.com/api/logininfo/v1.1/users/{}",
+    "profile": "https://www.etoro.com/people/{}",
+    "missing_status": [
+      404
+    ],
+    "identity": "/username",
+    "id": {
+      "path": "/gcid",
+      "format": "number"
+    },
+    "details": {
+      "name": [
+        "/firstName",
+        "/lastName"
+      ],
+      "bio": "/aboutMe",
+      "picture": "/avatars/0/url"
+    }
+  },
+  {
+    "name": "StreamElements",
+    "known": "dude",
+    "request": "https://api.streamelements.com/kappa/v2/channels/{}",
+    "profile": "https://streamelements.com/{}/tip",
+    "missing_status": [
+      404
+    ],
+    "identity": "/username",
+    "id": {
+      "path": "/_id",
+      "format": "text"
+    },
+    "details": {
+      "name": [
+        "/displayName"
+      ],
+      "picture": "/avatar"
+    }
+  },
+  {
+    "name": "Streamlabs",
+    "known": "veibae",
+    "request": "https://streamlabs.com/api/v6/user/{}",
+    "profile": "https://streamlabs.com/{}/tip",
+    "missing_status": [
+      401
+    ],
+    "identity": "/primary_account/username",
+    "id": {
+      "path": "/id",
+      "format": "number"
+    },
+    "details": {
+      "name": [
+        "/display_title"
+      ],
+      "picture": "/logo"
+    }
+  },
+  {
+    "name": "DonationAlerts",
+    "known": "saku",
+    "request": "https://www.donationalerts.com/api/v1/user/{}/donationpagesettings",
+    "profile": "https://www.donationalerts.com/r/{}",
+    "rules": [
+      {
+        "status": 202,
+        "when": [
+          {
+            "path": "/message",
+            "contains": "does not exist"
+          }
+        ],
+        "outcome": "not_found"
+      }
+    ],
+    "identity": "/data/code",
+    "id": {
+      "path": "/data/id",
+      "format": "number"
+    },
+    "details": {
+      "name": [
+        "/data/name"
+      ],
+      "picture": "/data/avatar"
+    }
+  },
+  {
+    "name": "Tinder",
+    "known": "john",
+    "kind": "open_graph",
+    "evidence": [
+      "canonical",
+      "username"
+    ],
+    "request": "https://tinder.com/@{}",
+    "profile": "https://tinder.com/@{}",
+    "missing_text": "property=\"og:url\" content=\"https://tinder.com\"/>",
+    "body_limit_kb": 2048
+  },
+  {
+    "name": "LINE",
+    "known": "yoasobi",
+    "kind": "page",
+    "page_name": "/M_([A-Za-z0-9._-]+)_GW\\.png",
+    "request": "https://line.me/R/ti/p/@{}?from=page",
+    "profile": "https://line.me/R/ti/p/@{}",
+    "aliases": [
+      "https://page.line.me/{}"
+    ],
+    "missing_status": [
+      404
+    ]
+  },
+  {
+    "name": "OK.ru",
+    "known": "john",
+    "kind": "page",
+    "page_name": "\"@id\":\"https://ok\\.ru/([^\"/]+)\"",
+    "request": "https://ok.ru/{}",
+    "profile": "https://ok.ru/{}",
+    "missing_status": [
+      404
+    ],
+    "body_limit_kb": 2048
+  },
+  {
+    "name": "Zhihu",
+    "known": "kan-shu-jiao-hua-shai-tai-yang",
+    "request": "https://www.zhihu.com/api/v4/members/{}",
+    "profile": "https://www.zhihu.com/people/{}",
+    "missing_status": [
+      404
+    ],
+    "identity": "/url_token",
+    "id": {
+      "path": "/id",
+      "format": "text"
+    },
+    "details": {
+      "name": [
+        "/name"
+      ],
+      "bio": "/headline",
+      "picture": "/avatar_url"
+    }
+  },
+  {
+    "name": "GETTR",
+    "known": "support",
+    "request": "https://gettr.com/api/s/uinf/{}",
+    "profile": "https://gettr.com/user/{}",
+    "rules": [
+      {
+        "status": 400,
+        "when": [
+          {
+            "path": "/error/code",
+            "equals": [
+              "E_USER_NOTFOUND"
+            ]
+          }
+        ],
+        "outcome": "not_found"
+      }
+    ],
+    "identity": "/result/data/username",
+    "details": {
+      "name": [
+        "/result/data/nickname"
+      ],
+      "bio": "/result/data/dsc",
+      "location": [
+        "/result/data/location"
+      ],
+      "joined": "/result/data/cdate",
+      "joined_format": "unix_ms",
+      "links": [
+        "/result/data/website"
+      ]
+    }
+  },
+  {
+    "name": "Boosty",
+    "known": "lana",
+    "request": "https://api.boosty.to/v1/blog/{}",
+    "profile": "https://boosty.to/{}",
+    "missing_status": [
+      404
+    ],
+    "identity": "/blogUrl",
+    "id": {
+      "path": "/owner/id",
+      "format": "number"
+    },
+    "details": {
+      "name": [
+        "/owner/name"
+      ],
+      "picture": "/owner/avatarUrl"
+    }
+  },
+  {
+    "name": "TwitCasting",
+    "known": "yuno___nico",
+    "request": "https://frontendapi.twitcasting.tv/users/{}",
+    "profile": "https://twitcasting.tv/{}",
+    "missing_status": [
+      404
+    ],
+    "identity": "/user/id",
+    "details": {
+      "name": [
+        "/user/name"
+      ],
+      "picture": "/user/image"
+    }
+  },
+  {
+    "name": "BitChute",
+    "known": "simon_parkes",
+    "request": "https://api.bitchute.com/api/beta/channel?channel={}",
+    "post": "{\"channel_id\":\"{}\"}",
+    "profile": "https://www.bitchute.com/channel/{}/",
+    "missing_status": [
+      404
+    ],
+    "identity": "/url_slug",
+    "id": {
+      "path": "/channel_id",
+      "format": "text"
+    },
+    "details": {
+      "name": [
+        "/channel_name"
+      ],
+      "bio": "/description",
+      "joined": "/date_created",
+      "picture": "/thumbnail_url"
+    }
+  },
+  {
+    "name": "Steemit",
+    "known": "petlover",
+    "username": "^[A-Za-z][A-Za-z0-9.-]{2,15}$",
+    "lowercase": true,
+    "request": "https://steemit.com/@{}.json",
+    "profile": "https://steemit.com/@{}",
+    "rules": [
+      {
+        "when": [
+          {
+            "path": "/status",
+            "equals": [
+              "404"
+            ]
+          }
+        ],
+        "outcome": "not_found"
+      }
+    ],
+    "identity": "/user/name",
+    "id": {
+      "path": "/user/id",
+      "format": "number"
+    },
+    "details": {
+      "name": [
+        "/user/json_metadata/profile/name"
+      ],
+      "bio": "/user/json_metadata/profile/about",
+      "location": [
+        "/user/json_metadata/profile/location"
+      ],
+      "joined": "/user/created",
+      "links": [
+        "/user/json_metadata/profile/website"
+      ],
+      "picture": "/user/json_metadata/profile/profile_image"
+    }
+  },
+  {
+    "name": "Neocities",
+    "known": "fauux",
+    "kind": "open_graph",
+    "page_type": [
+      "website"
+    ],
+    "evidence": [
+      "canonical"
+    ],
+    "request": "https://neocities.org/site/{}",
+    "profile": "https://neocities.org/site/{}",
+    "aliases": [
+      "https://{}.neocities.org/"
+    ],
+    "username": "^[A-Za-z0-9-]+$",
+    "missing_status": [
+      404
+    ],
+    "body_limit_kb": 2048
+  },
+  {
+    "name": "Bio Site",
+    "known": "leticiabufoni",
+    "kind": "open_graph",
+    "page_type": [
+      "website"
+    ],
+    "evidence": [
+      "canonical"
+    ],
+    "request": "https://bio.site/{}",
+    "profile": "https://bio.site/{}",
+    "missing_status": [
+      404
+    ],
+    "body_limit_kb": 2048
+  },
+  {
+    "name": "Bio Link",
+    "known": "jake",
+    "kind": "page",
+    "page_name": "property=\"profile:username\" content=\"([^\"]+)\"",
+    "request": "https://bio.link/{}",
+    "profile": "https://bio.link/{}",
+    "missing_status": [
+      404
+    ],
+    "body_limit_kb": 2048
+  },
+  {
+    "name": "mssg.me",
+    "known": "david",
+    "kind": "page",
+    "page_name": "<meta[^>]*property=\"og:url\"[^>]*content=\"https://([^\"/.]+)\\.mssg\\.me/?\"",
+    "username": "^[A-Za-z0-9-]+$",
+    "request": "https://{}.mssg.me/",
+    "profile": "https://{}.mssg.me/",
+    "missing_status": [
+      404
+    ],
+    "body_limit_kb": 2048
+  },
+  {
+    "name": "FACEIT",
+    "known": "w0nderful",
+    "case_sensitive": true,
+    "request": "https://www.faceit.com/api/users/v1/nicknames/{}",
+    "profile": "https://www.faceit.com/en/players/{}",
+    "missing_status": [
+      404
+    ],
+    "identity": "/payload/nickname",
+    "id": {
+      "path": "/payload/id",
+      "format": "text"
+    },
+    "details": {
+      "location": [
+        "/payload/country"
+      ],
+      "joined": "/payload/created_at",
+      "picture": "/payload/avatar",
+      "handles": {
+        "https://www.twitch.tv/": "/payload/streaming/twitch_id"
+      }
+    }
+  },
+  {
+    "name": "Game Jolt",
+    "known": "nilllzz",
+    "request": "https://gamejolt.com/site-api/web/profile/@{}/",
+    "profile": "https://gamejolt.com/@{}",
+    "missing_status": [
+      404
+    ],
+    "identity": "/payload/user/username",
+    "id": {
+      "path": "/payload/user/id",
+      "format": "number"
+    },
+    "details": {
+      "name": [
+        "/payload/user/display_name"
+      ],
+      "joined": "/payload/user/created_on",
+      "joined_format": "unix_ms",
+      "links": [
+        "/payload/user/web_site"
+      ],
+      "picture": "/payload/user/img_avatar"
+    }
+  },
+  {
+    "name": "Habbo.es",
+    "known": "juan",
+    "request": "https://www.habbo.es/api/public/users?name={}",
+    "profile": "https://www.habbo.es/profile/{}",
+    "missing_status": [
+      404
+    ],
+    "identity": "/name",
+    "id": {
+      "path": "/uniqueId",
+      "format": "text"
+    },
+    "details": {
+      "bio": "/motto",
+      "joined": "/memberSince"
+    }
+  },
+  {
+    "name": "BandLab",
+    "known": "delutaya",
+    "request": "https://www.bandlab.com/api/v1.3/users/{}",
+    "profile": "https://www.bandlab.com/{}",
+    "missing_status": [
+      404
+    ],
+    "identity": "/username",
+    "id": {
+      "path": "/id",
+      "format": "text"
+    },
+    "details": {
+      "name": [
+        "/name"
+      ],
+      "bio": "/about",
+      "joined": "/createdOn",
+      "picture": "/picture/url"
+    }
+  },
+  {
+    "name": "stats.fm",
+    "known": "korel",
+    "request": "https://api.stats.fm/api/v1/users/{}",
+    "profile": "https://stats.fm/{}",
+    "aliases": [
+      "https://stats.fm/user/{}"
+    ],
+    "missing_status": [
+      404
+    ],
+    "identity": "/item/customId",
+    "id": {
+      "path": "/item/id",
+      "format": "text"
+    },
+    "details": {
+      "name": [
+        "/item/displayName"
+      ],
+      "joined": "/item/createdAt",
+      "picture": "/item/image"
+    }
+  },
+  {
+    "name": "Peerlist",
+    "known": "naymurr",
+    "kind": "page",
+    "page_name": "<meta[^>]*property=\"og:url\"[^>]*content=\"https://peerlist\\.io/([^\"/]+)\"",
+    "request": "https://peerlist.io/{}",
+    "profile": "https://peerlist.io/{}",
+    "missing_status": [
+      404
+    ],
+    "body_limit_kb": 2048
+  },
+  {
+    "name": "Codementor",
+    "known": "juanelfers",
+    "kind": "open_graph",
+    "evidence": [
+      "canonical"
+    ],
+    "request": "https://www.codementor.io/@{}",
+    "profile": "https://www.codementor.io/@{}",
+    "missing_status": [
+      404
+    ],
+    "body_limit_kb": 2048
+  },
+  {
+    "name": "iNaturalist",
+    "known": "greg",
+    "request": "https://api.inaturalist.org/v1/users/{}",
+    "profile": "https://www.inaturalist.org/people/{}",
+    "missing_status": [
+      404
+    ],
+    "single": "/results",
+    "identity": "/results/0/login",
+    "id": {
+      "path": "/results/0/id",
+      "format": "number"
+    },
+    "details": {
+      "name": [
+        "/results/0/name"
+      ],
+      "joined": "/results/0/created_at",
+      "picture": "/results/0/icon_url"
+    }
+  },
+  {
+    "name": "Vivino",
+    "known": "courtney.schie",
+    "request": "https://api.vivino.com/users/{}",
+    "profile": "https://www.vivino.com/users/{}",
+    "missing_status": [
+      404
+    ],
+    "identity": "/seo_name",
+    "id": {
+      "path": "/id",
+      "format": "number"
+    },
+    "details": {
+      "name": [
+        "/alias"
+      ],
+      "bio": "/bio",
+      "location": [
+        "/address/state",
+        "/address/country"
+      ],
+      "links": [
+        "/website"
+      ]
+    }
+  },
+  {
+    "name": "Zomato",
+    "known": "john",
+    "kind": "page",
+    "page_name": "<link[^>]*rel=\"canonical\"[^>]*href=\"https://www\\.zomato\\.com/([^\"/]+)/reviews\"",
+    "request": "https://www.zomato.com/{}/reviews",
+    "profile": "https://www.zomato.com/{}/reviews",
+    "missing_status": [
+      404
+    ],
+    "body_limit_kb": 2048
   }
 ]

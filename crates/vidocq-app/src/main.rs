@@ -6,6 +6,8 @@ mod address_lookup;
 mod address_page;
 mod association;
 mod benchmark;
+mod bitcoin_page;
+mod car_page;
 mod changes;
 mod cleansweep_page;
 mod cleansweep_viewer;
@@ -16,6 +18,7 @@ mod diagnostics;
 mod dialogs;
 mod directory;
 mod document_check;
+mod email_page;
 mod evaluation;
 mod export;
 mod fixture_feedback;
@@ -23,18 +26,25 @@ mod fixture_runner;
 mod gallery;
 mod history;
 mod investigation;
+mod job;
 mod leads;
 mod library;
 mod lookup;
+mod menu;
+mod name_page;
 mod native;
 mod offline_sources;
+mod old_pages;
 mod people;
 mod phone;
 mod phone_lookup;
 mod phone_page;
+mod photo_page;
 mod photos;
 mod picture;
 mod platforms;
+mod posts;
+mod posts_page;
 mod profile_details;
 mod reliability;
 mod report;
@@ -48,6 +58,7 @@ mod updater;
 mod variants;
 mod vsco_page;
 mod web;
+mod website_page;
 mod worker;
 
 use std::{
@@ -369,7 +380,7 @@ fn smoke(report: &Path) -> Result<(), String> {
     }
     let partial = worker::run(
         json!({
-            "usernames":["vidocqfixture"], "platforms":["GitHub","Reddit"],
+            "usernames":["vidocqfixture"], "platforms":["GitHub","GitLab"],
             "timeout_seconds":30, "fixture":true, "fixture_stall":true, "stream":true
         }),
         &stop,
@@ -419,11 +430,19 @@ enum Page {
     AccountEvidence,
     ProfileLinks,
     Affiliations,
+    Name,
     Phone,
     People,
     Address,
+    Posts,
     Vsco,
     CleanSweep,
+    Email,
+    OldPages,
+    Website,
+    Photo,
+    Car,
+    Bitcoin,
     Association,
 }
 
@@ -489,13 +508,25 @@ struct App {
     address: address_page::AddressPage,
     vsco: vsco_page::VscoPage,
     cleansweep: cleansweep_page::CleanSweepPage,
+    email: email_page::EmailPage,
+    old_pages: old_pages::OldPages,
+    website: website_page::WebsitePage,
+    name: name_page::NamePage,
+    photo: photo_page::PhotoPage,
+    posts: posts_page::PostsPage,
+    car: car_page::CarPage,
+    bitcoin: bitcoin_page::BitcoinPage,
     association: association::AssociationPanel,
+    menu: menu::Menu,
     updates: updater::UpdatePanel,
     diagnostics: diagnostics::Diagnostics,
 }
 
 impl App {
     fn new(report_folder: Option<std::path::PathBuf>) -> Self {
+        let data = std::env::var_os("LOCALAPPDATA")
+            .map(|folder| std::path::PathBuf::from(folder).join("Vidocq"));
+        let logins = data.as_ref().map(|folder| folder.join("logins"));
         let db = (|| -> Result<Connection, String> {
             let dir = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is unavailable.")?;
             let dir = std::path::PathBuf::from(dir).join("Vidocq");
@@ -547,11 +578,17 @@ impl App {
             cleansweep: cleansweep_page::CleanSweepPage::new(
                 std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from),
             ),
+            email: email_page::EmailPage::default(),
+            old_pages: old_pages::OldPages::default(),
+            website: website_page::WebsitePage::default(),
+            name: name_page::NamePage::default(),
+            photo: photo_page::PhotoPage::default(),
+            posts: posts_page::PostsPage::new(logins),
+            car: car_page::CarPage::default(),
+            bitcoin: bitcoin_page::BitcoinPage::default(),
             association: association::AssociationPanel::default(),
-            updates: updater::UpdatePanel::new(
-                std::env::var_os("LOCALAPPDATA")
-                    .map(|folder| std::path::PathBuf::from(folder).join("Vidocq")),
-            ),
+            menu: menu::Menu::new(data.clone()),
+            updates: updater::UpdatePanel::new(data),
             diagnostics: diagnostics::Diagnostics::new(report_folder),
         }
     }
@@ -656,6 +693,10 @@ impl App {
             }
         };
         let jobs = build(self.results.checks(), self.timeout, calibration.as_ref());
+        if jobs.is_empty() {
+            self.status = "Vidocq no longer asks these sites, so there is nothing to check.".into();
+            return;
+        }
         let (record, filed) = (self.results.record(), self.results.filed());
         let query = self.results.query().to_owned();
         if !everything {
@@ -970,50 +1011,6 @@ fn roomy_style(style: &mut egui::Style) {
 
 const OFFLINE: &str = "No website could be reached. Check your internet connection and try again.";
 
-/// Pages most people never need, with what each is for.
-const ADVANCED: [(Page, &str, &str); 8] = [
-    (
-        Page::ProfileLinks,
-        "BeReal and Venmo links",
-        "Checks if a BeReal or Venmo link someone gave you looks right.",
-    ),
-    (
-        Page::Directory,
-        "Business records",
-        "Looks up a business in a records file you already have.",
-    ),
-    (
-        Page::AccountEvidence,
-        "Account records",
-        "Shows dated records about one account from a file you already have.",
-    ),
-    (
-        Page::Association,
-        "Compare two accounts",
-        "Compares two accounts using an evidence file you already have.",
-    ),
-    (
-        Page::Affiliations,
-        "Schools and groups",
-        "Keeps track of papers people gave you about a school or group.",
-    ),
-    (
-        Page::Diagnostics,
-        "App health",
-        "Shows if the app itself is running well.",
-    ),
-    (
-        Page::Benchmarks,
-        "Accuracy scores",
-        "For developers: scores from accuracy tests.",
-    ),
-    (
-        Page::TestRunner,
-        "Offline tests",
-        "For developers: tests that use made-up data.",
-    ),
-];
-
 impl Drop for App {
     fn drop(&mut self) {
         if let Some(task) = self.task.take() {
@@ -1027,6 +1024,7 @@ impl Drop for App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.receive();
+        self.name.poll();
         self.phone.poll(self.db.as_ref());
         self.address.poll(ctx, self.db.as_ref());
         self.vsco.poll(ctx, self.db.as_ref());
@@ -1051,30 +1049,8 @@ impl eframe::App for App {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        self.menu.show(ui, &mut self.page);
                         ui.add_space(9.0);
-                        for (page, label) in [
-                            (Page::Search, "Search"),
-                            (Page::Results, "Results"),
-                            (Page::Phone, "Phone number"),
-                            (Page::Address, "Address"),
-                            (Page::Vsco, "VSCO"),
-                            (Page::CleanSweep, "CleanSweep"),
-                            (Page::People, "People"),
-                            (Page::History, "History"),
-                            (Page::SiteCheck, "Test all sites"),
-                            (Page::Settings, "Settings"),
-                        ] {
-                            ui.selectable_value(&mut self.page, page, label);
-                        }
-                        ui.add_space(9.0);
-                        let inside = ADVANCED.iter().any(|(page, ..)| *page == self.page);
-                        egui::CollapsingHeader::new("Advanced")
-                            .open(inside.then_some(true))
-                            .show(ui, |ui| {
-                                for (page, label, _) in ADVANCED {
-                                    ui.selectable_value(&mut self.page, page, label);
-                                }
-                            });
                     });
             });
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
@@ -1096,7 +1072,7 @@ impl eframe::App for App {
                 ui.label(&self.status);
             }
         });
-        let busy = self.task.is_some() || self.vsco.busy() || self.cleansweep.busy();
+        let busy = self.busy();
         if self.page != Page::Settings && self.updates.notice(ctx, busy) {
             self.page = Page::Settings;
         }
@@ -1105,8 +1081,8 @@ impl eframe::App for App {
                 // Work started now would be cut off when Vidocq restarts.
                 ui.disable();
             }
-            if let Some((_, _, purpose)) = ADVANCED.iter().find(|(page, ..)| *page == self.page) {
-                ui.label(egui::RichText::new(*purpose).strong());
+            if let Some(purpose) = menu::purpose(self.page) {
+                ui.label(egui::RichText::new(purpose).strong());
                 ui.separator();
             }
             self.show_page(ctx, ui);
@@ -1115,6 +1091,11 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// Whether something runs that a restart would cut off.
+    fn busy(&self) -> bool {
+        self.task.is_some() || self.vsco.busy() || self.posts.busy() || self.cleansweep.busy()
+    }
+
     fn show_page(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         match self.page {
             Page::Search => self.show_search(ctx, ui),
@@ -1126,9 +1107,27 @@ impl App {
                 {
                     Some(results::Action::Retry) => self.ask_again(ctx, false),
                     Some(results::Action::Repeat) => self.ask_again(ctx, true),
-                    Some(results::Action::Follow(lead)) => self.follow(ctx, lead),
+                    Some(results::Action::Follow(trail)) => match trail {
+                        leads::Trail::Account(lead) => self.follow(ctx, lead),
+                        leads::Trail::Name(name) => {
+                            self.names = name;
+                            self.page = Page::Search;
+                        }
+                        leads::Trail::Website(host) => {
+                            self.website.open(ctx, host);
+                            self.page = Page::Website;
+                        }
+                        leads::Trail::Email(address) => {
+                            self.email.open(address);
+                            self.page = Page::Email;
+                        }
+                    },
                     Some(results::Action::Window(platform, username)) => {
                         self.check_in_window(ctx, platform, username);
+                    }
+                    Some(results::Action::OldPages(link)) => {
+                        self.old_pages.start(ctx, &link);
+                        self.page = Page::OldPages;
                     }
                     Some(results::Action::NewSearch) => self.page = Page::Search,
                     None => {}
@@ -1173,6 +1172,7 @@ impl App {
                     self.open_search(id);
                 }
             }
+            Page::Posts => self.posts.show(ui),
             Page::Vsco => {
                 let database = self.db.as_ref();
                 if let Some(id) = self.vsco.show(ui, database, self.timeout, &mut self.status) {
@@ -1180,6 +1180,28 @@ impl App {
                 }
             }
             Page::CleanSweep => self.cleansweep.show(ctx, ui),
+            Page::Email => {
+                if let Some(name) = self.email.show(ui) {
+                    self.names = name;
+                    self.page = Page::Search;
+                }
+            }
+            Page::Name => {
+                if let Some(name) = self.name.show(ui) {
+                    self.names = name;
+                    self.page = Page::Search;
+                }
+            }
+            Page::OldPages => self.old_pages.show(ui),
+            Page::Website => {
+                if let Some(website_page::Next::OldPages(link)) = self.website.show(ui) {
+                    self.old_pages.start(ctx, &link);
+                    self.page = Page::OldPages;
+                }
+            }
+            Page::Photo => self.photo.show(ui),
+            Page::Car => self.car.show(ui),
+            Page::Bitcoin => self.bitcoin.show(ui),
             Page::Association => {
                 egui::ScrollArea::vertical().show(ui, |ui| self.association.show(ui));
             }
@@ -1189,7 +1211,8 @@ impl App {
                     egui::Slider::new(&mut self.timeout, 2..=60)
                         .text("seconds to wait for a slow website"),
                 );
-                let busy = self.task.is_some() || self.vsco.busy() || self.cleansweep.busy();
+                self.menu.show_setting(ui);
+                let busy = self.busy();
                 self.updates.show(ui, busy);
             }
             Page::Diagnostics => self
@@ -1530,6 +1553,16 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
+    if args.get(1).is_some_and(|arg| arg == "test-sites") {
+        let Some(path) = args.get(2).map(Path::new) else {
+            std::process::exit(2);
+        };
+        if let Err(error) = site_check::write_report(path) {
+            let _ = std::fs::write(path.with_extension("error.txt"), error);
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if args.get(1).is_some_and(|arg| arg == "--smoke-test") {
         let Some(path) = args.get(2).map(Path::new) else {
             std::process::exit(2);
@@ -1555,7 +1588,7 @@ fn main() -> eframe::Result {
     };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1040.0, 720.0])
+            .with_inner_size([1040.0, 780.0])
             .with_min_inner_size([760.0, 520.0]),
         ..Default::default()
     };

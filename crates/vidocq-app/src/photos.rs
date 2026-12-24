@@ -25,12 +25,15 @@ use crate::{clock, gallery, report, web::Window};
 const MOST: usize = 3_000;
 const LARGEST: usize = 60 * 1024 * 1024;
 /// The page counts as finished when nothing new shows up for this long.
-const QUIET: Duration = Duration::from_secs(8);
-/// The same, while the site says that there is more.
-const PATIENT: Duration = Duration::from_secs(20);
+/// Long enough for a slow connection. The made-up site in the tests answers at once.
+const QUIET: Duration = Duration::from_secs(if cfg!(test) { 8 } else { 29 });
+/// The same, once the site says that this was all.
+const ALL_SEEN: Duration = Duration::from_secs(8);
 
 pub enum Step {
     NeedsPerson,
+    /// The user has to sign in to the site.
+    NeedsLogin,
     /// Photos seen on the page so far.
     Found(usize),
     /// Photos done, out of all.
@@ -40,7 +43,7 @@ pub enum Step {
     Done(Result<Summary, String>),
 }
 
-/// A photo that was seen but not saved.
+/// A file that was seen but not saved.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Missed {
     /// The day it was put online, if that is known.
@@ -62,22 +65,25 @@ pub struct Summary {
     /// Why the list of photos ended too early.
     pub unseen: Option<String>,
     pub stopped: bool,
+    /// The site had more, but didn't show it.
+    pub held_back: bool,
 }
 
 impl Summary {
     pub fn complete(&self) -> bool {
-        self.missed.is_empty() && self.unseen.is_none()
+        self.missed.is_empty() && self.unseen.is_none() && !self.held_back
     }
 
-    pub fn describe(&self) -> String {
+    /// `noun` is what was saved, such as "photos".
+    pub fn describe(&self, noun: &str) -> String {
         let photos = |count: usize, kind: &str| match count {
-            1 => format!("1 {kind}photo"),
-            _ => format!("{count} {kind}photos"),
+            1 => format!("1 {kind}{}", noun.trim_end_matches('s')),
+            _ => format!("{count} {kind}{noun}"),
         };
         let mut line = match (self.new, self.already) {
-            (0, 0) if self.missed.is_empty() => "No photos were found on this page.".into(),
-            (0, 0) => "No photos were saved.".into(),
-            (0, _) => format!("No new photos. You already have {}.", self.already),
+            (0, 0) if self.missed.is_empty() => format!("No {noun} were found on this page."),
+            (0, 0) => format!("No {noun} were saved."),
+            (0, _) => format!("No new {noun}. You already have {}.", self.already),
             (new, 0) => format!("Saved {}.", photos(new, "")),
             (new, old) => format!("Saved {}. You already had {old}.", photos(new, "new ")),
         };
@@ -89,6 +95,8 @@ impl Summary {
         }
         if self.stopped && self.unseen.is_none() {
             line += " You stopped early, so there may be more.";
+        } else if self.held_back {
+            line += " The site stopped showing more. Try again tomorrow to get the rest.";
         }
         line
     }
@@ -122,6 +130,18 @@ pub fn start(
     folder: PathBuf,
     repaint: impl Fn() + Send + 'static,
 ) -> Run {
+    run(repaint, move |stop, done, tell| {
+        save(&title, &page, &pattern, &folder, stop, done, tell)
+    })
+}
+
+/// Runs the work in the background. It is given the signs to stop and to look no further.
+pub fn run(
+    repaint: impl Fn() + Send + 'static,
+    work: impl FnOnce(&AtomicBool, &AtomicBool, &dyn Fn(Step)) -> Result<Summary, String>
+    + Send
+    + 'static,
+) -> Run {
     let (sender, steps) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let enough = Arc::new(AtomicBool::new(false));
@@ -131,7 +151,7 @@ pub fn start(
             let _ = sender.send(step);
             repaint();
         };
-        let result = save(&title, &page, &pattern, &folder, &stop, &done, &tell);
+        let result = work(&stop, &done, &tell);
         tell(Step::Done(result));
     });
     Run {
@@ -148,16 +168,6 @@ struct Photo {
     urls: Vec<String>,
     /// The page of this one photo.
     link: Option<String>,
-}
-
-impl Photo {
-    fn missed(&self, why: String) -> Missed {
-        Missed {
-            date: uploaded(&self.key),
-            link: self.link.clone().unwrap_or_else(|| self.urls[0].clone()),
-            why,
-        }
-    }
 }
 
 /// Everything seen so far, each photo once.
@@ -261,6 +271,9 @@ fn uploaded(key: &str) -> Option<String> {
 }
 
 fn extension(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.get(4..8) == Some(b"ftyp") && !matches!(bytes.get(8..11), Some(b"hei" | b"avi")) {
+        return Some("mp4");
+    }
     match image::guess_format(bytes).ok()? {
         image::ImageFormat::Jpeg => Some("jpg"),
         image::ImageFormat::Png => Some("png"),
@@ -280,7 +293,7 @@ fn file_stem(key: &str) -> String {
 }
 
 fn existing(folder: &Path, stem: &str) -> Option<String> {
-    ["jpg", "png", "webp", "gif"]
+    ["jpg", "png", "webp", "gif", "mp4"]
         .iter()
         .map(|end| format!("{stem}.{end}"))
         .find(|name| folder.join(name).is_file())
@@ -337,8 +350,8 @@ fn save(
     let script = look(pattern);
     let stop = || enough.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed);
     'looking: while seen.photos.len() < MOST && !stop() {
-        let quiet = if seen.more == Some(true) {
-            PATIENT
+        let quiet = if seen.more == Some(false) {
+            ALL_SEEN
         } else {
             QUIET
         };
@@ -421,22 +434,70 @@ fn save(
             thread::sleep(Duration::from_millis(250));
         }
     }
+    let files = seen.photos.into_iter().map(|photo| File {
+        stem: file_stem(&photo.key),
+        date: uploaded(&photo.key),
+        urls: photo.urls,
+        link: photo.link,
+    });
+    store(
+        &mut window,
+        &files.collect::<Vec<_>>(),
+        folder,
+        LARGEST,
+        Duration::ZERO,
+        cancel,
+        tell,
+        &mut summary,
+    )?;
+    let about =
+        "A date in a name is worked out from the photo's number on the site and can be wrong.";
+    write_index(title, page, about, folder, &summary)?;
+    Ok(summary)
+}
+
+pub struct File {
+    /// The name without an ending. The same file always gets the same name.
+    pub stem: String,
+    /// The best one first.
+    pub urls: Vec<String>,
+    /// The day it was put online, if that is known.
+    pub date: Option<String>,
+    /// The page of this one file.
+    pub link: Option<String>,
+}
+
+/// Saves the files that are not in the folder yet, and notes the ones it can't get.
+#[allow(clippy::too_many_arguments)]
+pub fn store(
+    window: &mut Window,
+    files: &[File],
+    folder: &Path,
+    largest: usize,
+    pause: Duration,
+    cancel: &AtomicBool,
+    tell: &dyn Fn(Step),
+    summary: &mut Summary,
+) -> Result<(), String> {
     let made = !folder.exists();
     std::fs::create_dir_all(folder)
         .map_err(|error| format!("The folder could not be made ({error})"))?;
-    let all = seen.photos.len();
+    let all = files.len();
     let mut failed = Vec::new();
-    for (index, photo) in seen.photos.iter().enumerate() {
+    for (index, file) in files.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             summary.stopped = true;
             break;
         }
-        if existing(folder, &file_stem(&photo.key)).is_some() {
+        if existing(folder, &file.stem).is_some() {
             summary.already += 1;
-        } else if fetch(&mut window, photo, folder)?.is_ok() {
-            summary.new += 1;
         } else {
-            failed.push(photo);
+            if fetch(window, file, folder, largest)?.is_ok() {
+                summary.new += 1;
+            } else {
+                failed.push(file);
+            }
+            thread::sleep(pause);
         }
         tell(Step::Saved(index + 1, all));
     }
@@ -445,27 +506,31 @@ fn save(
         tell(Step::Again(failed.len()));
         thread::sleep(Duration::from_secs(3));
     }
-    for photo in failed {
+    for file in failed {
         let result = if cancel.load(Ordering::Relaxed) {
             Err("You stopped it".into())
         } else {
-            fetch(&mut window, photo, folder)?
+            thread::sleep(pause);
+            fetch(window, file, folder, largest)?
         };
         match result {
             Ok(()) => summary.new += 1,
-            Err(why) => summary.missed.push(photo.missed(why)),
+            Err(why) => summary.missed.push(Missed {
+                date: file.date.clone(),
+                link: file
+                    .link
+                    .clone()
+                    .or_else(|| file.urls.first().cloned())
+                    .unwrap_or_default(),
+                why,
+            }),
         }
     }
-    if summary.new + summary.already == 0 {
-        if made {
-            // Only removes an empty folder.
-            let _ = std::fs::remove_dir(folder);
-        }
-        return Ok(summary);
+    if made && summary.new + summary.already == 0 {
+        // Only removes an empty folder.
+        let _ = std::fs::remove_dir(folder);
     }
-    write_index(title, page, folder, &summary)
-        .map_err(|error| format!("The photos are saved, but not their list ({error})"))?;
-    Ok(summary)
+    Ok(())
 }
 
 /// Opens an answer that was refused, so the user can answer the site's question, and goes
@@ -485,22 +550,27 @@ fn answer_question(
     Ok(window.settle(stop, &|| tell(Step::NeedsPerson)).is_ok())
 }
 
-/// Loads one photo and writes it. The inner error says why the site didn't give it.
-fn fetch(window: &mut Window, photo: &Photo, folder: &Path) -> Result<Result<(), String>, String> {
+/// Loads one file and writes it. The inner error says why the site didn't give it.
+fn fetch(
+    window: &mut Window,
+    file: &File,
+    folder: &Path,
+    largest: usize,
+) -> Result<Result<(), String>, String> {
     let mut problem = None;
-    for url in &photo.urls {
-        let loaded = window.load(url, LARGEST).and_then(|bytes| {
+    for url in &file.urls {
+        let loaded = window.load(url, largest).and_then(|bytes| {
             let end = extension(&bytes).ok_or("The site sent something that isn't a photo")?;
             Ok((bytes, end))
         });
         match loaded {
             Ok((bytes, end)) => {
-                let stem = file_stem(&photo.key);
+                let stem = &file.stem;
                 // A half-written file must never look like a saved photo.
                 let part = folder.join(format!("{stem}.part"));
                 std::fs::write(&part, bytes)
                     .and_then(|()| std::fs::rename(&part, folder.join(format!("{stem}.{end}"))))
-                    .map_err(|error| format!("A photo could not be written ({error})"))?;
+                    .map_err(|error| format!("A file could not be written ({error})"))?;
                 return Ok(Ok(()));
             }
             // The first address is the best one, so its problem says the most.
@@ -510,8 +580,29 @@ fn fetch(window: &mut Window, photo: &Photo, folder: &Path) -> Result<Result<(),
     Ok(Err(problem.unwrap_or_else(|| "It has no address".into())))
 }
 
-/// A page with all photos in the folder, their fingerprints and where they came from.
-fn write_index(title: &str, page: &str, folder: &Path, summary: &Summary) -> std::io::Result<()> {
+/// A page with all files in the folder, their fingerprints and where they came from. An
+/// empty folder gets none.
+pub fn write_index(
+    title: &str,
+    page: &str,
+    about: &str,
+    folder: &Path,
+    summary: &Summary,
+) -> Result<(), String> {
+    if summary.new + summary.already == 0 {
+        return Ok(());
+    }
+    index(title, page, about, folder, summary)
+        .map_err(|error| format!("The files are saved, but not their list ({error})"))
+}
+
+fn index(
+    title: &str,
+    page: &str,
+    about: &str,
+    folder: &Path,
+    summary: &Summary,
+) -> std::io::Result<()> {
     let mut names = BTreeSet::new();
     for entry in std::fs::read_dir(folder)? {
         let name = entry?.file_name().to_string_lossy().into_owned();
@@ -523,22 +614,24 @@ fn write_index(title: &str, page: &str, folder: &Path, summary: &Summary) -> std
     let mut out = format!(
         "<!doctype html><meta charset=\"utf-8\"><title>{0}</title><style>body{{font:16px sans-serif;\
          margin:24px}}figure{{display:inline-block;width:240px;margin:8px;vertical-align:top}}\
-         img{{width:240px}}figcaption{{font-size:12px;overflow-wrap:anywhere}}</style><h1>{0}</h1>\
-         <p>{1} photos. List made on {2} from {3}</p><p>A date in a name is worked out from the \
-         photo's number on the site and can be wrong. The long code is the photo's fingerprint: \
+         img,video{{width:240px}}figcaption{{font-size:12px;overflow-wrap:anywhere}}</style><h1>{0}</h1>\
+         <p>{1} files. List made on {2} from {3}</p><p>{4} The long code is the file's fingerprint: \
          it changes if the file is changed.</p>",
         report::escape(title),
         names.len(),
         report::escape(&clock::now().replace('T', " ").replace('Z', " UTC")),
-        report::escape(page)
+        report::escape(page),
+        report::escape(about)
     );
     for name in names.iter().rev() {
         let hash = format!("{:x}", Sha256::digest(std::fs::read(folder.join(name))?));
         let name = report::escape(name);
-        out += &format!(
-            "<figure><a href=\"{name}\"><img loading=\"lazy\" src=\"{name}\"></a>\
-             <figcaption>{name}<br>{hash}</figcaption></figure>"
-        );
+        let shown = if name.ends_with(".mp4") {
+            format!("<video controls preload=\"none\" src=\"{name}\"></video>")
+        } else {
+            format!("<a href=\"{name}\"><img loading=\"lazy\" src=\"{name}\"></a>")
+        };
+        out += &format!("<figure>{shown}<figcaption>{name}<br>{hash}</figcaption></figure>");
     }
     out += &not_saved(summary);
     std::fs::write(folder.join("All photos.html"), out)
@@ -555,7 +648,7 @@ fn not_saved(summary: &Summary) -> String {
     };
     let mut out = String::new();
     if !summary.missed.is_empty() {
-        out += &format!("<h2>Missed photos: {}</h2><ul>", summary.missed.len());
+        out += &format!("<h2>Missed: {}</h2><ul>", summary.missed.len());
         for missed in &summary.missed {
             let date = missed.date.as_deref().unwrap_or("Unknown date");
             out += &format!(
@@ -643,7 +736,7 @@ mod tests {
             ),
             ((0, 0, 3), "No photos were saved. Missed 3 photos."),
         ] {
-            assert_eq!(summary(new, already, failed).describe(), line);
+            assert_eq!(summary(new, already, failed).describe("photos"), line);
         }
         let cut = Summary {
             new: 14,
@@ -652,9 +745,25 @@ mod tests {
         };
         assert!(!cut.complete());
         assert_eq!(
-            cut.describe(),
+            cut.describe("photos"),
             "Saved 14 photos. There are more that Vidocq couldn't see. The fixture stopped."
         );
+    }
+
+    #[test]
+    fn posts_are_told_the_same_way() {
+        let held = Summary {
+            new: 1,
+            held_back: true,
+            ..Summary::default()
+        };
+        assert!(!held.complete());
+        assert_eq!(
+            held.describe("posts"),
+            "Saved 1 post. The site stopped showing more. Try again tomorrow to get the rest."
+        );
+        assert_eq!(extension(b"\0\0\0\x20ftypisom\0\0"), Some("mp4"));
+        assert_eq!(extension(b"\0\0\0\x20ftypheic\0\0"), None);
     }
 
     #[test]
@@ -665,7 +774,7 @@ mod tests {
             videos: vec!["https://vsco.co/fixture/media/2".into()],
             ..Summary::default()
         });
-        assert!(list.contains("Missed photos: 1"));
+        assert!(list.contains("Missed: 1"));
         assert!(list.contains("2019-07-21"));
         assert!(list.contains("a=1&amp;b=2"));
         assert!(list.contains("not saved: 1"));
@@ -824,12 +933,12 @@ mod tests {
         assert_eq!(links.len(), 2);
         assert!(links[0].ends_with(&post(6)), "{links:?}");
         assert!(links[1].contains(&post(5)), "{links:?}");
-        assert!(first.missed[1].why.contains("any more"));
+        assert!(first.missed[1].why.contains("any more"), "{:?}", first.missed);
         let second = run(port, &target);
         assert_eq!((second.new, second.already), (0, 21));
         let list = std::fs::read_to_string(target.join("All photos.html")).unwrap();
         assert_eq!(list.matches("<figure>").count(), 21);
-        assert!(list.contains("Missed photos: 2"));
+        assert!(list.contains("Missed: 2"));
         assert_eq!(std::fs::read_dir(&target).unwrap().count(), 22);
     }
 
@@ -893,12 +1002,12 @@ mod tests {
                     }
                     Step::Saved(count, all) => println!("{at:.1} s: {count} of {all} done"),
                     Step::Again(count) => println!("{at:.1} s: {count} once more"),
-                    Step::Done(_) => {}
+                    Step::NeedsLogin | Step::Done(_) => {}
                 }
             },
         )
         .unwrap();
-        println!("{} {:#?}", summary.describe(), summary.missed);
+        println!("{} {:#?}", summary.describe("photos"), summary.missed);
         assert!(summary.new > 0);
         assert!(summary.missed.is_empty());
     }

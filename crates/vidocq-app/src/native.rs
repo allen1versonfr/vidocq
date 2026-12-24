@@ -163,17 +163,64 @@ fn public_profile_outcome(site: &Site, username: &str, html: &str) -> &'static s
         .map(|element| element.value().attr("href"))
         .collect::<Vec<_>>();
     let canonical_matches = all_match(&canonical_urls, &same_profile);
-    if all_match(&properties("og:type"), &|value| value == "profile")
-        && all_match(&properties("og:url"), &same_profile)
+    let titles = properties("og:title");
+    let titled = all_match(&titles, &|title| mentions(title, username));
+    if all_match(&properties("og:type"), &|value| {
+        site.page_type.iter().any(|kind| kind == value)
+    }) && all_match(&properties("og:url"), &same_profile)
         && (canonical_urls.is_empty() || canonical_matches)
         && (names.is_empty() || named)
         && !site.evidence.is_empty()
         && site.evidence.iter().all(|kind| match kind.as_str() {
             "username" => named,
             "canonical" => canonical_matches,
+            "title" => titled,
             _ => false,
         })
     {
+        "match"
+    } else {
+        "indeterminate"
+    }
+}
+
+/// Whether the text holds exactly this "@name".
+fn mentions(text: &str, username: &str) -> bool {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '@' | '_' | '-' | '.')))
+        .filter_map(|word| word.strip_prefix('@'))
+        .any(|name| name.eq_ignore_ascii_case(username))
+}
+
+fn telegram_outcome(username: &str, html: &str) -> &'static str {
+    let document = scraper::Html::parse_document(html);
+    let app = scraper::Selector::parse(r#"meta[name="twitter:app:url:iphone"]"#).unwrap();
+    let title = scraper::Selector::parse(".tgme_page_title").unwrap();
+    let stand_in = scraper::Selector::parse(".tgme_page_icon").unwrap();
+    let mut addresses = document.select(&app).map(|item| {
+        item.value()
+            .attr("content")
+            .and_then(|address| address.strip_prefix("tg://resolve?domain="))
+            .is_some_and(|name| name.eq_ignore_ascii_case(username))
+    });
+    if addresses.next() != Some(true) || !addresses.all(|same| same) {
+        return "indeterminate";
+    }
+    let titled = document
+        .select(&title)
+        .any(|item| !item.text().collect::<String>().trim().is_empty());
+    // A free name gets the same page without a title and with Telegram's own icon.
+    match (titled, document.select(&stand_in).next().is_some()) {
+        (true, _) => "match",
+        (false, true) => "not_found",
+        _ => "indeterminate",
+    }
+}
+
+fn feed_outcome(site: &Site, username: &str, feed: &str) -> &'static str {
+    let owner = profile_details::feed_field(feed, "link")
+        .and_then(|address| Url::parse(&address).ok())
+        .and_then(|address| site.account_in(&address));
+    if owner.is_some_and(|name| site.same_name(&name, username)) {
         "match"
     } else {
         "indeterminate"
@@ -260,7 +307,9 @@ fn decode_response(
         return outcome;
     }
     if let Some(mime) = mime.as_deref() {
-        let appropriate = if site.html() {
+        let appropriate = if site.kind == Kind::Feed {
+            matches!(mime, "application/rss+xml" | "application/xml" | "text/xml")
+        } else if site.html() {
             matches!(mime, "text/html" | "application/xhtml+xml")
         } else {
             mime == "application/json"
@@ -278,10 +327,17 @@ fn decode_response(
     let Ok(html) = std::str::from_utf8(bytes) else {
         return "indeterminate";
     };
+    if site.says_missing(username, html) {
+        return "not_found";
+    }
     match site.kind {
+        Kind::Telegram => telegram_outcome(username, html),
+        Kind::Feed => feed_outcome(site, username, html),
         Kind::Instagram => instagram_outcome(username, html),
         Kind::Tiktok => tiktok_outcome(username, html),
         Kind::Youtube => youtube_outcome(username, html),
+        Kind::Page if site.page_names(username, html) => "match",
+        Kind::Page => "indeterminate",
         Kind::OpenGraph | Kind::Json => public_profile_outcome(site, username, html),
     }
 }
@@ -295,14 +351,16 @@ fn status_outcome(site: &Site, username: &str, code: u16, headers: &HeaderMap) -
     }
     match code {
         _ if site.missing_status.contains(&code) => "not_found",
+        _ if site.refused_status.contains(&code) => "blocked",
         300..=399
-            if site.kind == Kind::Instagram
+            if (site.kind == Kind::Instagram || site.name == "Threads")
                 && headers
                     .get("location")
                     .and_then(|value| value.to_str().ok())
                     .and_then(|location| site.endpoint(username).join(location).ok())
                     .is_some_and(|url| {
                         url.path().starts_with("/accounts/login")
+                            || url.path().starts_with("/login")
                             || url.path().starts_with("/challenge/")
                     }) =>
         {
@@ -372,9 +430,15 @@ fn probe(client: &Client, site: &'static Site, username: &str) -> Probe {
     if !site.valid(username) {
         return Probe::without_response("unsupported_username");
     }
-    let mut request = client
-        .get(site.endpoint(username))
-        .query(&site.detail_query);
+    let address = site.endpoint(username);
+    let mut request = match site.question(username) {
+        Some(question) => client
+            .post(address)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(question),
+        None => client.get(address),
+    }
+    .query(&site.detail_query);
     if let Some(credential) = &site.credential {
         let value = std::env::var(&credential.env).unwrap_or_default();
         if value.trim().is_empty() {
@@ -843,7 +907,7 @@ pub fn search_in_window(
     let (mut checks, mut profiles) = (Vec::new(), Vec::new());
     for name in &request.platforms {
         let site = sites::find(name)
-            .filter(|site| site.html())
+            .filter(|site| site.windowed())
             .ok_or("This site can't be checked in a window.")?;
         let window = std::cell::RefCell::new(None);
         let send =
@@ -923,13 +987,25 @@ fn read_visit(site: &'static Site, username: &str, code: u16, html: &str) -> Pro
         }
         return probe;
     }
+    // The browser wraps a structured answer in a page of its own.
+    let answer = (!site.html()).then(|| {
+        let text = scraper::Selector::parse("pre").unwrap();
+        scraper::Html::parse_document(html)
+            .select(&text)
+            .next()
+            .map(|text| text.text().collect::<String>())
+    });
+    let (html, media) = match &answer {
+        Some(Some(json)) => (json.as_str(), "application/json"),
+        _ => (html, "text/html"),
+    };
     let bytes = html.as_bytes();
-    probe.outcome = decode_response(site, username, Some("text/html"), bytes);
+    probe.outcome = decode_response(site, username, Some(media), bytes);
     if probe.outcome == "match" {
         probe.details = matched_details(site, bytes);
         probe.picture = profile_details::picture(site, html);
         probe.proof = Some(json!({"sha256":format!("{:x}", Sha256::digest(bytes)),
-            "media_type":"text/html","body":html}));
+            "media_type":media,"body":html}));
     }
     probe
 }
@@ -1236,6 +1312,271 @@ mod tests {
                 public_profile_outcome(platform, "example", &wrong_host),
                 "indeterminate"
             );
+        }
+    }
+
+    fn read(name: &str, username: &str, media: &str, body: &str) -> &'static str {
+        decode_response(site(name), username, Some(media), body.as_bytes())
+    }
+
+    #[test]
+    fn telegram_tells_taken_from_free_names() {
+        let page = |inner: &str| {
+            format!(
+                r#"<meta name="twitter:app:url:iphone" content="tg://resolve?domain=fixture">{inner}"#
+            )
+        };
+        let taken = page(r#"<div class="tgme_page_title"><span>Fixture Person</span></div>"#);
+        let free = page(r#"<div class="tgme_page_icon"></div>"#);
+        assert_eq!(read("Telegram", "Fixture", "text/html", &taken), "match");
+        assert_eq!(
+            read("Telegram", "other", "text/html", &taken),
+            "indeterminate"
+        );
+        assert_eq!(read("Telegram", "fixture", "text/html", &free), "not_found");
+        assert_eq!(
+            read("Telegram", "fixture", "text/html", &page("")),
+            "indeterminate"
+        );
+    }
+
+    #[test]
+    fn feeds_must_belong_to_the_requested_account() {
+        let feed = r#"<?xml version="1.0"?><rss><channel><title><![CDATA[Stories by Fix &amp; Co on Medium]]></title>
+            <link>https://medium.com/@fixture?source=rss-1</link><item><link>https://medium.com/@other</link></item></channel></rss>"#;
+        assert_eq!(read("Medium", "fixture", "text/xml", feed), "match");
+        assert_eq!(read("Medium", "other", "text/xml", feed), "indeterminate");
+        assert_eq!(
+            read("Medium", "fixture", "text/html", feed),
+            "indeterminate"
+        );
+        let details = matched_details(site("Medium"), feed.as_bytes()).unwrap();
+        assert_eq!(details.display_name.as_deref(), Some("Fix & Co"));
+        assert!(!site("Medium").windowed());
+    }
+
+    #[test]
+    fn page_checks_need_the_exact_account() {
+        let page = |kind: &str, url: &str, title: &str| {
+            format!(
+                r#"<meta property="og:type" content="{kind}"><meta property="og:url" content="{url}">
+                <meta property="og:title" content="{title}"><link rel="canonical" href="{url}">"#
+            )
+        };
+        for (name, kind, url, title) in [
+            (
+                "Threads",
+                "profile",
+                "https://www.threads.com/@fixture",
+                "Fix (@fixture) • Threads",
+            ),
+            (
+                "Venmo",
+                "summary_large_image",
+                "https://account.venmo.com/u/fixture",
+                "Fix | @fixture",
+            ),
+            (
+                "Snapchat",
+                "website",
+                "https://www.snapchat.com/@fixture",
+                "Fix on Snapchat",
+            ),
+            (
+                "Pinterest",
+                "profile",
+                "https://www.pinterest.com/fixture/",
+                "Fix (fixture) - Profile | Pinterest",
+            ),
+            (
+                "LinkedIn",
+                "profile",
+                "https://www.linkedin.com/in/fixture",
+                "Fix | LinkedIn",
+            ),
+        ] {
+            let html = page(kind, url, title);
+            assert_eq!(read(name, "fixture", "text/html", &html), "match", "{name}");
+            assert_eq!(
+                read(name, "other", "text/html", &html),
+                "indeterminate",
+                "{name}"
+            );
+            let details = matched_details(site(name), html.as_bytes()).unwrap();
+            assert_eq!(details.display_name.as_deref(), Some("Fix"), "{name}");
+        }
+        // Another name that only starts the same.
+        let html = page(
+            "profile",
+            "https://www.threads.com/@fixture",
+            "Fix (@fixture2)",
+        );
+        assert_eq!(
+            read("Threads", "fixture", "text/html", &html),
+            "indeterminate"
+        );
+        let missing = r#"<script>{"[[\"username\",\"fixture\"]]":{"fetching":false,"error":{"message":"404 - x"}}}</script>"#;
+        assert_eq!(
+            read("Pinterest", "fixture", "text/html", missing),
+            "not_found"
+        );
+        assert_eq!(
+            read("Pinterest", "other", "text/html", missing),
+            "indeterminate"
+        );
+    }
+
+    #[test]
+    fn added_apis_name_the_account() {
+        let archive = r#"{"result":{"identifier":"@fixture","mediatype":"account"}}"#;
+        assert_eq!(
+            read("Archive.org", "Fixture", "application/json", archive),
+            "match"
+        );
+        assert!(
+            site("Archive.org")
+                .endpoint("Fixture")
+                .path()
+                .contains("@fixture")
+        );
+        let missing = r#"{"error":"Couldn't locate item '@fixture'"}"#;
+        assert_eq!(
+            read("Archive.org", "fixture", "application/json", missing),
+            "not_found"
+        );
+        let reddit = r#"{"kind":"t2","data":{"name":"fixture","created_utc":951782400.0}}"#;
+        assert_eq!(
+            read("Reddit", "other", "application/json", reddit),
+            "indeterminate"
+        );
+        // The browser shows the same answer inside a page.
+        let shown = format!("<html><body><pre>{reddit}</pre></body></html>");
+        let found = read_visit(site("Reddit"), "fixture", 200, &shown);
+        assert_eq!(found.outcome, "match");
+        assert_eq!(found.details.unwrap().joined.as_deref(), Some("2000-02-29"));
+        let blocked = read_visit(site("Reddit"), "fixture", 200, "<html>blocked</html>");
+        assert_eq!(blocked.outcome, "indeterminate");
+        assert_eq!(
+            status_outcome(site("LinkedIn"), "fixture", 429, &HeaderMap::new()),
+            "blocked"
+        );
+    }
+
+    #[test]
+    #[ignore = "asks the real sites"]
+    fn live_added_sites_know_a_real_account_from_a_made_up_one() {
+        let mut wrong = Vec::new();
+        for name in [
+            "Kick",
+            "Substack",
+            "Archive.org",
+            "Telegram",
+            "Pinterest",
+            "Linktree",
+            "Venmo",
+            "Reddit",
+            "Snapchat",
+            "Letterboxd",
+            "LinkedIn",
+            "Medium",
+            "Threads",
+            "PayPal.Me",
+            "Revolut",
+            "eToro",
+            "StreamElements",
+            "Streamlabs",
+            "DonationAlerts",
+            "Tinder",
+            "LINE",
+            "OK.ru",
+            "Zhihu",
+            "GETTR",
+            "Boosty",
+            "TwitCasting",
+            "BitChute",
+            "Steemit",
+            "Neocities",
+            "Bio Site",
+            "Bio Link",
+            "mssg.me",
+            "FACEIT",
+            "Game Jolt",
+            "Habbo.es",
+            "BandLab",
+            "stats.fm",
+            "Peerlist",
+            "Codementor",
+            "iNaturalist",
+            "Vivino",
+            "Zomato",
+        ] {
+            let request = SearchRequest {
+                usernames: vec![site(name).known.clone(), made_up_name()],
+                platforms: vec![name.into()],
+                timeout_seconds: 12,
+            };
+            let answer = search(&request, &AtomicBool::new(false), &|_, _| {}).unwrap();
+            let outcome = |index: usize| answer["checks"][index]["outcome"].as_str().unwrap();
+            println!(
+                "{name}: {} / {} (control {}) {}",
+                outcome(0),
+                outcome(1),
+                answer["checks"][0]["control"],
+                answer["profiles"][0]["details"]
+            );
+            if outcome(1) == "match" || matches!(outcome(0), "not_found" | "indeterminate") {
+                wrong.push(name);
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    #[test]
+    fn a_page_must_name_the_account_and_no_other() {
+        let line = site("LINE");
+        let page = |name: &str| format!("<img src=\"https://qr.example/gs/M_{name}_GW.png\">");
+        let read =
+            |body: &str| decode_response(line, "fixture", Some("text/html"), body.as_bytes());
+        assert_eq!(read(&page("Fixture")), "match");
+        assert_eq!(read(&page("fixture_two")), "indeterminate");
+        assert_eq!(read(&(page("fixture") + &page("other"))), "indeterminate");
+        assert_eq!(read("<title>Add LINE friend</title>"), "indeterminate");
+        let paypal = site("PayPal.Me");
+        for (body, outcome) in [
+            (r#"{"paypalmeSlugName":"fixture"}"#, "match"),
+            (
+                r#"<meta property="og:title" content="Get your very own PayPal.Me link" />"#,
+                "not_found",
+            ),
+        ] {
+            assert_eq!(
+                decode_response(paypal, "fixture", Some("text/html"), body.as_bytes()),
+                outcome
+            );
+        }
+    }
+
+    #[test]
+    fn posted_questions_and_stated_absences_are_read() {
+        assert_eq!(
+            site("BitChute").question("fixture").as_deref(),
+            Some(r#"{"channel_id":"fixture"}"#)
+        );
+        assert_eq!(site("GitHub").question("fixture"), None);
+        for (name, status, body) in [
+            (
+                "DonationAlerts",
+                202,
+                json!({"message":"User id fixture does not exist"}),
+            ),
+            ("GETTR", 400, json!({"error":{"code":"E_USER_NOTFOUND"}})),
+            (
+                "Steemit",
+                200,
+                json!({"user":"No account found","status":"404"}),
+            ),
+        ] {
+            assert_eq!(site(name).stated_outcome(status, &body), Some("not_found"));
         }
     }
 

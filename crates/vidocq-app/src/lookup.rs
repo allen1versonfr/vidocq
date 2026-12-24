@@ -211,7 +211,7 @@ pub struct Card<R> {
     /// The search page asks whether a person is there.
     needs_person: bool,
     /// What the web search said, until the other sources are done too.
-    found: Option<Result<web::Found, String>>,
+    found: Option<Result<Vec<Hit>, String>>,
     /// The other sources are done.
     done: bool,
 }
@@ -276,6 +276,8 @@ impl<R: Report> Card<R> {
         let found = loop {
             match search.steps.try_recv() {
                 Ok(web::Step::NeedsPerson) => self.needs_person = true,
+                // Only asked for with several searches at once.
+                Ok(web::Step::Part(_)) => {}
                 Ok(web::Step::Done(found)) => break found,
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => {
@@ -286,7 +288,7 @@ impl<R: Report> Card<R> {
         self.end_web(found, database);
     }
 
-    fn end_web(&mut self, found: Result<web::Found, String>, database: Option<&Connection>) {
+    fn end_web(&mut self, found: Result<Vec<Hit>, String>, database: Option<&Connection>) {
         self.web = None;
         self.needs_person = false;
         self.found = Some(found);
@@ -307,14 +309,14 @@ impl<R: Report> Card<R> {
         self.done = false;
         if let (Some(found), Some(report)) = (self.found.take(), &mut self.report) {
             match found {
-                Ok(mut found) => {
-                    for hit in &mut found.hits {
+                Ok(mut hits) => {
+                    for hit in &mut hits {
                         hit.exact = report.mentioned_in(&format!("{} {}", hit.title, hit.text));
                     }
                     let listing = report.listing_mut();
                     listing.asked.push(WEB.into());
-                    listing.web = found.hits;
-                    listing.web_hidden = found.hidden;
+                    listing.web = hits;
+                    listing.web_hidden = 0;
                 }
                 Err(reason) => report.listing_mut().failed.push((WEB.into(), reason)),
             }
@@ -357,6 +359,9 @@ impl<R: Report> Card<R> {
         let noun = noun(R::KIND);
         let (exact, others): (Vec<_>, Vec<_>) = listing.web.iter().partition(|hit| hit.exact);
         for hit in &exact {
+            if web::is_people_finder(&hit.url) {
+                ui.weak("People finder, often out of date:");
+            }
             show_hit(ui, hit);
         }
         if exact.is_empty() {
@@ -372,6 +377,7 @@ impl<R: Report> Card<R> {
                 }
             });
         }
+        // Lookups saved by versions before 0.41 left these out.
         if listing.web_hidden > 0 {
             ui.weak(format!(
                 "{} left out from sites that list private people.",
@@ -645,7 +651,7 @@ impl<R: Report> Card<R> {
     }
 }
 
-fn show_hit(ui: &mut egui::Ui, hit: &Hit) {
+pub fn show_hit(ui: &mut egui::Ui, hit: &Hit) {
     ui.hyperlink_to(&hit.title, &hit.url);
     let site = reqwest::Url::parse(&hit.url)
         .ok()
@@ -758,7 +764,7 @@ mod tests {
         report.listing.failed.clear();
         card.begin(Some(&database), report);
         assert!(!card.old);
-        card.found = Some(Ok(web::Found::default()));
+        card.found = Some(Ok(Vec::new()));
         card.finish(Some(&database));
         card.open(&database, lookup.id);
         assert!(card.report.unwrap().listing.failed.is_empty());
@@ -786,14 +792,11 @@ mod tests {
         assert_eq!(card.note, "made up");
         let stored = saved(&database, Kind::Address, "70 Example Street");
         assert_eq!(stored.unwrap().unwrap().report, lookup.report);
-        card.found = Some(Ok(web::Found {
-            hits: vec![Hit::default()],
-            hidden: 1,
-        }));
+        card.found = Some(Ok(vec![Hit::default()]));
         card.finish(Some(&database));
         let listing = card.report.unwrap().listing;
         assert_eq!(listing.changes, Some(Vec::new()));
-        assert_eq!((listing.web.len(), listing.web_hidden), (1, 1));
+        assert_eq!((listing.web.len(), listing.web_hidden), (1, 0));
         assert!(listing.answered(WEB));
     }
 }

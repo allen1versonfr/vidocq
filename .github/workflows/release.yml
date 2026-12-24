@@ -1,0 +1,41 @@
+name: Release Vidocq
+
+# Runs only when somebody presses "Run workflow" on the Actions page.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that this version can be released
+        run: bash scripts/release.sh check
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  build:
+    needs: check
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Vidocq-Windows
+          path: dist
+      - name: Publish the tested files
+        run: bash scripts/release.sh publish
+        env:
+          GH_TOKEN: ${{ github.token }}

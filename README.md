@@ -8,15 +8,16 @@ Vidocq is a native Windows desktop tool for checking public profiles by username
 2. Type a username and press Enter. A pasted profile link works too.
 3. Read the results. "Found" means an account with that name exists. It does not prove who owns it.
 
-Everything is saved by itself under **History**, only on this computer (`%LOCALAPPDATA%\Vidocq\history.sqlite`). Pages most people never need are under **Advanced**.
+Everything is saved by itself under **History**, only on this computer (`%LOCALAPPDATA%\Vidocq\history.sqlite`). A few extra pages are under **More tools**. Pages for developers and for special record files stay hidden until you tick **Show expert pages** in Settings.
 
 ## Reading results
 
 Each match shows what the profile says about itself, such as a picture, name, bio, location, join date and links, plus when it was found (UTC). The account holder writes these, so they are leads, not proof.
 
 - **Couldn't check** lists every site that gave no usable answer and why. This is different from "not there": an account may still exist. **Try these again** repeats only the checks that could give a different answer.
-- **Hints** point out what two matches have in common: the same picture, website, name or bio, or a link from one to the other. Anyone can copy these. Pictures are compared as images, resized copies included. Vidocq does not recognise faces.
-- **Look up** appears when a profile links to an account on a supported site. Nothing is followed automatically.
+- **Same person as another account here?** shows a strong sign, a weak sign or no signs for each match, with the reasons. Only two accounts that link to each other count as strong, because that takes access to both. The same picture, website, name or bio, or a link in one direction, is weak: anyone can copy or link those. No sign is proof. Pictures are compared as images, resized copies included. Vidocq does not recognise faces.
+- **How these accounts connect** lists which account led to which.
+- **This profile mentions** offers what a profile names: accounts on supported sites (links, but also "ig: name" or @name in the bio), other @names, websites and email addresses. One click opens the right lookup. Nothing is followed automatically.
 - **Labels and notes** save by themselves. **Hide** keeps a match out of the list, reports and exports without erasing it.
 - **Search again and compare** runs the same search again, keeps your notes and lists new, gone and changed accounts. An account is only called gone when the site says so, never because a check failed.
 - **Save proof** saves exactly what the site answered when the account was found. Vidocq keeps its SHA-256 fingerprint and refuses to save a copy that no longer matches it. The report lists the fingerprint too, so keep a report somewhere else if you may need to show later that nothing was changed.
@@ -40,7 +41,7 @@ Instagram is checked directly against its public profile page. A match requires 
 
 ## App health
 
-Open App health under Advanced to check Sherlock startup, native engine availability, the local history connection, and the latest search's network outcomes. The page samples CPU and resident memory for Vidocq and its child processes once per second. Peak memory sums process resident working sets and may count shared pages more than once. New benchmarks record peak resource use; the latest local report is summarized there.
+Open App health under More tools to check Sherlock startup, native engine availability, the local history connection, and the latest search's network outcomes. The page samples CPU and resident memory for Vidocq and its child processes once per second. Peak memory sums process resident working sets and may count shared pages more than once. New benchmarks record peak resource use; the latest local report is summarized there.
 
 Save report writes a local JSON file for a developer. It contains aggregate network outcomes, engine readiness, resource measurements and history connection status. Search queries, profile URLs, raw engine responses, report paths and answer-key contents are excluded.
 
@@ -51,6 +52,16 @@ Vidocq looks for a new version when it starts and every six hours. When there is
 Settings has the same button, what's new, and **Check for updates automatically**, which can be switched off. **Go back to an older version** is there too, for when an update broke something; it switches automatic checks off so Vidocq does not offer the version you just left.
 
 Checking contacts `api.github.com` and sends nothing about your searches. Every download is compared with the SHA-256 published in the release. Before an update, the current version and a copy of the search history are saved in a `Vidocq-rollback` folder beside the EXE, so the EXE must be in a folder you can write to. If the new version does not start, the old one is put back.
+
+## Releasing a new version
+
+1. Merge the change into `main`. It must have a new version number in `crates/vidocq-app/Cargo.toml` and a description in `docs/releases`, for example `docs/releases/v0.38.0.md`.
+2. Open [Release Vidocq](https://github.com/allen1versonfr/vidocq/actions/workflows/release.yml), press **Run workflow**, then the green **Run workflow** button.
+3. Wait for the green tick. GitHub tests and builds Vidocq, then publishes it. If anything fails, nothing is published and the red line says why.
+
+## Weekly site check
+
+Websites change, and then a check can stop working. Every Monday GitHub tests all sites of the Rust engine with an account that exists and a made-up one, and tests again on Tuesday. A site that gives wrong answers on both days is listed as broken in the issue "Weekly site check", and a comment says so. Sites that turn GitHub's computers away are listed as "can't tell". To test right away, open [Weekly site check](https://github.com/allen1versonfr/vidocq/actions/workflows/site-check.yml) and press **Run workflow**. On your own computer, use **Test all sites** in Vidocq.
 
 ## Build and test
 
@@ -63,6 +74,8 @@ The package script builds a standalone executable with the pinned Sherlock worke
 
     python scripts/smoke-windows.py dist/Vidocq.exe
 
+Sherlock is asked about 307 sites. 155 others were removed because they answered wrongly or are rarely useful, see [docs/REMOVED_SITES.md](docs/REMOVED_SITES.md).
+
 Site checks use up to five seconds to connect and twelve seconds of read inactivity. Smaller search timeout settings take precedence. Sherlock records blocked and rate-limited sites without retries. Sherlock checks redirected successes against the original profile request; unrelated destinations and search pages are reported as indeterminate, and login redirects are blocked. Benchmark reports include per-site elapsed times and the transport policy.
 
 An optional local site calibration file records the results of three independent synthetic control handles checked against the same Sherlock catalog. Sites claiming all three controls are treated as indeterminate when they subsequently claim a profile match. This is a conservative reliability judgment from the controls, so a real match can also be withheld. Choose the calibration JSON file on Search, under More options with Sherlock selected, to enable it. Calibration files stay local, and benchmark reports record the calibration digest.
@@ -71,7 +84,7 @@ An optional local site calibration file records the results of three independent
 
 ## Accuracy scores
 
-Open Accuracy scores under Advanced and enter a local folder containing saved benchmark JSON reports, then select Load reports. You can also open the dashboard directly.
+Tick Show expert pages in Settings, open Accuracy scores under Expert pages and enter a local folder containing saved benchmark JSON reports, then select Load reports. You can also open the dashboard directly.
 
     .\Vidocq.exe --reports "C:/private/benchmarks"
 
@@ -79,7 +92,7 @@ Select a run to see overall and exact-handle recall, benchmark precision, and ca
 
 ## Offline tests
 
-Choose Offline tests under Advanced. The page has four modes: Document check, Synthetic comparison, Regression tests and Response review. Document check and Response review automatically validate the file selected using Choose file. Synthetic comparison has a one-click sample and a Save example JSON files action; select both fictional files and choose Compare selected JSON files. The production scoring function evaluates supplied synthetic observations entirely offline. Regression tests runs all seven local fixture suites. Each mode retains its own result and offers Save new JSON report or Copy JSON summary. The example files are also in `crates/vidocq-app/fixtures`; use `fixture-` platform and username identifiers and `fictional-` or `fixture-` case IDs.
+Tick Show expert pages in Settings, then choose Offline tests under Expert pages. The page has four modes: Document check, Synthetic comparison, Regression tests and Response review. Document check and Response review automatically validate the file selected using Choose file. Synthetic comparison has a one-click sample and a Save example JSON files action; select both fictional files and choose Compare selected JSON files. The production scoring function evaluates supplied synthetic observations entirely offline. Regression tests runs all seven local fixture suites. Each mode retains its own result and offers Save new JSON report or Copy JSON summary. The example files are also in `crates/vidocq-app/fixtures`; use `fixture-` platform and username identifiers and `fictional-` or `fixture-` case IDs.
 
 ### Synthetic result feedback
 
@@ -87,10 +100,11 @@ Run a synthetic comparison and use Review synthetic observations to label each o
 
 ## Native engine
 
-The native Rust engine is the default and is called Vidocq in the app. It checks 42 services without starting a Python worker. They are listed in `crates/vidocq-app/src/sites.json`; a service with a structured API can usually be added there without writing code. Every entry names a public account in `known` for Test all sites. Native requests have a twelve-second total timeout cap and a five-second connection cap. Exact account identifiers are checked against public response evidence; a match is evidence of a profile at that identifier, not ownership by a particular person.
+The native Rust engine is the default and is called Vidocq in the app. It checks 84 services without starting a Python worker. They are listed in `crates/vidocq-app/src/sites.json`; a service with a structured API can usually be added there without writing code. Every entry names a public account in `known` for Test all sites. Native requests have a twelve-second total timeout cap and a five-second connection cap. Exact account identifiers are checked against public response evidence; a match is evidence of a profile at that identifier, not ownership by a particular person.
 
-- Public APIs: GitHub, GitLab, Hacker News, Codeberg, Gitea, DEV Community, Wikipedia, Bluesky (a plain name is completed to `name.bsky.social`; full handles such as `example.test` work too), six Mastodon servers, Keybase, Lichess, Chess.com, RubyGems, crates.io, Hugging Face, Codeforces, Gravatar, Scratch, Minecraft, Duolingo, Launchpad, Lobsters, Monkeytype, Codewars, Lemmy (lemmy.world), Mixcloud, Dailymotion and Wattpad.
-- Public profile pages: Instagram, TikTok, YouTube, Twitch, Spotify (exact profile ID), and VSCO (experimental, see "Sites that block the check"; authentication walls or weak metadata give unavailable or indeterminate results).
+- Public APIs: GitHub, GitLab, Hacker News, Codeberg, Gitea, DEV Community, Wikipedia, Bluesky (a plain name is completed to `name.bsky.social`; full handles such as `example.test` work too), six Mastodon servers, Keybase, Lichess, Chess.com, RubyGems, crates.io, Hugging Face, Codeforces, Gravatar, Scratch, Minecraft, Duolingo, Launchpad, Lobsters, Monkeytype, Codewars, Lemmy (lemmy.world), Mixcloud, Dailymotion, Wattpad, Kick, Substack, Archive.org, Reddit, Revolut, eToro, StreamElements, Streamlabs, DonationAlerts, Zhihu (it does not say when a name is free), GETTR, Boosty, TwitCasting, BitChute, Steemit, FACEIT (exact capital letters), Game Jolt, Habbo.es, BandLab, stats.fm, iNaturalist and Vivino.
+- Public profile pages: Instagram, TikTok, YouTube, Twitch, Spotify (exact profile ID), Telegram (people, channels and groups), Pinterest, Linktree, Venmo, Snapchat, Threads, LinkedIn, PayPal.Me, Tinder, LINE (official accounts), OK.ru, Neocities, Bio Site, Bio Link, mssg.me, Peerlist, Codementor, Zomato and VSCO (experimental, see "Sites that block the check"; authentication walls or weak metadata give unavailable or indeterminate results).
+- Public feeds: Letterboxd and Medium.
 - Official APIs requiring locally configured credentials: X (`VIDOCQ_X_BEARER_TOKEN`), Last.fm (`VIDOCQ_LASTFM_API_KEY`), and Steam (`VIDOCQ_STEAM_API_KEY`). Set these environment variables before launching Vidocq. Missing credentials yield `authentication_required` without making a request. Credentials are never included in the check results.
 
 When a site reports a match, the engine also asks it about a random made-up username. If the site claims that name exists too, its matches are listed under Couldn't check instead. This happens during each search and needs no calibration file.
@@ -176,7 +190,7 @@ See the [capability roadmap](docs/ROADMAP.md) for planned discovery features.
 
 ## Business directory (experimental)
 
-Open Business directory and load a local JSON array of public business records.
+With Show expert pages ticked in Settings, open Business records and load a local JSON array of public business records.
 Each record needs a name, city, region and HTTP(S) source URL. For example:
 
     [{"name":"Example Orchard","city":"Northfield","region":"VA","source":"https://example.invalid/orchard"}]
@@ -191,7 +205,7 @@ The directory fixture has its own denominator. The existing account benchmark re
 
 ## Account evidence (experimental)
 
-Open Account evidence to review local, dated observations of a supplied authorized account. Import a JSON array such as this synthetic example.
+With Show expert pages ticked in Settings, open Account records to review local, dated observations of a supplied authorized account. Import a JSON array such as this synthetic example.
 
     [{"account_url":"https://example.invalid/account-a","observed_on":"2025-03-01","status":"present","source_url":"https://example.invalid/source-one"}]
 
@@ -205,9 +219,9 @@ The fixture measures retrieval of source observations for the requested account 
 
 ## Supplied profile links and affiliation evidence
 
-Open Profile links to validate the syntax of a supplied BeReal sharing link (`https://bere.al/fixture`) or a Venmo profile link (`https://venmo.com/u/fixture`). The app recognizes exact service hosts and direct identifier paths. Account existence and ownership require confirmation from the account holder. No network request or payment is made. BeReal describes its sharing workflow in the [Help Center](https://help.bereal.com/hc/en-us/articles/7350581733277-Username-Full-Name).
+Open BeReal and Venmo links under More tools to validate the syntax of a supplied BeReal sharing link (`https://bere.al/fixture`) or a Venmo profile link (`https://venmo.com/u/fixture`). The app recognizes exact service hosts and direct identifier paths. Account existence and ownership require confirmation from the account holder. No network request or payment is made. BeReal describes its sharing workflow in the [Help Center](https://help.bereal.com/hc/en-us/articles/7350581733277-Username-Full-Name).
 
-Open Affiliations to record college/university or sorority information from voluntarily supplied evidence. Enter an organization, relationship, dated source reference and reviewer assessment. Records can be removed or explicitly saved as local JSON to a new path. Check a supplied affiliation claim compares the organization and role against the records and highlights conflicting reviewer assessments. Assessment is user-provided. The app does not query membership listings or identify an individual's affiliations.
+Open Schools and groups under More tools to record college/university or sorority information from voluntarily supplied evidence. Enter an organization, relationship, dated source reference and reviewer assessment. Records can be removed or explicitly saved as local JSON to a new path. Check a supplied affiliation claim compares the organization and role against the records and highlights conflicting reviewer assessments. Assessment is user-provided. The app does not query membership listings or identify an individual's affiliations.
 
 ## Phone numbers
 
@@ -227,15 +241,51 @@ The v3 fixture uses [NANPA](https://www.nanpa.com/numbering/555-line-numbers) an
 
 Looking up a phone number or address also searches the web with [DuckDuckGo](https://duckduckgo.com/). Vidocq opens a Microsoft Edge window, or Google Chrome when Edge is missing or doesn't start, reads the titles, previews and links on the first page of results, and closes the window. This needs no key. The window has an empty temporary profile, which is deleted afterwards. When the search page asks whether a person is there, answer it in the window: Vidocq never answers for you. "Skip the web search" closes the window. If you close the window yourself, that search stops, and **Try again** opens a new one. A number or address you open from the list of earlier lookups shows the saved answer, including what couldn't be checked back then; nothing is asked until you press **Try again**.
 
-Pages whose preview contains the number or address come first. The others are listed separately because they may be about something else. Pages of people finders, which list where private people live, are left out and counted. Checking a person under People does not search the web.
+Pages whose preview contains the number or address come first. The others are listed separately because they may be about something else. Pages of people finders are listed too, with a note that they are often out of date. Checking a person under People does not search the web.
 
 ## Sites that block the check
 
-Some sites, such as VSCO and Instagram, only answer a real visitor. Under "Couldn't check", press **Check in a window**. The page opens in the same kind of temporary browser window that the web search uses. If the site asks whether you are a person, answer it there: Vidocq never answers for you. It then reads the public page and adds the account, with its name, bio and picture, to the results. The usual accuracy rules still apply, including the check with a made-up name.
+Some sites, such as VSCO, Instagram, Reddit and LinkedIn, only answer a real visitor. Under "Couldn't check", press **Check in a window**. The page opens in the same kind of temporary browser window that the web search uses. If the site asks whether you are a person, answer it there: Vidocq never answers for you. It then reads the public page and adds the account, with its name, bio and picture, to the results. The usual accuracy rules still apply, including the check with a made-up name.
+
+LinkedIn often asks visitors to sign in, and Threads does so for names that don't exist. Vidocq then says that it couldn't check.
+
+## Old pages
+
+Paste a link to see copies that the [Wayback Machine](https://web.archive.org/) kept, at most one per month. **See old versions** on a match does the same for that profile. The link is sent to web.archive.org. For a known profile its other addresses are asked too, such as twitter.com for X. Most pages were never copied, so no copy doesn't mean that a page never existed.
+
+## Real name
+
+Type a first and last name, and a city, job or school if you know it. Vidocq searches DuckDuckGo twice in a browser window: once everywhere, and once only on sites where people use their real name, such as LinkedIn and Facebook. Pages that also mention the city or job come first. A button searches for the username of a profile on other sites. Many people share a name, so these are possible matches and never proof. Nothing the search finds is left out. People-finder sites have a section of their own, because they are often out of date and mix up people. The list is not saved.
+
+## Email
+
+Tells whether an address belongs to a website that gives out throwaway addresses, using a list inside the app, see [crates/vidocq-app/data](crates/vidocq-app/data/README.md). Nothing is sent. An address that is not on the list can still be fake. A button searches for the part before the @ as a username.
+
+## Website
+
+Shows who registered a web address, since when, through which company, and who runs the server. Vidocq asks the official registries directly: the one for the ending (such as .com), the company that sold the name, and the one for the server's internet address. The website itself is not opened. Owners are often hidden.
+
+## Photo
+
+Shows the place, date, camera and other details stored in a photo file (JPG, PNG, WebP, HEIC, AVIF or TIFF). The file is read on the computer and not sent anywhere. Most social media sites remove these details, and anybody can change them. **Search with Google**, **TinEye** or **Yandex** copies the picture, without the hidden details, and opens the website. The photo is only sent when the user pastes it there with Ctrl+V.
+
+## Car
+
+Type a VIN to see the make, model, year, engine and factory, recalls for the model, and safety checks with the mileage in New York State. A VIN or a US license plate is also looked up in public records that name somebody: New York City taxis and hire cars (license holder), New York car sharing (the rental company) and roadside checks of trucks and buses across the US (the company running them). Registration records of private cars are closed by US law, so for most cars the owner is not public. Records come from NHTSA, the US Department of Transportation, New York City and New York State.
+
+## Bitcoin
+
+Type an address to see the balance, the totals, and every payment in and out with its date, the other addresses and the dollar value on that day. If the US Treasury's sanctions list names the owner of the address, or of an address it traded with, the name is shown. Other owners are not public. The address is sent to blockstream.info, or to mempool.space if that doesn't answer; prices come from mempool.space.
 
 ## VSCO
 
 The **VSCO** page takes one username or profile link. **Look it up** opens the profile in a browser window, shows its name, text and picture, and saves the answer in History. **Save all photos** saves the public photos without looking it up first.
+
+## Instagram and TikTok
+
+Saves the posts of one profile: photos and videos, named by date, with a list of all files. Choose the site, type the username and pick a folder. A browser window opens, and the first time the user logs in there with their own account. Vidocq never reads the password. The window then scrolls through the profile, and Vidocq saves what the page loads for itself. Run it again later to get only the new posts.
+
+The login stays in a browser folder of its own on this computer (`%LOCALAPPDATA%\Vidocq\logins`) until **Log out of both** deletes it. Both sites forbid automatic saving and can lock or ban the account that is used. Private accounts are left out, even when the user may see them, and so are stories. The posts belong to the person who made them.
 
 ## Saving photos
 
@@ -263,7 +313,7 @@ Open Address and type an address the way it is written on a letter. When it fits
 
 Looking an address up sends it to the [OpenStreetMap search](https://operations.osmfoundation.org/policies/nominatim/). The building is then looked up in [Wikidata](https://www.wikidata.org/), for its owner, operator and tenants, and in the [GLEIF register](https://www.gleif.org/) of companies. A source that gives no answer is listed under "Couldn't check". The page also shows accounts in saved searches that contain the street and house number. "See it on Google Maps" and "Search Google for it" open the browser only when clicked.
 
-Vidocq names organizations, businesses and public places. It does not name people who live at a private address, and leaves out one-person businesses from the company register because they carry a private person's name. A company can be registered at an address without working there. Map data is © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
+Vidocq names the businesses, organizations and people that its map and company sources connect to the address, one-person businesses too. Those sources don't list who lives at a private address, but pages from the web search may. A company can be registered at an address without working there. Map data is © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
 
 "Are two addresses the same?" compares two addresses on the computer only, without checking that they exist. It ignores differences in spacing and capitals, and says so when a missing unit, region or postal code leaves the answer open.
 
@@ -275,7 +325,7 @@ The fixture evaluates equivalent fields, distinct addresses, omitted units and i
 
 ## Association review and evidence integrity (experimental)
 
-Open Association review and import a local JSON array of supplied evidence for authorized accounts. Each record contains the two account URLs, an observation date, a reviewer assessment (`supports`, `contradicts` or `uncertain`), a source URL and, optionally, a recorded `artifact_sha256`. Example:
+With Show expert pages ticked in Settings, open Compare two accounts and import a local JSON array of supplied evidence for authorized accounts. Each record contains the two account URLs, an observation date, a reviewer assessment (`supports`, `contradicts` or `uncertain`), a source URL and, optionally, a recorded `artifact_sha256`. Example:
 
     [{"first_account_url":"https://example.invalid/a","second_account_url":"https://example.invalid/b","observed_on":"2025-01-01","assessment":"supports","source_url":"https://example.invalid/source"}]
 
