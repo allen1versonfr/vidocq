@@ -27,9 +27,12 @@ use windows::{
             },
             TIME_SAMPLES,
         },
-        System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize},
+        System::{
+            Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize},
+            LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
+        },
     },
-    core::{GUID, HSTRING, PROPVARIANT},
+    core::{GUID, HSTRING, PROPVARIANT, w},
 };
 
 /// Why nothing is heard.
@@ -53,6 +56,11 @@ struct Media(PhantomData<*const ()>);
 impl Media {
     fn start() -> Option<Self> {
         unsafe {
+            // Editions of Windows without media parts lack these. Using one that is missing
+            // would end the program. They stay loaded.
+            for part in [w!("mfplat.dll"), w!("mfreadwrite.dll")] {
+                LoadLibraryExW(part, None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
+            }
             CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
             if MFStartup(MF_VERSION, MFSTARTUP_LITE).is_err() {
                 CoUninitialize();

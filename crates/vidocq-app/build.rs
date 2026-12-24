@@ -2,6 +2,13 @@ use std::{io::Write, path::PathBuf};
 
 fn main() {
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    if std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|env| env == "msvc") {
+        // Some editions of Windows come without these, and Vidocq has to start there too.
+        for part in ["mfplat.dll", "mfreadwrite.dll"] {
+            println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{part}");
+        }
+        println!("cargo:rustc-link-arg-bins=delayimp.lib");
+    }
     println!("cargo:rerun-if-env-changed=VIDOCQ_WORKER");
     let target = out.join("worker.exe");
     if let Some(worker) = std::env::var_os("VIDOCQ_WORKER") {

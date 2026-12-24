@@ -19,7 +19,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - name: Use real browser windows on made-up sites
-        run: cargo test --package vidocq-app --locked live_window -- --ignored
+        run: cargo test --package vidocq-app --locked live_window -- --ignored --test-threads=1
       - run: cargo build --workspace --release --locked
       - uses: actions/setup-python@v5
         with:
