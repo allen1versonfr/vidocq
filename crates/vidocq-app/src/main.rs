@@ -41,6 +41,7 @@ mod sources;
 mod supplied_evidence;
 mod updater;
 mod variants;
+mod vsco_page;
 mod web;
 mod worker;
 
@@ -408,6 +409,7 @@ enum Page {
     Phone,
     People,
     Address,
+    Vsco,
     Association,
 }
 
@@ -471,6 +473,7 @@ struct App {
     phone: phone_page::PhonePage,
     people: people::PeoplePanel,
     address: address_page::AddressPage,
+    vsco: vsco_page::VscoPage,
     association: association::AssociationPanel,
     updates: updater::UpdatePanel,
     diagnostics: diagnostics::Diagnostics,
@@ -525,6 +528,7 @@ impl App {
             phone: phone_page::PhonePage::default(),
             people: people::PeoplePanel::default(),
             address: address_page::AddressPage::default(),
+            vsco: vsco_page::VscoPage::default(),
             association: association::AssociationPanel::default(),
             updates: updater::UpdatePanel::new(
                 std::env::var_os("LOCALAPPDATA")
@@ -1007,6 +1011,7 @@ impl eframe::App for App {
         self.receive();
         self.phone.poll(self.db.as_ref());
         self.address.poll(ctx, self.db.as_ref());
+        self.vsco.poll(ctx, self.db.as_ref());
         self.people.poll(self.db.as_ref());
         if let Err(error) = self.results.autosave(ctx, self.db.as_ref()) {
             self.status = error;
@@ -1033,6 +1038,7 @@ impl eframe::App for App {
                             (Page::Results, "Results"),
                             (Page::Phone, "Phone number"),
                             (Page::Address, "Address"),
+                            (Page::Vsco, "VSCO"),
                             (Page::People, "People"),
                             (Page::History, "History"),
                             (Page::SiteCheck, "Test all sites"),
@@ -1070,7 +1076,8 @@ impl eframe::App for App {
                 ui.label(&self.status);
             }
         });
-        if self.page != Page::Settings && self.updates.notice(ctx, self.task.is_some()) {
+        let busy = self.task.is_some() || self.vsco.busy();
+        if self.page != Page::Settings && self.updates.notice(ctx, busy) {
             self.page = Page::Settings;
         }
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -1146,6 +1153,12 @@ impl App {
                     self.open_search(id);
                 }
             }
+            Page::Vsco => {
+                let database = self.db.as_ref();
+                if let Some(id) = self.vsco.show(ui, database, self.timeout, &mut self.status) {
+                    self.open_search(id);
+                }
+            }
             Page::Association => {
                 egui::ScrollArea::vertical().show(ui, |ui| self.association.show(ui));
             }
@@ -1155,7 +1168,8 @@ impl App {
                     egui::Slider::new(&mut self.timeout, 2..=60)
                         .text("seconds to wait for a slow website"),
                 );
-                self.updates.show(ui, self.task.is_some());
+                self.updates
+                    .show(ui, self.task.is_some() || self.vsco.busy());
             }
             Page::Diagnostics => self
                 .diagnostics
@@ -1215,6 +1229,7 @@ impl App {
                 self.results.detach();
                 self.phone.detach();
                 self.address.detach();
+                self.vsco.detach();
                 self.people.detach();
                 self.case = None;
             }

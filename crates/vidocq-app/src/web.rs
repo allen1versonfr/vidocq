@@ -145,9 +145,9 @@ fn leave_out_people_finders(hits: Vec<Hit>) -> Found {
     }
 }
 
-/// Edge comes with every Windows 10 and 11 computer.
+/// Edge comes with every Windows 10 and 11 computer. Chrome is the second choice.
 #[cfg(windows)]
-fn find_browser() -> Option<PathBuf> {
+fn find_browsers() -> Vec<PathBuf> {
     let programs = [
         r"Microsoft\Edge\Application\msedge.exe",
         r"Google\Chrome\Application\chrome.exe",
@@ -155,18 +155,20 @@ fn find_browser() -> Option<PathBuf> {
     let folders = ["PROGRAMFILES(X86)", "PROGRAMFILES", "LOCALAPPDATA"];
     programs
         .iter()
-        .flat_map(|program| {
+        .filter_map(|program| {
             folders
                 .iter()
                 .filter_map(std::env::var_os)
-                .map(move |folder| PathBuf::from(folder).join(program))
+                .map(|folder| PathBuf::from(folder).join(program))
+                .find(|path| path.is_file())
         })
-        .find(|path| path.is_file())
+        .collect()
 }
 
 #[cfg(not(windows))]
-fn find_browser() -> Option<PathBuf> {
-    std::env::var_os("VIDOCQ_BROWSER").map(PathBuf::from)
+fn find_browsers() -> Vec<PathBuf> {
+    let browser = std::env::var_os("VIDOCQ_BROWSER").map(PathBuf::from);
+    browser.into_iter().collect()
 }
 
 struct Browser {
@@ -178,8 +180,11 @@ struct Browser {
 
 impl Drop for Browser {
     fn drop(&mut self) {
-        if let Some(page) = &mut self.page {
-            let _ = page.call("Browser.close", json!({}));
+        // The connection to the tab may be gone while the browser still runs.
+        self.page = None;
+        let port = self.profile.as_ref().and_then(|dir| read_port(dir.path()));
+        if let Some(port) = port {
+            close(port);
         }
         let end = Instant::now() + Duration::from_secs(5);
         while Instant::now() < end && matches!(self.process.try_wait(), Ok(None)) {
@@ -203,18 +208,35 @@ impl Drop for Browser {
 struct Page {
     socket: WebSocket<TcpStream>,
     last: u64,
+    port: u16,
+    tab: String,
 }
 
-const CLOSED: &str = "Its window was closed before the search was done";
-const NOT_OPENED: &str = "Its browser window didn't open";
+const CLOSED: &str = "The browser window was closed before Vidocq was done";
+const NOT_OPENED: &str = "The browser window didn't open";
 
 impl Page {
+    /// Asks once more over a new connection when the old one drops but the tab is still there.
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        if let Some(answer) = self.ask(method, &params)? {
+            return Ok(answer);
+        }
+        let tab = self.tab.clone();
+        *self = connect(self.port, |other| other["id"] == tab.as_str()).ok_or(CLOSED)?;
+        self.ask(method, &params)?.ok_or_else(|| CLOSED.into())
+    }
+
+    /// The answer, or nothing when the connection dropped.
+    fn ask(&mut self, method: &str, params: &Value) -> Result<Option<Value>, String> {
         self.last += 1;
         let request = json!({"id": self.last, "method": method, "params": params});
-        self.socket
+        if self
+            .socket
             .send(Message::text(request.to_string()))
-            .map_err(|_| CLOSED)?;
+            .is_err()
+        {
+            return Ok(None);
+        }
         let end = Instant::now() + Duration::from_secs(30);
         while Instant::now() < end {
             match self.socket.read() {
@@ -222,16 +244,16 @@ impl Page {
                     let answer: Value =
                         serde_json::from_str(answer.as_str()).map_err(|error| error.to_string())?;
                     if answer["id"] == self.last {
-                        return Ok(answer);
+                        return Ok(Some(answer));
                     }
                 }
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(error))
                     if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
-                Err(_) => return Err(CLOSED.into()),
+                Err(_) => return Ok(None),
             }
         }
-        Err("Its browser window stopped answering".into())
+        Err("The browser window stopped answering".into())
     }
 }
 
@@ -241,38 +263,97 @@ fn read_port(profile: &Path) -> Option<u16> {
     text.lines().next()?.trim().parse().ok()
 }
 
-fn connect(port: u16) -> Option<Page> {
+/// Asks the browser about itself. It only listens on this computer.
+fn status(port: u16, what: &str) -> Option<Value> {
     let client = reqwest::blocking::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(5))
         .build()
         .ok()?;
     let answer = client
-        .get(format!("http://127.0.0.1:{port}/json/list"))
+        .get(format!("http://127.0.0.1:{port}/json/{what}"))
         .send()
         .ok()?;
-    let tabs: Value = serde_json::from_str(&answer.text().ok()?).ok()?;
-    let tab = tabs.as_array()?.iter().find(|tab| {
-        tab["type"] == "page"
-            && tab["url"]
-                .as_str()
-                .is_some_and(|url| url.starts_with("http"))
-    })?;
+    serde_json::from_str(&answer.text().ok()?).ok()
+}
+
+fn socket(port: u16, target: &Value) -> Option<WebSocket<TcpStream>> {
     let stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
     stream
         .set_read_timeout(Some(Duration::from_millis(500)))
         .ok()?;
-    let address = tab["webSocketDebuggerUrl"].as_str()?;
-    let (socket, _) = tungstenite::client(address, stream).ok()?;
-    Some(Page { socket, last: 0 })
+    let address = target["webSocketDebuggerUrl"].as_str()?;
+    Some(tungstenite::client(address, stream).ok()?.0)
+}
+
+fn connect(port: u16, wanted: impl Fn(&Value) -> bool) -> Option<Page> {
+    let tabs = status(port, "list")?;
+    let tab = tabs
+        .as_array()?
+        .iter()
+        .find(|tab| tab["type"] == "page" && wanted(tab))?;
+    Some(Page {
+        socket: socket(port, tab)?,
+        last: 0,
+        port,
+        tab: tab["id"].as_str()?.to_owned(),
+    })
+}
+
+/// Closes the whole browser.
+fn close(port: u16) {
+    let browser = status(port, "version").and_then(|browser| socket(port, &browser));
+    if let Some(mut socket) = browser {
+        let _ = socket.send(Message::text(r#"{"id":1,"method":"Browser.close"}"#));
+        // Hanging up right away could get ahead of the request.
+        let _ = socket.read();
+    }
+}
+
+fn is_web(tab: &Value) -> bool {
+    tab["url"]
+        .as_str()
+        .is_some_and(|url| url.starts_with("http"))
+}
+
+fn same_host(tab: &Value, wanted: &str) -> bool {
+    let host = |url: &str| Some(reqwest::Url::parse(url).ok()?.host_str()?.to_owned());
+    let tab = tab["url"].as_str().and_then(host);
+    tab.is_some() && tab == host(wanted)
+}
+
+enum Failed {
+    /// The program ended without ever opening a window: another browser may do better.
+    Useless(String),
+    Final(String),
 }
 
 fn open(url: &str, cancel: &AtomicBool) -> Result<Browser, String> {
-    let program = find_browser().ok_or("It needs Microsoft Edge or Google Chrome")?;
+    open_first(&find_browsers(), url, cancel)
+}
+
+fn open_first(programs: &[PathBuf], url: &str, cancel: &AtomicBool) -> Result<Browser, String> {
+    let mut problem = "It needs Microsoft Edge or Google Chrome".to_owned();
+    for program in programs {
+        match open_with(program, url, cancel) {
+            Ok(browser) => return Ok(browser),
+            Err(Failed::Useless(reason)) => problem = reason,
+            Err(Failed::Final(reason)) => return Err(reason),
+        }
+    }
+    Err(problem)
+}
+
+fn open_with(program: &Path, url: &str, cancel: &AtomicBool) -> Result<Browser, Failed> {
+    let name = match program.file_stem().and_then(|name| name.to_str()) {
+        Some("msedge") => "Microsoft Edge",
+        Some("chrome") => "Google Chrome",
+        _ => "The browser",
+    };
     let profile = tempfile::Builder::new()
         .prefix("vidocq-web-")
         .tempdir()
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| Failed::Final(error.to_string()))?;
     let process = Command::new(program)
         // Port 0 lets the browser pick a free one. It only listens on this computer.
         .arg("--remote-debugging-port=0")
@@ -281,6 +362,7 @@ fn open(url: &str, cancel: &AtomicBool) -> Result<Browser, String> {
             "--no-first-run",
             "--no-default-browser-check",
             "--disable-sync",
+            "--disable-background-mode",
             "--window-size=900,700",
             "--new-window",
             url,
@@ -289,25 +371,44 @@ fn open(url: &str, cancel: &AtomicBool) -> Result<Browser, String> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|_| NOT_OPENED)?;
+        .map_err(|_| Failed::Useless(format!("{name} could not be started")))?;
     let mut browser = Browser {
         process,
         page: None,
         profile: Some(profile),
     };
-    let end = Instant::now() + Duration::from_secs(30);
-    while Instant::now() < end && !cancel.load(Ordering::Relaxed) {
+    let began = Instant::now();
+    let mut ended = None;
+    while began.elapsed() < Duration::from_secs(30) && !cancel.load(Ordering::Relaxed) {
         let folder = browser.profile.as_ref().map(tempfile::TempDir::path);
-        browser.page = folder.and_then(read_port).and_then(connect);
+        let port = folder.and_then(read_port);
+        // The browser may show a page of its own first, such as a welcome page.
+        let patient = began.elapsed() < Duration::from_secs(6);
+        browser.page = port.and_then(|port| {
+            connect(port, |tab| same_host(tab, url))
+                .or_else(|| (!patient).then(|| connect(port, is_web)).flatten())
+        });
         if browser.page.is_some() {
             return Ok(browser);
         }
-        if !matches!(browser.process.try_wait(), Ok(None)) {
-            return Err(CLOSED.into());
+        // The program that was started may hand over to another one and end. Only when
+        // that one doesn't show up either, the browser is really gone.
+        if ended.is_none() && !matches!(browser.process.try_wait(), Ok(None)) {
+            ended = Some(Instant::now());
+        }
+        if let Some(ended) = ended {
+            if port.is_some() && ended.elapsed() > Duration::from_secs(3) {
+                return Err(Failed::Final(CLOSED.into()));
+            }
+            if port.is_none() && ended.elapsed() > Duration::from_secs(8) {
+                return Err(Failed::Useless(format!(
+                    "{name} stopped before it opened a window"
+                )));
+            }
         }
         thread::sleep(Duration::from_millis(250));
     }
-    Err(NOT_OPENED.into())
+    Err(Failed::Final(NOT_OPENED.into()))
 }
 
 const READ: &str = r#"(() => ({
@@ -400,7 +501,7 @@ impl Window {
             thread::sleep(Duration::from_millis(500));
         }
         Err(if asked {
-            "The question in its window was not answered"
+            "The question in the browser window was not answered"
         } else {
             "The page didn't load"
         }
@@ -488,7 +589,7 @@ fn search(query: &str, cancel: &AtomicBool, needs_person: &dyn Fn()) -> Result<V
         thread::sleep(Duration::from_millis(500));
     }
     Err(if asked {
-        "The question in its window was not answered"
+        "The question in the browser window was not answered"
     } else {
         "Could not connect"
     }
@@ -532,5 +633,92 @@ mod tests {
         let hits = search("+1 212-254-2246", &cancel, &|| println!("needs a person")).unwrap();
         println!("{hits:#?}");
         assert!(hits.iter().any(|hit| hit.title.contains("Katz")));
+    }
+
+    /// A page on this computer, so that no real site is asked.
+    fn made_up_page() -> String {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/", server.local_addr().unwrap());
+        thread::spawn(move || {
+            for stream in server.incoming() {
+                let mut stream = stream.unwrap();
+                let _ = stream.read(&mut [0; 4096]);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 22\r\nConnection: close\r\n\r\n<title>Fixture</title>",
+                );
+            }
+        });
+        address
+    }
+
+    fn title(window: &mut Window) -> Result<Value, String> {
+        window.settle(&AtomicBool::new(false), &|| {})?;
+        window.eval("document.title")
+    }
+
+    #[test]
+    #[ignore = "opens browser windows on a made-up page on this computer"]
+    fn live_window_opens_again_after_it_was_closed() {
+        let (page, cancel) = (made_up_page(), AtomicBool::new(false));
+        let mut window = Window::open(&page, &cancel).unwrap();
+        assert_eq!(title(&mut window).unwrap(), "Fixture");
+        // A dropped connection alone is no reason to give up.
+        let socket = &window.browser.page.as_ref().unwrap().socket;
+        socket.get_ref().shutdown(std::net::Shutdown::Both).unwrap();
+        assert_eq!(window.eval("document.title").unwrap(), "Fixture");
+        // The user closes the window.
+        close(window.browser.page.as_ref().unwrap().port);
+        thread::sleep(Duration::from_secs(1));
+        assert_eq!(window.eval("document.title").unwrap_err(), CLOSED);
+        drop(window);
+        for _ in 0..2 {
+            let mut window = Window::open(&page, &cancel).unwrap();
+            assert_eq!(title(&mut window).unwrap(), "Fixture");
+        }
+    }
+
+    #[test]
+    #[ignore = "opens browser windows on a made-up page on this computer"]
+    fn live_window_opens_when_the_started_program_hands_over() {
+        let folder = tempfile::tempdir().unwrap();
+        let script = |name: &str, line: &str| {
+            let (path, text) = if cfg!(windows) {
+                (
+                    folder.path().join(format!("{name}.cmd")),
+                    format!("@{line}\r\n"),
+                )
+            } else {
+                (folder.path().join(name), format!("#!/bin/sh\n{line}\n"))
+            };
+            std::fs::write(&path, text).unwrap();
+            #[cfg(unix)]
+            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                .unwrap();
+            path
+        };
+        let browser = find_browsers()[0].display().to_string();
+        let hands_over = script(
+            "over",
+            &if cfg!(windows) {
+                format!("start \"\" \"{browser}\" %*")
+            } else {
+                format!("'{browser}' \"$@\" &")
+            },
+        );
+        let ends = script("ends", "exit 0");
+        let (page, cancel) = (made_up_page(), AtomicBool::new(false));
+        let problem = open_first(std::slice::from_ref(&ends), &page, &cancel).err();
+        assert_eq!(
+            problem.as_deref(),
+            Some("The browser stopped before it opened a window")
+        );
+        // The next browser gets its turn, even if it is started in a roundabout way.
+        let browser = open_first(&[ends, hands_over], &page, &cancel).unwrap();
+        let profile = browser.profile.as_ref().unwrap().path().to_owned();
+        let mut window = Window { browser };
+        assert_eq!(title(&mut window).unwrap(), "Fixture");
+        drop(window);
+        assert!(!profile.exists(), "the browser was not closed");
     }
 }

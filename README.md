@@ -225,7 +225,7 @@ The v3 fixture uses [NANPA](https://www.nanpa.com/numbering/555-line-numbers) an
 
 ## Web search
 
-Looking up a phone number or address also searches the web with [DuckDuckGo](https://duckduckgo.com/). Vidocq opens a Microsoft Edge window, or Google Chrome when Edge is missing, reads the titles, previews and links on the first page of results, and closes the window. This needs no key. The window has an empty temporary profile, which is deleted afterwards. When the search page asks whether a person is there, answer it in the window: Vidocq never answers for you. "Skip the web search" closes the window.
+Looking up a phone number or address also searches the web with [DuckDuckGo](https://duckduckgo.com/). Vidocq opens a Microsoft Edge window, or Google Chrome when Edge is missing or doesn't start, reads the titles, previews and links on the first page of results, and closes the window. This needs no key. The window has an empty temporary profile, which is deleted afterwards. When the search page asks whether a person is there, answer it in the window: Vidocq never answers for you. "Skip the web search" closes the window. If you close the window yourself, that search stops, and **Try again** opens a new one. A number or address you open from the list of earlier lookups shows the saved answer, including what couldn't be checked back then; nothing is asked until you press **Try again**.
 
 Pages whose preview contains the number or address come first. The others are listed separately because they may be about something else. Pages of people finders, which list where private people live, are left out and counted. Checking a person under People does not search the web.
 
@@ -233,9 +233,13 @@ Pages whose preview contains the number or address come first. The others are li
 
 Some sites, such as VSCO and Instagram, only answer a real visitor. Under "Couldn't check", press **Check in a window**. The page opens in the same kind of temporary browser window that the web search uses. If the site asks whether you are a person, answer it there: Vidocq never answers for you. It then reads the public page and adds the account, with its name, bio and picture, to the results. The usual accuracy rules still apply, including the check with a made-up name.
 
+## VSCO
+
+The **VSCO** page takes one username or profile link. **Look it up** opens the profile in a browser window, shows its name, text and picture, and saves the answer in History. **Save all photos** saves the public photos without looking it up first.
+
 ## Saving photos
 
-A VSCO match has a **Save photos** button. Choose a folder and Vidocq opens the profile in a window, scrolls to the end and saves the photos that everyone can see, in the largest size the site hands out. Run it again later and only new photos are added. "All photos.html" in the same folder shows them all, with where they came from and a SHA-256 fingerprint of each file. Dates in file names are worked out from the site's photo numbers and can be wrong. Videos and journals are not saved. Vidocq does not sign in, use a key or get past private pages. The photos belong to the person who made them.
+The VSCO page has a **Save all photos** button, and a VSCO match in the results has a **Save photos** button. Choose a folder and Vidocq opens the profile in a window, scrolls to the end and saves the photos that everyone can see, in the largest size the site hands out. Run it again later and only new photos are added. "All photos.html" in the same folder shows them all, with where they came from and a SHA-256 fingerprint of each file. Dates in file names are worked out from the site's photo numbers and can be wrong. Videos and journals are not saved. Vidocq does not sign in, use a key or get past private pages. The photos belong to the person who made them.
 
 ## People
 

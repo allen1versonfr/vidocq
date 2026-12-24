@@ -123,10 +123,28 @@ pub struct ResultsPanel {
 }
 
 /// Photos of one profile that are being saved.
-struct Saving {
+pub struct Saving {
     run: photos::Run,
     line: String,
     looking: bool,
+}
+
+impl Saving {
+    /// Asks for a folder first. Nothing starts without one.
+    pub fn start(ctx: &egui::Context, site: &sites::Site, username: &str) -> Option<Self> {
+        let pattern = site.photos.clone()?;
+        let title = format!("{} - {username}", site.name);
+        let folder = dialogs::folder()?.join(dialogs::folder_name(&title));
+        let page = site.profile(username);
+        let repaint = ctx.clone();
+        Some(Self {
+            run: photos::start(title, page, pattern, folder, move || {
+                repaint.request_repaint();
+            }),
+            line: "Opening the profile in a browser window…".into(),
+            looking: true,
+        })
+    }
 }
 
 impl ResultsPanel {
@@ -764,10 +782,9 @@ fn show_photos(ui: &mut egui::Ui, profile: &Value, saving: &mut Option<Saving>) 
     let Some(site) = sites::find(platform) else {
         return;
     };
-    let Some(pattern) = &site.photos else {
+    if site.photos.is_none() {
         return;
-    };
-    let page = site.profile(username).to_string();
+    }
     let button = egui::Button::new("Save photos").small();
     let clicked = ui
         .add_enabled(saving.is_none(), button)
@@ -777,22 +794,13 @@ fn show_photos(ui: &mut egui::Ui, profile: &Value, saving: &mut Option<Saving>) 
                  made them, so ask before you share them.",
         )
         .clicked();
-    if clicked && let Some(folder) = dialogs::folder() {
-        let title = format!("{} - {username}", site.name);
-        let folder = folder.join(dialogs::folder_name(&title));
-        let repaint = ui.ctx().clone();
-        *saving = Some(Saving {
-            run: photos::start(title, page, pattern.clone(), folder, move || {
-                repaint.request_repaint();
-            }),
-            line: "Opening the profile in a browser window…".into(),
-            looking: true,
-        });
+    if clicked {
+        *saving = Saving::start(ui.ctx(), site, username);
     }
 }
 
 /// How far saving photos is. It goes on while other results are open.
-fn show_saving(ui: &mut egui::Ui, saving: &mut Option<Saving>, status: &mut String) {
+pub fn show_saving(ui: &mut egui::Ui, saving: &mut Option<Saving>, status: &mut String) {
     let Some(current) = saving else {
         return;
     };
@@ -858,6 +866,33 @@ fn show_leads(ui: &mut egui::Ui, leads: &[Lead], busy: bool) -> Option<Lead> {
     follow
 }
 
+/// What the profile says about itself.
+pub fn show_details(ui: &mut egui::Ui, details: &Value) {
+    let mut facts = Vec::new();
+    for (key, label) in FACTS {
+        let value = text(details, key);
+        if !value.is_empty() {
+            facts.push(format!("{label}: {value}"));
+        }
+    }
+    if !facts.is_empty() {
+        ui.add(egui::Label::new(facts.join("  ·  ")).wrap());
+    }
+    let bio = text(details, "bio");
+    if !bio.is_empty() {
+        ui.add(egui::Label::new(format!("Bio: {bio}")).wrap());
+    }
+    let links = details["links"].as_array();
+    if let Some(links) = links.filter(|links| !links.is_empty()) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Links:");
+            for link in links.iter().filter_map(Value::as_str) {
+                ui.hyperlink_to(link, link);
+            }
+        });
+    }
+}
+
 fn show_match(ui: &mut egui::Ui, row: &mut Value, clues: &[String]) -> bool {
     let mut edited = false;
     let profile = &row["profile"];
@@ -885,29 +920,7 @@ fn show_match(ui: &mut egui::Ui, row: &mut Value, clues: &[String]) -> bool {
             ui.ctx().copy_text(url.clone());
         }
     });
-    let mut facts = Vec::new();
-    for (key, label) in FACTS {
-        let value = text(details, key);
-        if !value.is_empty() {
-            facts.push(format!("{label}: {value}"));
-        }
-    }
-    if !facts.is_empty() {
-        ui.add(egui::Label::new(facts.join("  ·  ")).wrap());
-    }
-    let bio = text(details, "bio");
-    if !bio.is_empty() {
-        ui.add(egui::Label::new(format!("Bio: {bio}")).wrap());
-    }
-    let links = details["links"].as_array();
-    if let Some(links) = links.filter(|links| !links.is_empty()) {
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Links:");
-            for link in links.iter().filter_map(Value::as_str) {
-                ui.hyperlink_to(link, link);
-            }
-        });
-    }
+    show_details(ui, details);
     if !clues.is_empty() {
         ui.add(egui::Label::new(format!("Hints (not proof): {}", clues.join("  ·  "))).wrap());
     }
