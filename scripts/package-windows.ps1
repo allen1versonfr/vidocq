@@ -19,7 +19,7 @@ try {
         $tomliImports += @('--hidden-import', $module)
     }
     & $pythonCommand -m PyInstaller --noconfirm --onefile --name sherlock-worker `
-        --collect-data sherlock_project --copy-metadata sherlock-project @tomliImports --distpath "$build/dist" `
+        --collect-data sherlock_project --add-data "$repo/workers/sherlock/removed.json;." --copy-metadata sherlock-project @tomliImports --distpath "$build/dist" `
         --workpath "$build/work" --specpath "$build" workers/sherlock/worker.py
     $env:VIDOCQ_WORKER = "$build/dist/sherlock-worker.exe"
     cargo build --release --locked -p vidocq-app

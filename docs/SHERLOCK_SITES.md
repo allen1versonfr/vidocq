@@ -2,7 +2,7 @@
 
 On 2026-12-24 every one of the 481 sites in Sherlock 0.16.2 was asked about the account that Sherlock itself names as an example, and about two made-up names. Sherlock's own rules decided the answers. The test ran once, from a data centre, which many sites refuse, so "blocked" says nothing about how a site behaves on a home connection.
 
-No site was removed from Vidocq.
+155 of these sites were removed afterwards, see [REMOVED_SITES.md](REMOVED_SITES.md).
 
 Added to the Rust engine in v0.37.0: Kick, Substack, Archive.org, Telegram, Pinterest, Linktree, Venmo, Reddit, Snapchat, Letterboxd, LinkedIn, Medium and Threads.
 

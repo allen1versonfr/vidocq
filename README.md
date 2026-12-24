@@ -63,6 +63,8 @@ The package script builds a standalone executable with the pinned Sherlock worke
 
     python scripts/smoke-windows.py dist/Vidocq.exe
 
+Sherlock is asked about 307 sites. 155 others were removed because they answered wrongly or are rarely useful, see [docs/REMOVED_SITES.md](docs/REMOVED_SITES.md).
+
 Site checks use up to five seconds to connect and twelve seconds of read inactivity. Smaller search timeout settings take precedence. Sherlock records blocked and rate-limited sites without retries. Sherlock checks redirected successes against the original profile request; unrelated destinations and search pages are reported as indeterminate, and login redirects are blocked. Benchmark reports include per-site elapsed times and the transport policy.
 
 An optional local site calibration file records the results of three independent synthetic control handles checked against the same Sherlock catalog. Sites claiming all three controls are treated as indeterminate when they subsequently claim a profile match. This is a conservative reliability judgment from the controls, so a real match can also be withheld. Choose the calibration JSON file on Search, under More options with Sherlock selected, to enable it. Calibration files stay local, and benchmark reports record the calibration digest.

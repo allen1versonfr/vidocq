@@ -20,6 +20,8 @@ from sherlock_project.sites import SitesInformation
 
 CONNECT_TIMEOUT_SECONDS = 5
 READ_TIMEOUT_SECONDS = 12
+# Sites that answer wrongly or that nobody misses. See docs/REMOVED_SITES.md.
+REMOVED = frozenset(json.loads((Path(__file__).parent / "removed.json").read_text(encoding="utf-8")))
 
 
 def request_timeout(configured):
@@ -31,7 +33,7 @@ def execute(request, emit=None):
     catalog = {
         site.name: site.information
         for site in SitesInformation(str(catalog_path), honor_exclusions=False)
-        if not site.is_nsfw
+        if not site.is_nsfw and site.name not in REMOVED
     }
     if request.get("health"):
         return {
@@ -49,7 +51,7 @@ def execute(request, emit=None):
         import requests
 
         def respond(session, method, url, **kwargs):
-            if request.get("fixture_stall") and "reddit.com" in (url or ""):
+            if request.get("fixture_stall") and "gitlab.com" in (url or ""):
                 __import__("time").sleep(60)
             response = requests.Response()
             response.status_code = 200

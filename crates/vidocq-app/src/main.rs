@@ -372,7 +372,7 @@ fn smoke(report: &Path) -> Result<(), String> {
     }
     let partial = worker::run(
         json!({
-            "usernames":["vidocqfixture"], "platforms":["GitHub","Reddit"],
+            "usernames":["vidocqfixture"], "platforms":["GitHub","GitLab"],
             "timeout_seconds":30, "fixture":true, "fixture_stall":true, "stream":true
         }),
         &stop,
@@ -665,6 +665,10 @@ impl App {
             }
         };
         let jobs = build(self.results.checks(), self.timeout, calibration.as_ref());
+        if jobs.is_empty() {
+            self.status = "Vidocq no longer asks these sites, so there is nothing to check.".into();
+            return;
+        }
         let (record, filed) = (self.results.record(), self.results.filed());
         let query = self.results.query().to_owned();
         if !everything {
