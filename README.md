@@ -87,10 +87,11 @@ Run a synthetic comparison and use Review synthetic observations to label each o
 
 ## Native engine
 
-The native Rust engine is the default and is called Vidocq in the app. It checks 42 services without starting a Python worker. They are listed in `crates/vidocq-app/src/sites.json`; a service with a structured API can usually be added there without writing code. Every entry names a public account in `known` for Test all sites. Native requests have a twelve-second total timeout cap and a five-second connection cap. Exact account identifiers are checked against public response evidence; a match is evidence of a profile at that identifier, not ownership by a particular person.
+The native Rust engine is the default and is called Vidocq in the app. It checks 55 services without starting a Python worker. They are listed in `crates/vidocq-app/src/sites.json`; a service with a structured API can usually be added there without writing code. Every entry names a public account in `known` for Test all sites. Native requests have a twelve-second total timeout cap and a five-second connection cap. Exact account identifiers are checked against public response evidence; a match is evidence of a profile at that identifier, not ownership by a particular person.
 
-- Public APIs: GitHub, GitLab, Hacker News, Codeberg, Gitea, DEV Community, Wikipedia, Bluesky (a plain name is completed to `name.bsky.social`; full handles such as `example.test` work too), six Mastodon servers, Keybase, Lichess, Chess.com, RubyGems, crates.io, Hugging Face, Codeforces, Gravatar, Scratch, Minecraft, Duolingo, Launchpad, Lobsters, Monkeytype, Codewars, Lemmy (lemmy.world), Mixcloud, Dailymotion and Wattpad.
-- Public profile pages: Instagram, TikTok, YouTube, Twitch, Spotify (exact profile ID), and VSCO (experimental, see "Sites that block the check"; authentication walls or weak metadata give unavailable or indeterminate results).
+- Public APIs: GitHub, GitLab, Hacker News, Codeberg, Gitea, DEV Community, Wikipedia, Bluesky (a plain name is completed to `name.bsky.social`; full handles such as `example.test` work too), six Mastodon servers, Keybase, Lichess, Chess.com, RubyGems, crates.io, Hugging Face, Codeforces, Gravatar, Scratch, Minecraft, Duolingo, Launchpad, Lobsters, Monkeytype, Codewars, Lemmy (lemmy.world), Mixcloud, Dailymotion, Wattpad, Kick, Substack, Archive.org and Reddit.
+- Public profile pages: Instagram, TikTok, YouTube, Twitch, Spotify (exact profile ID), Telegram (people, channels and groups), Pinterest, Linktree, Venmo, Snapchat, Threads, LinkedIn and VSCO (experimental, see "Sites that block the check"; authentication walls or weak metadata give unavailable or indeterminate results).
+- Public feeds: Letterboxd and Medium.
 - Official APIs requiring locally configured credentials: X (`VIDOCQ_X_BEARER_TOKEN`), Last.fm (`VIDOCQ_LASTFM_API_KEY`), and Steam (`VIDOCQ_STEAM_API_KEY`). Set these environment variables before launching Vidocq. Missing credentials yield `authentication_required` without making a request. Credentials are never included in the check results.
 
 When a site reports a match, the engine also asks it about a random made-up username. If the site claims that name exists too, its matches are listed under Couldn't check instead. This happens during each search and needs no calibration file.
@@ -231,7 +232,17 @@ Pages whose preview contains the number or address come first. The others are li
 
 ## Sites that block the check
 
-Some sites, such as VSCO and Instagram, only answer a real visitor. Under "Couldn't check", press **Check in a window**. The page opens in the same kind of temporary browser window that the web search uses. If the site asks whether you are a person, answer it there: Vidocq never answers for you. It then reads the public page and adds the account, with its name, bio and picture, to the results. The usual accuracy rules still apply, including the check with a made-up name.
+Some sites, such as VSCO, Instagram, Reddit and LinkedIn, only answer a real visitor. Under "Couldn't check", press **Check in a window**. The page opens in the same kind of temporary browser window that the web search uses. If the site asks whether you are a person, answer it there: Vidocq never answers for you. It then reads the public page and adds the account, with its name, bio and picture, to the results. The usual accuracy rules still apply, including the check with a made-up name.
+
+LinkedIn often asks visitors to sign in, and Threads does so for names that don't exist. Vidocq then says that it couldn't check.
+
+## Old pages
+
+Paste a link to see copies that the [Wayback Machine](https://web.archive.org/) kept, at most one per month. **See old versions** on a match does the same for that profile. The link is sent to web.archive.org. For a known profile its other addresses are asked too, such as twitter.com for X. Most pages were never copied, so no copy doesn't mean that a page never existed.
+
+## Email
+
+Tells whether an address belongs to a website that gives out throwaway addresses, using a list inside the app, see [crates/vidocq-app/data](crates/vidocq-app/data/README.md). Nothing is sent. An address that is not on the list can still be fake. A button searches for the part before the @ as a username.
 
 ## VSCO
 

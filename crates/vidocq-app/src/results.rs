@@ -87,6 +87,8 @@ pub enum Action {
     Follow(Lead),
     /// Check this site and username in a browser window.
     Window(String, String),
+    /// Look for old copies of this profile.
+    OldPages(String),
     /// Open the Search page.
     NewSearch,
 }
@@ -482,7 +484,7 @@ impl ResultsPanel {
             .show(ui, |ui| {
                 self.show_changes(ui);
                 match self.show_matches(ui, database, busy, status) {
-                    Some(lead) => action = Some(Action::Follow(lead)),
+                    Some(wanted) => action = Some(wanted),
                     None => ui.add_space(6.0),
                 }
                 if let Some(wanted) = self.show_unanswered(ui, busy) {
@@ -702,7 +704,7 @@ impl ResultsPanel {
         database: Option<&Connection>,
         busy: bool,
         status: &mut String,
-    ) -> Option<Lead> {
+    ) -> Option<Action> {
         let filter = self.filter.trim().to_lowercase();
         let mut order: Vec<_> = (0..self.rows.len())
             .filter(|&index| {
@@ -719,7 +721,7 @@ impl ResultsPanel {
             });
         }
         let mut edited = false;
-        let mut follow = None;
+        let mut action = None;
         for index in order {
             ui.push_id(index, |ui| {
                 ui.group(|ui| {
@@ -762,9 +764,18 @@ impl ResultsPanel {
                             }
                         });
                     });
-                    show_photos(ui, &self.rows[index]["profile"], &mut self.saving);
+                    ui.horizontal_wrapped(|ui| {
+                        show_photos(ui, &self.rows[index]["profile"], &mut self.saving);
+                        let button = ui.small_button("See old versions").on_hover_text(
+                            "Looks for copies of this profile from earlier, kept by the Wayback Machine.",
+                        );
+                        if button.clicked() {
+                            let link = text(&self.rows[index]["profile"], "url").to_owned();
+                            action = Some(Action::OldPages(link));
+                        }
+                    });
                     if let Some(lead) = show_leads(ui, leads, busy) {
-                        follow = Some(lead);
+                        action = Some(Action::Follow(lead));
                     }
                 });
             });
@@ -772,7 +783,7 @@ impl ResultsPanel {
         if edited {
             self.edited = Some(Instant::now());
         }
-        follow
+        action
     }
 }
 

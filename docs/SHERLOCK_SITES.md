@@ -4,6 +4,8 @@ On 2026-12-24 every one of the 481 sites in Sherlock 0.16.2 was asked about the 
 
 No site was removed from Vidocq.
 
+Added to the Rust engine in v0.37.0: Kick, Substack, Archive.org, Telegram, Pinterest, Linktree, Venmo, Reddit, Snapchat, Letterboxd, LinkedIn, Medium and Threads.
+
 ## Worth moving to the Rust engine
 
 **First: structured answers.** A real account was found and a made-up one was not. Most fit `sites.json` without new code.

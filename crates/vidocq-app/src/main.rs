@@ -13,6 +13,7 @@ mod diagnostics;
 mod dialogs;
 mod directory;
 mod document_check;
+mod email_page;
 mod evaluation;
 mod export;
 mod fixture_feedback;
@@ -25,6 +26,7 @@ mod lookup;
 mod menu;
 mod native;
 mod offline_sources;
+mod old_pages;
 mod people;
 mod phone;
 mod phone_lookup;
@@ -411,6 +413,8 @@ enum Page {
     People,
     Address,
     Vsco,
+    Email,
+    OldPages,
     Association,
 }
 
@@ -475,6 +479,8 @@ struct App {
     people: people::PeoplePanel,
     address: address_page::AddressPage,
     vsco: vsco_page::VscoPage,
+    email: email_page::EmailPage,
+    old_pages: old_pages::OldPages,
     association: association::AssociationPanel,
     menu: menu::Menu,
     updates: updater::UpdatePanel,
@@ -533,6 +539,8 @@ impl App {
             people: people::PeoplePanel::default(),
             address: address_page::AddressPage::default(),
             vsco: vsco_page::VscoPage::default(),
+            email: email_page::EmailPage::default(),
+            old_pages: old_pages::OldPages::default(),
             association: association::AssociationPanel::default(),
             menu: menu::Menu::new(data.clone()),
             updates: updater::UpdatePanel::new(data),
@@ -1047,6 +1055,10 @@ impl App {
                     Some(results::Action::Window(platform, username)) => {
                         self.check_in_window(ctx, platform, username);
                     }
+                    Some(results::Action::OldPages(link)) => {
+                        self.old_pages.start(ctx, &link);
+                        self.page = Page::OldPages;
+                    }
                     Some(results::Action::NewSearch) => self.page = Page::Search,
                     None => {}
                 }
@@ -1096,6 +1108,13 @@ impl App {
                     self.open_search(id);
                 }
             }
+            Page::Email => {
+                if let Some(name) = self.email.show(ui) {
+                    self.names = name;
+                    self.page = Page::Search;
+                }
+            }
+            Page::OldPages => self.old_pages.show(ui),
             Page::Association => {
                 egui::ScrollArea::vertical().show(ui, |ui| self.association.show(ui));
             }

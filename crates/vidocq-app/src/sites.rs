@@ -17,6 +17,9 @@ pub enum Kind {
     Tiktok,
     OpenGraph,
     Youtube,
+    Telegram,
+    /// The feed of what an account publishes.
+    Feed,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -158,9 +161,20 @@ pub struct Site {
     pub known: String,
     #[serde(default)]
     pub case_sensitive: bool,
+    /// The site only finds names written in small letters.
+    #[serde(default)]
+    lowercase: bool,
     /// Status codes that mean the account does not exist.
     #[serde(default)]
     pub missing_status: Vec<u16>,
+    /// Status codes this site uses to turn visitors away.
+    #[serde(default)]
+    pub refused_status: Vec<u16>,
+    /// Text on an ordinary page that says this account does not exist.
+    missing_text: Option<String>,
+    /// The structured answer can also be read in a browser window.
+    #[serde(default)]
+    window: bool,
     #[serde(default = "body_limit")]
     body_limit_kb: u64,
     /// Media types accepted in addition to the usual one.
@@ -180,6 +194,9 @@ pub struct Site {
     pub id: Option<Id>,
     /// A returned address that must be this profile's.
     profile_url: Option<String>,
+    /// Accepted `og:type` values of a profile page.
+    #[serde(default = "profile_type")]
+    pub page_type: Vec<String>,
     /// Page metadata that must name the account.
     #[serde(default)]
     pub evidence: Vec<String>,
@@ -189,6 +206,10 @@ pub struct Site {
     pub photos: Option<String>,
     #[serde(skip)]
     username_pattern: Option<Regex>,
+}
+
+fn profile_type() -> Vec<String> {
+    vec!["profile".into()]
 }
 
 fn body_limit() -> u64 {
@@ -224,6 +245,11 @@ pub fn find(name: &str) -> Option<&'static Site> {
 impl Site {
     /// Usernames are restricted to URL-safe characters by `valid`.
     pub fn endpoint(&self, username: &str) -> Url {
+        let username = if self.lowercase {
+            &username.to_ascii_lowercase()
+        } else {
+            username
+        };
         Url::parse(&self.request.replace("{}", username)).expect("site request address")
     }
 
@@ -249,6 +275,17 @@ impl Site {
 
     pub fn html(&self) -> bool {
         self.kind != Kind::Json
+    }
+
+    /// Whether a visit in a browser window can be read.
+    pub fn windowed(&self) -> bool {
+        self.window || (self.html() && self.kind != Kind::Feed)
+    }
+
+    pub fn says_missing(&self, username: &str, page: &str) -> bool {
+        self.missing_text
+            .as_ref()
+            .is_some_and(|text| page.contains(&text.replace("{}", username)))
     }
 
     pub fn body_limit(&self) -> u64 {
@@ -310,7 +347,7 @@ impl Site {
         let identity = self.identity.as_ref().is_none_or(|path| {
             body.pointer(path)
                 .and_then(Value::as_str)
-                .is_some_and(|name| self.same_name(name, username))
+                .is_some_and(|name| self.same_name(name.trim_start_matches('@'), username))
         });
         let id = self.id.as_ref().is_none_or(|id| {
             let Some(value) = body.pointer(&id.path) else {
@@ -353,7 +390,7 @@ impl Site {
             && (self.profile.contains('?') || address.query().is_none())
     }
 
-    fn account_in(&self, url: &Url) -> Option<String> {
+    pub fn account_in(&self, url: &Url) -> Option<String> {
         std::iter::once(&self.profile)
             .chain(&self.aliases)
             .find_map(|template| {
@@ -392,9 +429,10 @@ fn address_key(url: &Url, with_query: bool) -> Option<String> {
 }
 
 /// Page names that look like usernames in an address but are not accounts.
-const RESERVED: [&str; 34] = [
+const RESERVED: [&str; 39] = [
     "about",
     "account",
+    "addstickers",
     "apps",
     "blog",
     "channel",
@@ -408,8 +446,10 @@ const RESERVED: [&str; 34] = [
     "help",
     "home",
     "i",
+    "ideas",
     "intent",
     "join",
+    "joinchat",
     "legal",
     "login",
     "news",
@@ -417,6 +457,7 @@ const RESERVED: [&str; 34] = [
     "orgs",
     "p",
     "privacy",
+    "proxy",
     "reel",
     "search",
     "settings",
@@ -425,6 +466,7 @@ const RESERVED: [&str; 34] = [
     "sponsors",
     "tag",
     "tags",
+    "today",
     "topics",
     "watch",
 ];

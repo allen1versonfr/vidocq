@@ -18,8 +18,10 @@ const EVERYDAY: [(&str, &[(Page, &str)]); 3] = [
             (Page::Search, "Search"),
             (Page::Results, "Results"),
             (Page::Phone, "Phone number"),
+            (Page::Email, "Email"),
             (Page::Address, "Address"),
             (Page::Vsco, "VSCO"),
+            (Page::OldPages, "Old pages"),
         ],
     ),
     (

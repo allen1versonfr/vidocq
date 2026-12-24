@@ -85,7 +85,7 @@ pub fn window_helps(check: &Value) -> bool {
             "blocked" | "indeterminate" | "window_failed"
         )
         && check.get("reliability_reason").is_none()
-        && crate::sites::find(text(check, "platform")).is_some_and(|site| site.html())
+        && crate::sites::find(text(check, "platform")).is_some_and(|site| site.windowed())
 }
 
 /// Whether asking again could give a different answer.
