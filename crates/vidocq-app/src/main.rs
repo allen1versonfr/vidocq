@@ -6,6 +6,8 @@ mod address_lookup;
 mod address_page;
 mod association;
 mod benchmark;
+mod bitcoin_page;
+mod car_page;
 mod changes;
 mod clock;
 mod dashboard;
@@ -20,6 +22,7 @@ mod fixture_feedback;
 mod fixture_runner;
 mod history;
 mod investigation;
+mod job;
 mod leads;
 mod library;
 mod lookup;
@@ -31,6 +34,7 @@ mod people;
 mod phone;
 mod phone_lookup;
 mod phone_page;
+mod photo_page;
 mod photos;
 mod picture;
 mod platforms;
@@ -46,6 +50,7 @@ mod updater;
 mod variants;
 mod vsco_page;
 mod web;
+mod website_page;
 mod worker;
 
 use std::{
@@ -415,6 +420,10 @@ enum Page {
     Vsco,
     Email,
     OldPages,
+    Website,
+    Photo,
+    Car,
+    Bitcoin,
     Association,
 }
 
@@ -481,6 +490,10 @@ struct App {
     vsco: vsco_page::VscoPage,
     email: email_page::EmailPage,
     old_pages: old_pages::OldPages,
+    website: website_page::WebsitePage,
+    photo: photo_page::PhotoPage,
+    car: car_page::CarPage,
+    bitcoin: bitcoin_page::BitcoinPage,
     association: association::AssociationPanel,
     menu: menu::Menu,
     updates: updater::UpdatePanel,
@@ -541,6 +554,10 @@ impl App {
             vsco: vsco_page::VscoPage::default(),
             email: email_page::EmailPage::default(),
             old_pages: old_pages::OldPages::default(),
+            website: website_page::WebsitePage::default(),
+            photo: photo_page::PhotoPage::default(),
+            car: car_page::CarPage::default(),
+            bitcoin: bitcoin_page::BitcoinPage::default(),
             association: association::AssociationPanel::default(),
             menu: menu::Menu::new(data.clone()),
             updates: updater::UpdatePanel::new(data),
@@ -1115,6 +1132,15 @@ impl App {
                 }
             }
             Page::OldPages => self.old_pages.show(ui),
+            Page::Website => {
+                if let Some(website_page::Next::OldPages(link)) = self.website.show(ui) {
+                    self.old_pages.start(ctx, &link);
+                    self.page = Page::OldPages;
+                }
+            }
+            Page::Photo => self.photo.show(ui),
+            Page::Car => self.car.show(ui),
+            Page::Bitcoin => self.bitcoin.show(ui),
             Page::Association => {
                 egui::ScrollArea::vertical().show(ui, |ui| self.association.show(ui));
             }

@@ -46,6 +46,25 @@ pub fn open(kind: &str, extension: &str) -> Option<PathBuf> {
     }
 }
 
+/// Asks for one photo.
+pub fn photo() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        rfd::FileDialog::new()
+            .add_filter(
+                "Photos",
+                &[
+                    "jpg", "jpeg", "png", "webp", "heic", "heif", "avif", "tif", "tiff",
+                ],
+            )
+            .pick_file()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// Asks for a folder, starting at Downloads.
 pub fn folder() -> Option<PathBuf> {
     #[cfg(windows)]

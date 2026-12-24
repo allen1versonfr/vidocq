@@ -244,6 +244,22 @@ Paste a link to see copies that the [Wayback Machine](https://web.archive.org/) 
 
 Tells whether an address belongs to a website that gives out throwaway addresses, using a list inside the app, see [crates/vidocq-app/data](crates/vidocq-app/data/README.md). Nothing is sent. An address that is not on the list can still be fake. A button searches for the part before the @ as a username.
 
+## Website
+
+Shows who registered a web address, since when, through which company, and who runs the server. Vidocq asks the official registries directly: the one for the ending (such as .com), the company that sold the name, and the one for the server's internet address. The website itself is not opened. Owners are often hidden.
+
+## Photo
+
+Shows the place, date, camera and other details stored in a photo file (JPG, PNG, WebP, HEIC, AVIF or TIFF). The file is read on the computer and not sent anywhere. Most social media sites remove these details, and anybody can change them. Links to reverse image searches are there too; the user has to put the photo in themselves.
+
+## Car
+
+Type a VIN to see the make, model, year, engine and factory, recalls for the model, and safety checks with the mileage in New York State. A VIN or a US license plate is also looked up in public records that name somebody: New York City taxis and hire cars (license holder), New York car sharing (the rental company) and roadside checks of trucks and buses across the US (the company running them). Registration records of private cars are closed by US law, so for most cars the owner is not public. Records come from NHTSA, the US Department of Transportation, New York City and New York State.
+
+## Bitcoin
+
+Type an address to see the balance, the totals, and every payment in and out with its date, the other addresses and the dollar value on that day. If the US Treasury's sanctions list names the owner of the address, or of an address it traded with, the name is shown. Other owners are not public. The address is sent to blockstream.info, or to mempool.space if that doesn't answer; prices come from mempool.space.
+
 ## VSCO
 
 The **VSCO** page takes one username or profile link. **Look it up** opens the profile in a browser window, shows its name, text and picture, and saves the answer in History. **Save all photos** saves the public photos without looking it up first.

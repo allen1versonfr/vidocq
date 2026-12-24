@@ -10,9 +10,11 @@
 | 2 | Photo check | Hidden data in a photo: place, date, camera. Plus buttons for reverse image searches. | Read on the computer itself | No service needed. Most social sites remove this data. |
 | 3 | Email, continued | Whether the domain takes mail, and a public Gravatar profile | DNS over HTTPS (tried), Gravatar (tried) | Free, no key. Sends the domain or a fingerprint of the address. |
 | 4 | Company and name check | Sanctions lists, offshore leaks, links between powerful people and companies | US Treasury list (tried), ICIJ Offshore Leaks (tried), LittleSis (tried) | Free, no key. Same names are common, so results are leads only. |
-| 5 | Car lookup (VIN) | Make, model, year and factory of a vehicle. Not the owner. | NHTSA (tried) | Free, no key |
+| 5 | Car lookup (VIN) | Make, model, year and factory of a vehicle. The owner only for New York taxis and hire cars, and the company for inspected trucks and buses. | NHTSA (tried) | Free, no key |
 | 6 | Crypto address | Balance and number of payments of a Bitcoin address | Blockstream (tried) | Free, no key |
 | 7 | Court records | US court cases that name a person or company | CourtListener | Needs a free account and key |
+
+Built in v0.37.0: 1, 2, 5 and 6. The sanctions list of 4 is used for Bitcoin addresses.
 
 ## All 33 categories
 
