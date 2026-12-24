@@ -586,7 +586,8 @@ pub fn find_same(
     // Cropped copies (a vertical cut for phones, a zoom): line up a frame of each by its ORB points, fingerprint the
     // bigger video again inside that region only, and the usual frame-by-frame check decides.
     let listed: Vec<Vec<&Points>> = points.iter().map(|p| p.iter().collect()).collect();
-    let cands: Vec<_> = cropmatch::candidates(&listed)
+    let tick = |done| progress("Comparing video details", done, listed.len());
+    let cands: Vec<_> = cropmatch::candidates(&listed, &tick)
         .into_iter()
         .filter(|(a, b)| of.find(*a) != of.find(*b))
         .collect();

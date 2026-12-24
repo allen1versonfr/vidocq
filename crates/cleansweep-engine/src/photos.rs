@@ -612,7 +612,8 @@ pub fn find_similar(
             same_time.extend(near.into_iter().map(|(_, b)| ordered(*a, *b)));
         }
     }
-    let mut cands: HashSet<(usize, usize)> = cropmatch::candidates(&listed)
+    let tick = |done| progress("Comparing photo details", done, listed.len());
+    let mut cands: HashSet<(usize, usize)> = cropmatch::candidates(&listed, &tick)
         .into_iter()
         .map(|(a, b)| ordered(feats[with[a]].0, feats[with[b]].0))
         .collect();

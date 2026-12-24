@@ -4,7 +4,7 @@
 use crate::cv::{self, Mat, Points, Searcher, Similarity};
 use crate::pil::Img;
 use rayon::prelude::*;
-use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub const SIDE: usize = 640;
 const FEATURES: usize = 400;
@@ -29,8 +29,9 @@ const LSH: [[usize; 18]; 6] = [
         116, 51, 81, 9, 216, 99, 238, 113, 120, 140, 58, 235, 190, 14, 191, 174, 137, 89,
     ],
 ];
-const GROUP_MAX: usize = 40; // a key shared by more photos than this is a plain texture, not evidence
+const GROUP_MAX: usize = 400; // a key shared by more photos than this is a plain texture, not evidence
 const MIN_VOTES: u32 = 6;
+const PARTNERS: usize = 20; // photos each one is lined up with at most, besides those that chose it themselves
 const MIN_INLIERS: usize = 25;
 const MAX_TURN: f64 = 0.03; // radians: a crop isn't rotated
 pub const CROP_MIN: f64 = 0.01; // share of the bigger photo the crop covers
@@ -67,39 +68,99 @@ pub fn features(g: &Img) -> Option<Points> {
 }
 
 /// Pairs (by index, lower first) sharing enough ORB points to be worth lining up. Each item is one photo's points.
-pub fn candidates(items: &[Vec<&Points>]) -> Vec<(usize, usize)> {
-    let mut votes: HashMap<(u32, u32), u32> = HashMap::new();
-    for bits in LSH {
-        let mut keys: Vec<(u32, u32)> = vec![];
-        for (i, sets) in items.iter().enumerate() {
-            for d in sets.iter().flat_map(|p| &p.des) {
-                let key = bits
-                    .iter()
-                    .enumerate()
-                    .fold(0, |k, (j, b)| k | (((d[b / 8] >> (b % 8)) & 1) as u32) << j);
-                keys.push((key, i as u32));
-            }
-        }
-        keys.sort_unstable();
-        keys.dedup();
-        for g in keys.chunk_by(|a, b| a.0 == b.0) {
-            if g.len() < 2 || g.len() > GROUP_MAX {
-                continue;
-            }
-            for (n, a) in g.iter().enumerate() {
-                for b in &g[n + 1..] {
-                    *votes.entry((a.1, b.1)).or_default() += 1;
+/// Any two photos share some by chance, and lining up every pair of thousands of photos takes hours. A real copy shares
+/// far more, so only the best partners of each photo are kept.
+pub fn candidates(items: &[Vec<&Points>], tick: &(dyn Fn(usize) + Sync)) -> Vec<(usize, usize)> {
+    let tables: Vec<Table> = LSH.par_iter().map(|bits| Table::new(bits, items)).collect();
+    let done = AtomicUsize::new(0);
+    let mut out: Vec<(usize, usize)> = (0..items.len())
+        .into_par_iter()
+        .map_init(
+            || vec![0u32; items.len()],
+            |votes, a| {
+                let mut met = vec![];
+                for (bits, table) in LSH.iter().zip(&tables) {
+                    for key in keys(bits, &items[a]) {
+                        let same = table.photos(key);
+                        if same.len() > GROUP_MAX {
+                            continue;
+                        }
+                        for b in same.iter().map(|b| *b as usize).filter(|b| *b != a) {
+                            if votes[b] == 0 {
+                                met.push(b);
+                            }
+                            votes[b] += 1;
+                        }
+                    }
                 }
-            }
-        }
-    }
-    let mut out: Vec<_> = votes
-        .into_iter()
-        .filter(|v| v.1 >= MIN_VOTES)
-        .map(|((a, b), _)| (a as usize, b as usize))
+                let mut best: Vec<(u32, usize)> = met
+                    .iter()
+                    .map(|b| (std::mem::take(&mut votes[*b]), *b))
+                    .filter(|(n, _)| *n >= MIN_VOTES)
+                    .collect();
+                best.sort_unstable_by(|x, y| y.0.cmp(&x.0).then(x.1.cmp(&y.1)));
+                best.truncate(PARTNERS);
+                tick(done.fetch_add(1, Ordering::Relaxed) + 1);
+                best.into_iter()
+                    .map(|(_, b)| (a.min(b), a.max(b)))
+                    .collect::<Vec<_>>()
+            },
+        )
+        .flatten_iter()
         .collect();
     out.sort_unstable();
+    out.dedup();
     out
+}
+
+/// One photo's different keys for a lookup table.
+fn keys(bits: &[usize; 18], photo: &[&Points]) -> Vec<u32> {
+    let mut out: Vec<u32> = photo
+        .iter()
+        .flat_map(|p| &p.des)
+        .map(|d| {
+            bits.iter()
+                .enumerate()
+                .fold(0, |k, (j, b)| k | (((d[b / 8] >> (b % 8)) & 1) as u32) << j)
+        })
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Which photos have a key.
+struct Table {
+    /// Where each key's photos begin.
+    starts: Vec<u32>,
+    photos: Vec<u32>,
+}
+
+impl Table {
+    fn new(bits: &[usize; 18], items: &[Vec<&Points>]) -> Table {
+        let all: Vec<Vec<u32>> = items.par_iter().map(|p| keys(bits, p)).collect();
+        let mut starts = vec![0u32; (1 << 18) + 1];
+        for k in all.iter().flatten() {
+            starts[*k as usize + 1] += 1;
+        }
+        for k in 1..starts.len() {
+            starts[k] += starts[k - 1];
+        }
+        let mut next = starts.clone();
+        let mut photos = vec![0; starts[1 << 18] as usize];
+        for (i, own) in all.iter().enumerate() {
+            for k in own {
+                let at = &mut next[*k as usize];
+                photos[*at as usize] = i as u32;
+                *at += 1;
+            }
+        }
+        Table { starts, photos }
+    }
+    fn photos(&self, key: u32) -> &[u32] {
+        let k = key as usize;
+        &self.photos[self.starts[k] as usize..self.starts[k + 1] as usize]
+    }
 }
 
 /// How photo a lines up on photo b: (transform between their searched sizes, points that agree), or None if they
@@ -287,4 +348,48 @@ pub fn refine(small: &Img, big: &Img, rect: &Rect) -> Rect {
         .flatten()
         .fold((-2.0, *rect), |a, b| if b.0 > a.0 { b } else { a })
         .1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strangers_do_not_crowd_out_a_real_copy() {
+        let mut seed = 88_172_645_463_325_252u64;
+        let mut random = |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 20) as usize % below
+        };
+        // Details of real photos resemble each other, so strangers share many by chance.
+        let common: Vec<[u8; 32]> = (0..300)
+            .map(|_| std::array::from_fn(|_| random(256) as u8))
+            .collect();
+        let mut photo = || Points {
+            pts: vec![[0.0; 2]; 200],
+            des: (0..200)
+                .map(|_| {
+                    let mut d = common[random(300)];
+                    for _ in 0..20 {
+                        let bit = random(256);
+                        d[bit / 8] ^= 1 << (bit % 8);
+                    }
+                    d
+                })
+                .collect(),
+            size: (640, 480),
+        };
+        let mut all: Vec<Points> = (0..400).map(|_| photo()).collect();
+        // A crop still has half of the details.
+        let mut copy = photo();
+        copy.des[..100].copy_from_slice(&all[7].des[..100]);
+        all.push(copy);
+        let listed: Vec<Vec<&Points>> = all.iter().map(|p| vec![p]).collect();
+        let found = candidates(&listed, &|_| {});
+        assert!(found.contains(&(7, 400)));
+        assert!(found.len() > 400, "too easy: {}", found.len());
+        assert!(found.len() <= all.len() * PARTNERS, "{}", found.len());
+    }
 }
