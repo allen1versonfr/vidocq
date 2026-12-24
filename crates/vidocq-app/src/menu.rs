@@ -94,6 +94,17 @@ const EXPERT: [Extra; 5] = [
     ),
 ];
 
+/// The name of a page, for the log.
+pub fn name(page: Page) -> &'static str {
+    let everyday = EVERYDAY.iter().flat_map(|(_, pages)| pages.iter());
+    let known = everyday.map(|(target, label)| (*target, *label));
+    let more = MORE.iter().chain(&EXPERT);
+    known
+        .chain(more.map(|(target, label, _)| (*target, *label)))
+        .find(|(target, _)| *target == page)
+        .map_or("Other", |(_, label)| label)
+}
+
 /// What an unusual page is for, shown at its top.
 pub fn purpose(page: Page) -> Option<&'static str> {
     MORE.iter()

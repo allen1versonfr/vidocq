@@ -1009,7 +1009,7 @@ pub fn show_saving(
     while let Ok(step) = current.run.steps.try_recv() {
         match step {
             photos::Step::NeedsPerson => {
-                current.line = "Look at the browser window that opened. The site wants to know that you are a person. Answer it there, or press \"That's enough\" to save only the photos found so far.".into();
+                current.line = "Look at the browser window that opened. The site wants to know that you are a person. If the question doesn't go away in a few seconds, a second, normal window opens. Answer it there, and close that window when the question is gone. Vidocq then goes on by itself. Or press \"That's enough\" to save only the photos found so far.".into();
             }
             photos::Step::NeedsLogin => {
                 current.line = "Log in in the browser window that opened. Vidocq waits for you and goes on by itself.".into();

@@ -253,6 +253,7 @@ fn read_jpeg(path: &Path, side: Option<usize>, rgb: bool) -> Option<Img> {
 
 /// The photo as stored. With `side`, a JPEG may be decoded at 1/2, 1/4 or 1/8 size, at least about `side` pixels.
 fn open(path: &Path, side: Option<usize>, rgb: bool) -> Option<Img> {
+    let _work = crate::activity::working("Reading the photo", path);
     let b = head(path)?;
     let img = if b.starts_with(&[0xff, 0xd8]) {
         read_jpeg(path, side, rgb)?

@@ -4,13 +4,16 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{LazyLock, atomic::AtomicBool},
     thread,
+    time::Duration,
 };
 
 use reqwest::Url;
 use serde_json::{Value, json};
 use vidocq_core::{SearchRequest, same_profile};
 
-use super::{Engine, How, Live, SearchOutput, reliability::Calibration, search, sites, variants};
+use super::{
+    Engine, How, Live, SearchOutput, app_log, reliability::Calibration, search, sites, variants,
+};
 
 #[derive(Clone)]
 pub struct Job {
@@ -70,6 +73,31 @@ pub fn describe(check: &Value) -> &'static str {
         "unfinished" => "The search stopped before this check",
         "engine_failed" => "The engine could not run",
         _ => "The site's answer was unclear",
+    }
+}
+
+/// Notes in the log how a search went. Usernames are left out.
+pub fn write_down(outcome: &Outcome, time: Duration) {
+    let checks = &outcome.output.checks;
+    let failed: Vec<_> = checks.iter().filter(|check| unanswered(check)).collect();
+    app_log::note(format!(
+        "Search done in {} s: {} checks, {} without an answer, {} found",
+        time.as_secs(),
+        checks.len(),
+        failed.len(),
+        outcome.output.rows.len()
+    ));
+    for check in failed.iter().take(60) {
+        app_log::note(format!(
+            "No answer: {} ({}), {}, code {}",
+            text(check, "platform"),
+            text(check, "engine"),
+            text(check, "outcome"),
+            check["http_status"]
+        ));
+    }
+    for failure in &outcome.failures {
+        app_log::note(format!("Engine problem: {failure}"));
     }
 }
 

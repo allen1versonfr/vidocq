@@ -10,10 +10,13 @@ use crate::cv::{resize_area_u8, Points};
 use crate::decode::Video;
 use crate::pil::Img;
 use crate::union::Union;
-use crate::{par_progress, Progress};
+use crate::{activity, par_progress, Progress};
 use rayon::prelude::*;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
 
 const FRAMES: f64 = 32.0;
 const STEP: f64 = 0.5;
@@ -47,7 +50,67 @@ struct Signature {
     points: Vec<Points>,
 }
 
-fn grab(path: &Path, times: Option<&[f32]>) -> Option<(f64, Vec<(f64, Img)>)> {
+/// Length, and frames with their moments.
+type Frames = (f64, Vec<(f64, Img)>);
+
+/// Reading the video would take longer than anyone wants to wait.
+#[derive(Debug, PartialEq)]
+struct TooSlow;
+
+/// In some videos, going to a moment means decoding everything before it. For a long one that takes hours.
+const PATIENCE: Duration = Duration::from_secs(120);
+
+/// Does the work on a thread of its own, because a call into the video decoder can't be interrupted. `checkpoint`
+/// is called while waiting, and may end the scan.
+fn with_patience<T: Send + 'static>(
+    patience: Duration,
+    checkpoint: &dyn Fn(),
+    work: impl FnOnce(&AtomicBool) -> Option<T> + Send + 'static,
+) -> Result<Option<T>, TooSlow> {
+    struct Leave(Arc<AtomicBool>);
+    impl Drop for Leave {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    let leave = Leave(Arc::default());
+    let left = leave.0.clone();
+    let (send, answer) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(work(&left));
+    });
+    let end = Instant::now() + patience;
+    loop {
+        match answer.recv_timeout(Duration::from_millis(200)) {
+            Ok(got) => return Ok(got),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(None),
+            Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() > end => return Err(TooSlow),
+            Err(mpsc::RecvTimeoutError::Timeout) => checkpoint(),
+        }
+    }
+}
+
+fn grab(
+    path: &Path,
+    times: Option<&[f32]>,
+    checkpoint: &dyn Fn(),
+) -> Result<Option<Frames>, TooSlow> {
+    let (file, times) = (path.to_path_buf(), times.map(<[f32]>::to_vec));
+    let got = with_patience(PATIENCE, checkpoint, move |left| {
+        let _work = activity::working("Reading the video", &file);
+        read_frames(&file, times.as_deref(), left)
+    });
+    if got.is_err() {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        activity::note(&format!(
+            "Gave up on a video after {} s: {name}",
+            PATIENCE.as_secs()
+        ));
+    }
+    got
+}
+
+fn read_frames(path: &Path, times: Option<&[f32]>, left: &AtomicBool) -> Option<Frames> {
     let mut v = Video::open(path)?;
     let dur = v.duration()?;
     let step = STEP.max(dur / FRAMES);
@@ -59,13 +122,13 @@ fn grab(path: &Path, times: Option<&[f32]>) -> Option<(f64, Vec<(f64, Img)>)> {
     };
     let got: Vec<_> = times
         .into_iter()
+        .take_while(|_| !left.load(Ordering::Relaxed))
         .filter_map(|t| Some((t, v.gray_at(t)?)))
         .collect();
     (got.len() >= 2).then_some((dur, got))
 }
 
-fn signature(path: &Path) -> Option<Signature> {
-    let (dur, got) = grab(path, None)?;
+fn signature((dur, got): Frames) -> Signature {
     let n = got.len();
     let points = [n / 4, n / 2, 3 * n / 4]
         .iter()
@@ -102,17 +165,16 @@ fn signature(path: &Path) -> Option<Signature> {
             (*t as f32, small.d)
         })
         .collect();
-    Some(Signature {
+    Signature {
         dur: dur as f32,
         frames,
         pixels: ((y1 - y0) * (x1 - x0)) as u64,
         points,
-    })
+    }
 }
 
 /// The fingerprint of one region of the frame at these times: used to check a cropped copy.
-fn region_print(path: &Path, b: &Rect, times: &[f32]) -> Option<Print> {
-    let (dur, got) = grab(path, Some(times))?;
+fn region_print((dur, got): Frames, b: &Rect) -> Option<Print> {
     let (w, h) = (got[0].1.w, got[0].1.h);
     let f = |v: f64, n: usize| (v * n as f64).round_ties_even() as usize;
     let (x0, y0, x1, y1) = (f(b[0], w), f(b[1], h), f(b[2], w).min(w), f(b[3], h).min(h));
@@ -388,15 +450,19 @@ fn unpack(mut b: &[u8]) -> Option<Option<Signature>> {
     }))
 }
 
-fn cached_signature(path: &Path, cache: Option<&Cache>) -> Option<Signature> {
+fn cached_signature(
+    path: &Path,
+    cache: Option<&Cache>,
+    checkpoint: &dyn Fn(),
+) -> Result<Option<Signature>, TooSlow> {
     if let Some(s) = cache.and_then(|c| unpack(&c.get(path, "rs-video1")?)) {
-        return s;
+        return Ok(s);
     }
-    let s = signature(path);
+    let s = grab(path, None, checkpoint)?.map(signature);
     if let Some(c) = cache {
         c.put(path, "rs-video1", &pack(&s));
     }
-    s
+    Ok(s)
 }
 
 #[derive(Default)]
@@ -406,6 +472,8 @@ pub struct SameVideos {
     pub picture: Vec<(usize, u64)>,
     /// (cropped copy, the video it was cut from, share of its frame)
     pub crops: Vec<(usize, usize, f64)>,
+    /// Took too long to read, so not compared.
+    pub slow: Vec<usize>,
 }
 
 pub fn find_same(
@@ -421,16 +489,22 @@ pub fn find_same(
         .build()
         .unwrap();
     let read = few.install(|| {
-        par_progress(progress, "Fingerprinting videos", videos, |v| {
-            let s = cached_signature(&files[*v], cache)?;
-            Some((print(s.dur, &s.frames)?, s))
+        let stage = "Fingerprinting videos";
+        let checkpoint = || progress(stage, 0, videos.len());
+        par_progress(progress, stage, videos, |v| {
+            let s = cached_signature(&files[*v], cache, &checkpoint)?;
+            let read = s.and_then(|s| Some((print(s.dur, &s.frames)?, s)));
+            Ok::<_, TooSlow>(read)
         })
     });
     let mut ids = vec![];
     let mut prints = vec![];
     let mut points = vec![];
     for (v, r) in videos.iter().zip(read) {
-        if let Some((p, s)) = r {
+        if r.is_err() {
+            out.slow.push(*v);
+        }
+        if let Ok(Some((p, s))) = r {
             out.picture.push((*v, s.pixels));
             ids.push(*v);
             prints.push(p);
@@ -516,7 +590,12 @@ pub fn find_same(
             continue;
         };
         let (small, big) = if a_small { (a, b) } else { (b, a) };
-        let Some(cut) = region_print(&files[ids[big]], &rect, &prints[big].t) else {
+        let checkpoint = || progress("Checking cropped videos", 0, cands.len());
+        let got = grab(&files[ids[big]], Some(&prints[big].t), &checkpoint);
+        if got.is_err() && !out.slow.contains(&ids[big]) {
+            out.slow.push(ids[big]);
+        }
+        let Some(cut) = got.ok().flatten().and_then(|got| region_print(got, &rect)) else {
             continue;
         };
         if let Some(mut m) = compare(&prints[small], &cut).filter(Match::ok) {
@@ -538,4 +617,25 @@ pub fn find_same(
         })
         .collect();
     out
+}
+
+#[cfg(test)]
+mod patience_tests {
+    use super::*;
+
+    #[test]
+    fn slow_work_is_left_behind_and_told_to_stop() {
+        let quick = with_patience(Duration::from_secs(5), &|| {}, |_| Some(7));
+        assert_eq!(quick, Ok(Some(7)));
+        let (send, stopped) = mpsc::channel();
+        let slow = with_patience(Duration::from_millis(300), &|| {}, move |left| {
+            while !left.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            send.send(()).unwrap();
+            Some(7)
+        });
+        assert_eq!(slow, Err(TooSlow));
+        stopped.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
 }

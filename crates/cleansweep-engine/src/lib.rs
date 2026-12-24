@@ -8,6 +8,7 @@
     clippy::chunks_exact_to_as_chunks
 )]
 
+pub mod activity;
 pub mod cache;
 pub mod cropmatch;
 pub mod cv;

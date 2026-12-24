@@ -267,7 +267,7 @@ impl VscoPage {
                 ui.add_space(12.0);
                 ui.label("\"Look it up\" checks if the profile exists and shows its name, text and picture.");
                 ui.label("\"Save all photos\" asks for a folder and saves every photo that everyone can see. If some are missed, they are listed here. Do it again later to get only the new ones.");
-                ui.label("Both open a browser window that closes by itself, so leave it open. If VSCO asks whether you are a person, answer it in that window.");
+                ui.label("Both open a browser window. If VSCO asks whether you are a person, wait a few seconds: a second, normal window opens. Answer the question there, and close that window when the question is gone. Vidocq then goes on by itself.");
                 ui.weak("Private photos, videos and journals are not saved. The photos belong to the person who made them, so ask before you share them.");
             });
         open
