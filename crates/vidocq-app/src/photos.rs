@@ -25,7 +25,8 @@ use crate::{clock, report, web::Window};
 const MOST: usize = 3_000;
 const LARGEST: usize = 60 * 1024 * 1024;
 /// The page counts as finished when nothing new shows up for this long.
-const QUIET: Duration = Duration::from_secs(8);
+/// Long enough for a slow connection. The made-up site in the tests answers at once.
+const QUIET: Duration = Duration::from_secs(if cfg!(test) { 8 } else { 29 });
 
 pub enum Step {
     NeedsPerson,
