@@ -276,6 +276,8 @@ impl<R: Report> Card<R> {
         let found = loop {
             match search.steps.try_recv() {
                 Ok(web::Step::NeedsPerson) => self.needs_person = true,
+                // Only asked for with several searches at once.
+                Ok(web::Step::Part(_)) => {}
                 Ok(web::Step::Done(found)) => break found,
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => {
@@ -645,7 +647,7 @@ impl<R: Report> Card<R> {
     }
 }
 
-fn show_hit(ui: &mut egui::Ui, hit: &Hit) {
+pub fn show_hit(ui: &mut egui::Ui, hit: &Hit) {
     ui.hyperlink_to(&hit.title, &hit.url);
     let site = reqwest::Url::parse(&hit.url)
         .ok()

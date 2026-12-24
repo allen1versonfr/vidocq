@@ -253,6 +253,10 @@ LinkedIn often asks visitors to sign in, and Threads does so for names that don'
 
 Paste a link to see copies that the [Wayback Machine](https://web.archive.org/) kept, at most one per month. **See old versions** on a match does the same for that profile. The link is sent to web.archive.org. For a known profile its other addresses are asked too, such as twitter.com for X. Most pages were never copied, so no copy doesn't mean that a page never existed.
 
+## Real name
+
+Type a first and last name, and a city, job or school if you know it. Vidocq searches DuckDuckGo twice in a browser window: once everywhere, and once only on sites where people use their real name, such as LinkedIn and Facebook. Pages that also mention the city or job come first. A button searches for the username of a profile on other sites. Many people share a name, so these are possible matches and never proof. Sites that list where private people live are left out, and street addresses are cut from the previews. The list is not saved.
+
 ## Email
 
 Tells whether an address belongs to a website that gives out throwaway addresses, using a list inside the app, see [crates/vidocq-app/data](crates/vidocq-app/data/README.md). Nothing is sent. An address that is not on the list can still be fake. A button searches for the part before the @ as a username.
@@ -263,7 +267,7 @@ Shows who registered a web address, since when, through which company, and who r
 
 ## Photo
 
-Shows the place, date, camera and other details stored in a photo file (JPG, PNG, WebP, HEIC, AVIF or TIFF). The file is read on the computer and not sent anywhere. Most social media sites remove these details, and anybody can change them. Links to reverse image searches are there too; the user has to put the photo in themselves.
+Shows the place, date, camera and other details stored in a photo file (JPG, PNG, WebP, HEIC, AVIF or TIFF). The file is read on the computer and not sent anywhere. Most social media sites remove these details, and anybody can change them. **Search with Google**, **TinEye** or **Yandex** copies the picture, without the hidden details, and opens the website. The photo is only sent when the user pastes it there with Ctrl+V.
 
 ## Car
 
@@ -276,6 +280,12 @@ Type an address to see the balance, the totals, and every payment in and out wit
 ## VSCO
 
 The **VSCO** page takes one username or profile link. **Look it up** opens the profile in a browser window, shows its name, text and picture, and saves the answer in History. **Save all photos** saves the public photos without looking it up first.
+
+## Instagram and TikTok
+
+Saves the posts of one profile: photos and videos, named by date, with a list of all files. Choose the site, type the username and pick a folder. A browser window opens, and the first time the user logs in there with their own account. Vidocq never reads the password. The window then scrolls through the profile, and Vidocq saves what the page loads for itself. Run it again later to get only the new posts.
+
+The login stays in a browser folder of its own on this computer (`%LOCALAPPDATA%\Vidocq\logins`) until **Log out of both** deletes it. Both sites forbid automatic saving and can lock or ban the account that is used. Private accounts are left out, even when the user may see them, and so are stories. The posts belong to the person who made them.
 
 ## Saving photos
 

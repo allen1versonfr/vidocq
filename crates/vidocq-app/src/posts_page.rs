@@ -1,0 +1,209 @@
+//! The "Instagram, TikTok" page: saves the posts of one profile.
+
+use std::path::PathBuf;
+
+use eframe::egui;
+use reqwest::Url;
+use vidocq_core::normalize_username;
+
+use super::{
+    dialogs, photos,
+    posts::{self, Site},
+    results::{self, Saving},
+    sites,
+};
+
+/// The site and username in what was typed: a link, or a name on the chosen site.
+fn read(input: &str, chosen: Site) -> Result<(Site, String), String> {
+    let input = input.trim();
+    let is_link = input.contains('/');
+    let (site, name) = if is_link {
+        let link = match input.split_once("://") {
+            Some(_) => input.to_owned(),
+            None => format!("https://{input}"),
+        };
+        let account = Url::parse(&link)
+            .ok()
+            .and_then(|url| sites::recognize(&url))
+            .and_then(|(site, name)| {
+                let known = [Site::Instagram, Site::TikTok];
+                let known = known.into_iter().find(|known| known.name() == site.name);
+                known.map(|known| (known, name))
+            });
+        account.ok_or("That is not a link to an Instagram or TikTok profile. Type just the username, or paste the link to the profile.")?
+    } else {
+        (chosen, normalize_username(input).to_owned())
+    };
+    if name.is_empty() {
+        return Err("Type a username first.".into());
+    }
+    let listed = sites::find(site.name()).expect("both sites are in the site list");
+    if name.contains(char::is_whitespace) || !listed.valid(&name) {
+        return Err(format!(
+            "That doesn't look like a username on {}. Check the spelling.",
+            site.name()
+        ));
+    }
+    Ok((site, name))
+}
+
+pub struct PostsPage {
+    input: String,
+    site: Site,
+    problem: String,
+    saving: Option<Saving>,
+    /// How saving ended.
+    saved: String,
+    /// Where the browser remembers that the user is signed in.
+    logins: Option<PathBuf>,
+}
+
+impl PostsPage {
+    pub fn new(logins: Option<PathBuf>) -> Self {
+        Self {
+            input: String::new(),
+            site: Site::Instagram,
+            problem: String::new(),
+            saving: None,
+            saved: String::new(),
+            logins,
+        }
+    }
+
+    pub fn busy(&self) -> bool {
+        self.saving.is_some()
+    }
+
+    fn start(&mut self, ctx: &egui::Context) {
+        self.problem.clear();
+        let (site, name) = match read(&self.input, self.site) {
+            Ok(found) => found,
+            Err(problem) => {
+                self.problem = problem;
+                return;
+            }
+        };
+        self.site = site;
+        let Some(logins) = self.logins.clone() else {
+            self.problem = "Vidocq has no folder on this computer to work in.".into();
+            return;
+        };
+        let Some(folder) = dialogs::folder() else {
+            return;
+        };
+        let title = format!("{} - {name}", site.name());
+        let folder = folder.join(dialogs::folder_name(&title));
+        let page = match site {
+            Site::Instagram => format!("https://www.instagram.com/{name}/"),
+            Site::TikTok => format!("https://www.tiktok.com/@{name}"),
+        };
+        let repaint = ctx.clone();
+        let run = photos::run(
+            move || repaint.request_repaint(),
+            move |cancel, enough, tell| {
+                posts::save(site, &name, &page, &folder, &logins, cancel, enough, tell)
+            },
+        );
+        self.saved.clear();
+        self.saving = Some(Saving::new(run, "posts"));
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| self.contents(ui));
+    }
+
+    fn contents(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Save someone's Instagram or TikTok posts");
+        ui.label("Pick the website, type the username, and choose a folder.");
+        let ready = self.saving.is_none();
+        ui.horizontal(|ui| {
+            for site in [Site::Instagram, Site::TikTok] {
+                let name = egui::RichText::new(site.name()).size(17.0);
+                ui.selectable_value(&mut self.site, site, name);
+            }
+        });
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut self.input)
+                .hint_text("Username, or a link to the profile")
+                .font(egui::TextStyle::Heading)
+                .desired_width(420.0),
+        );
+        let enter = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+        let button = egui::Button::new(egui::RichText::new("Save all posts").size(17.0))
+            .min_size(egui::vec2(150.0, 36.0));
+        if ready && (ui.add_enabled(ready, button).clicked() || enter) {
+            self.start(ui.ctx());
+        }
+        if !self.problem.is_empty() {
+            ui.colored_label(ui.visuals().error_fg_color, &self.problem);
+        }
+        results::show_saving(ui, &mut self.saving, &mut self.saved);
+        if !self.saved.is_empty() {
+            ui.strong(&self.saved);
+        }
+        ui.add_space(8.0);
+        ui.colored_label(
+            super::caution_color(ui),
+            "Instagram and TikTok don't like this. They can lock or ban the account you log in with.",
+        );
+        ui.add_space(8.0);
+        ui.label("1. A browser window opens. The first time, log in there with your own account. Vidocq never reads your password.");
+        ui.label("2. Leave the window open. It scrolls by itself, which can take a long time for big profiles.");
+        ui.label("3. Do it again later to get only the new posts.");
+        ui.weak("Private accounts and stories are not saved. The posts belong to the person who made them, so ask before you share them.");
+        self.show_logout(ui);
+    }
+
+    fn show_logout(&mut self, ui: &mut egui::Ui) {
+        let Some(logins) = self.logins.as_ref().filter(|folder| folder.exists()) else {
+            return;
+        };
+        ui.add_space(12.0);
+        let button = egui::Button::new("Log out of both");
+        let help =
+            "Deletes the logins that this window remembers. Your normal browser stays as it is.";
+        if ui
+            .add_enabled(self.saving.is_none(), button)
+            .on_hover_text(help)
+            .clicked()
+        {
+            self.saved.clear();
+            match std::fs::remove_dir_all(logins) {
+                Ok(()) => self.saved = "You are logged out of both.".into(),
+                // The browser lets go of its files a little later.
+                Err(_) => {
+                    self.problem =
+                        "The browser is still closing. Wait a few seconds and press it again."
+                            .into();
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_and_links_are_read() {
+        let found = |site, name: &str| Ok((site, name.to_owned()));
+        let read = |input| read(input, Site::Instagram);
+        assert_eq!(read(" @nasa "), found(Site::Instagram, "nasa"));
+        assert_eq!(
+            read("https://www.instagram.com/nasa/"),
+            found(Site::Instagram, "nasa")
+        );
+        assert_eq!(read("tiktok.com/@nasa"), found(Site::TikTok, "nasa"));
+        for wrong in [
+            "",
+            "two words",
+            "https://github.com/nasa",
+            "https://www.instagram.com/p/DhTF1cXBg-z/",
+        ] {
+            assert!(read(wrong).is_err(), "{wrong}");
+        }
+    }
+}

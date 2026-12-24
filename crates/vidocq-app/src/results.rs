@@ -129,9 +129,20 @@ pub struct Saving {
     run: photos::Run,
     line: String,
     looking: bool,
+    /// What is saved, such as "photos".
+    noun: &'static str,
 }
 
 impl Saving {
+    pub fn new(run: photos::Run, noun: &'static str) -> Self {
+        Self {
+            run,
+            line: "Opening the profile in a browser window…".into(),
+            looking: true,
+            noun,
+        }
+    }
+
     /// Asks for a folder first. Nothing starts without one.
     pub fn start(ctx: &egui::Context, site: &sites::Site, username: &str) -> Option<Self> {
         let pattern = site.photos.clone()?;
@@ -139,13 +150,10 @@ impl Saving {
         let folder = dialogs::folder()?.join(dialogs::folder_name(&title));
         let page = site.profile(username);
         let repaint = ctx.clone();
-        Some(Self {
-            run: photos::start(title, page, pattern, folder, move || {
-                repaint.request_repaint();
-            }),
-            line: "Opening the profile in a browser window…".into(),
-            looking: true,
-        })
+        let run = photos::start(title, page, pattern, folder, move || {
+            repaint.request_repaint();
+        });
+        Some(Self::new(run, "photos"))
     }
 }
 
@@ -868,12 +876,16 @@ pub fn show_saving(ui: &mut egui::Ui, saving: &mut Option<Saving>, status: &mut 
             photos::Step::NeedsPerson => {
                 current.line = "Look at the browser window that opened. The site wants to know that you are a person. Answer it there.".into();
             }
+            photos::Step::NeedsLogin => {
+                current.line = "Log in in the browser window that opened. Vidocq waits for you and goes on by itself.".into();
+            }
             photos::Step::Found(count) => {
-                current.line = format!("Looking through the page. {count} photos so far…");
+                current.line =
+                    format!("Looking through the page. {count} {} so far…", current.noun);
             }
             photos::Step::Saved(count, all) => {
                 current.looking = false;
-                current.line = format!("Saving photo {count} of {all}…");
+                current.line = format!("Saving {count} of {all}…");
             }
             photos::Step::Done(result) => done = Some(result),
         }
@@ -889,18 +901,18 @@ pub fn show_saving(ui: &mut egui::Ui, saving: &mut Option<Saving>, status: &mut 
     });
     match done {
         Some(Ok(summary)) => {
-            *status = summary.describe();
+            *status = summary.describe(current.noun);
             if summary.new + summary.already > 0 {
                 dialogs::show(&summary.folder);
             }
             *saving = None;
         }
         Some(Err(problem)) => {
-            *status = format!("The photos could not be saved. {problem}.");
+            *status = format!("The {} could not be saved. {problem}.", current.noun);
             *saving = None;
         }
         None if stop => {
-            *status = "Stopped. Photos that were already saved are still in the folder.".into();
+            *status = "Stopped. Files that were already saved are still in the folder.".into();
             *saving = None;
         }
         None => {}
