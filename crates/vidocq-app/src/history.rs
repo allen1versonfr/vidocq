@@ -96,11 +96,12 @@ pub struct Place {
 
 const SCHEMA_VERSION: i64 = 1;
 /// Columns added since the first release.
-const ADDED: [(&str, &str); 4] = [
+const ADDED: [(&str, &str); 5] = [
     ("checks", "TEXT NOT NULL DEFAULT '[]'"),
     ("case_id", "INTEGER"),
     ("previous", "INTEGER"),
     ("person_id", "INTEGER"),
+    ("web", "TEXT NOT NULL DEFAULT ''"),
 ];
 
 fn has_column(database: &Connection, name: &str) -> Result<bool> {
@@ -189,6 +190,25 @@ pub fn update(database: &Connection, id: i64, results: &str, checks: &str) -> Re
         params![id, results, checks],
     )?;
     Ok(changed == 1)
+}
+
+/// Keeps the web pages found for a search, as JSON.
+pub fn set_web(database: &Connection, id: i64, pages: &str) -> Result<()> {
+    database.execute(
+        "UPDATE searches SET web = ?2 WHERE id = ?1",
+        params![id, pages],
+    )?;
+    Ok(())
+}
+
+/// Empty when the web was not searched.
+pub fn web(database: &Connection, id: i64) -> Result<String> {
+    let found = database
+        .query_row("SELECT web FROM searches WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    Ok(found.unwrap_or_default())
 }
 
 fn record(row: &rusqlite::Row) -> Result<Record> {
@@ -637,6 +657,13 @@ fn copy_extras(from: &Connection, to: &Connection) -> Result<()> {
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
             set_person(to, row.get(0)?, row.get(1)?)?;
+        }
+    }
+    if has_column(from, "web")? {
+        let mut statement = from.prepare("SELECT id, web FROM searches WHERE web != ''")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            set_web(to, row.get(0)?, &row.get::<_, String>(1)?)?;
         }
     }
     if has_column(from, "case_id")? && has_column(from, "previous")? {

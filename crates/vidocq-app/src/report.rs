@@ -2,7 +2,10 @@
 
 use serde_json::Value;
 
-use crate::{changes::Change, investigation, leads, results, sites, sources::Listing};
+use crate::{
+    changes::Change, investigation, leads, results, sites, sources::Listing, username_web::Pages,
+    web::Hit,
+};
 
 pub struct Section {
     pub title: String,
@@ -10,6 +13,7 @@ pub struct Section {
     pub rows: Vec<Value>,
     pub checks: Vec<Value>,
     pub changes: Vec<Change>,
+    pub web: Pages,
 }
 
 /// One phone number or address.
@@ -124,6 +128,11 @@ fn push_section(out: &mut String, section: &Section) {
     for (index, row) in rows.iter().enumerate() {
         push_match(out, row, ties.sign(index), &ties.clues(index));
     }
+    if section.web.hits.iter().any(|hit| hit.exact) {
+        *out += "<h3>On the web</h3><p class=\"soft\">Pages that show the username. It can be \
+                 somebody else with the same one.</p>";
+        push_hits(out, &section.web.hits);
+    }
     if !failed.is_empty() {
         *out += "<h3>Couldn't be checked</h3><p class=\"soft\">An account may still exist here.\
                  </p><table><tr><th>Site</th><th>Name</th><th>Why</th></tr>";
@@ -136,6 +145,18 @@ fn push_section(out: &mut String, section: &Section) {
             );
         }
         *out += "</table>";
+    }
+}
+
+/// Pages that clearly show what was looked up.
+fn push_hits(out: &mut String, hits: &[Hit]) {
+    for hit in hits.iter().filter(|hit| hit.exact) {
+        *out += &format!(
+            "<p><b>{}</b> {}<br>{} (web page)</p>",
+            escape(&hit.title),
+            escape(&hit.text),
+            anchor(&hit.url)
+        );
     }
 }
 
@@ -168,14 +189,7 @@ fn push_lookup(out: &mut String, lookup: &LookupSection) {
             escape(mention)
         );
     }
-    for hit in listing.web.iter().filter(|hit| hit.exact) {
-        *out += &format!(
-            "<p><b>{}</b> {}<br>{} (web page)</p>",
-            escape(&hit.title),
-            escape(&hit.text),
-            anchor(&hit.url)
-        );
-    }
+    push_hits(out, &listing.web);
     if listing.owners.is_empty()
         && lookup.mentions.is_empty()
         && !listing.web.iter().any(|hit| hit.exact)
@@ -316,6 +330,15 @@ mod tests {
                     kind: Kind::New,
                     text: "a & b".into(),
                 }],
+                web: Pages {
+                    hits: vec![Hit {
+                        title: "<script>Forum".into(),
+                        url: "https://example.org/forum".into(),
+                        exact: true,
+                        ..Hit::default()
+                    }],
+                    ..Pages::default()
+                },
             }],
             &[LookupSection {
                 title: "Phone number: +1 202-555-0100".into(),
@@ -351,6 +374,7 @@ mod tests {
             "&lt;script&gt;Bakery",
             "shop &amp; cafe",
             "Washington D.C.",
+            "&lt;script&gt;Forum",
         ] {
             assert!(page.contains(expected), "{expected}");
         }

@@ -150,7 +150,7 @@ impl PhonePage {
                 ..Report::default()
             },
         );
-        self.card.search_web(ctx, &facts.international);
+        self.card.search_web(ctx, &facts.queries());
         let repaint = ctx.clone();
         self.running = Some(phone_lookup::start(facts, move || {
             repaint.request_repaint();
@@ -231,7 +231,7 @@ impl PhonePage {
                 if self.card.report.is_some() {
                     self.show_report(ui, database, status, &mut open);
                 } else {
-                    ui.label("Looking it up sends the number to the DuckDuckGo web search, Wikidata, OpenStreetMap and, for American numbers, the US government's list of unwanted calls. Nobody gets a call or a message.");
+                    ui.label("Looking it up sends the number to the search engines DuckDuckGo and Bing, Wikidata, OpenStreetMap and, for American numbers, the US government's list of unwanted calls. Nobody gets a call or a message.");
                 }
                 ui.add_space(12.0);
                 let busy = self.busy();

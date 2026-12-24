@@ -13,7 +13,7 @@ use crate::{
     history::{self, Kind, Lookup},
     library, people, phone_lookup, report,
     sources::Listing,
-    web::{self, Hit, WEB},
+    web::{self, Findings, Hit},
 };
 
 pub trait Report: Clone + Default + Serialize + DeserializeOwned {
@@ -26,6 +26,15 @@ pub trait Report: Clone + Default + Serialize + DeserializeOwned {
     fn checked_at(&self) -> &str;
     fn renew(self, old: &Self) -> Self;
     fn mentioned_in(&self, text: &str) -> bool;
+    /// Whether a page that the web search found is clearly about this. Its address counts
+    /// too, such as /homes/70-example-st.
+    fn shown_on(&self, hit: &Hit) -> bool {
+        self.mentioned_in(&format!("{} {}", hit.title, hit.text)) || self.mentioned_in(&hit.url)
+    }
+    /// Whether a page should be shown before others that are just as clear.
+    fn comes_first(&self, _: &Hit) -> bool {
+        false
+    }
     fn rows(&self) -> Vec<(&'static str, String)>;
     /// Further sentences for a report page.
     fn remarks(&self) -> Vec<String>;
@@ -211,7 +220,7 @@ pub struct Card<R> {
     /// The search page asks whether a person is there.
     needs_person: bool,
     /// What the web search said, until the other sources are done too.
-    found: Option<Result<Vec<Hit>, String>>,
+    found: Option<Findings>,
     /// The other sources are done.
     done: bool,
 }
@@ -259,9 +268,11 @@ impl<R: Report> Card<R> {
         self.find_mentions(database);
     }
 
-    pub fn search_web(&mut self, ctx: &egui::Context, query: &str) {
+    pub fn search_web(&mut self, ctx: &egui::Context, queries: &[String]) {
         let repaint = ctx.clone();
-        self.web = Some(web::start(query, move || repaint.request_repaint()));
+        let questions = web::questions(queries);
+        self.found = Some(Findings::default());
+        self.web = Some(web::start(questions, move || repaint.request_repaint()));
     }
 
     pub fn searching(&self) -> bool {
@@ -270,28 +281,34 @@ impl<R: Report> Card<R> {
 
     /// Runs on every frame, so a lookup is also saved while another page is open.
     pub fn poll(&mut self, database: Option<&Connection>) {
-        let Some(search) = &self.web else {
-            return;
-        };
-        let found = loop {
+        while let Some(search) = &self.web {
             match search.steps.try_recv() {
                 Ok(web::Step::NeedsPerson) => self.needs_person = true,
-                // Only asked for with several searches at once.
-                Ok(web::Step::Part(_)) => {}
-                Ok(web::Step::Done(found)) => break found,
+                Ok(web::Step::Part(engine, mut answer)) => {
+                    self.needs_person = false;
+                    if let (Ok(hits), Some(report)) = (&mut answer, &self.report) {
+                        for hit in hits {
+                            hit.exact = report.shown_on(hit);
+                        }
+                    }
+                    self.found.get_or_insert_default().add(engine, answer);
+                }
+                Ok(web::Step::Done(done)) => self.end_web(done, database),
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => {
-                    break Err("The check stopped unexpectedly".into());
+                    self.end_web(Err("The check stopped unexpectedly".into()), database);
                 }
             }
-        };
-        self.end_web(found, database);
+        }
     }
 
-    fn end_web(&mut self, found: Result<Vec<Hit>, String>, database: Option<&Connection>) {
+    /// What was found before a problem is kept.
+    fn end_web(&mut self, done: Result<(), String>, database: Option<&Connection>) {
         self.web = None;
         self.needs_person = false;
-        self.found = Some(found);
+        if let Err(reason) = done {
+            self.found.get_or_insert_default().stop(&reason);
+        }
         self.settle(database);
     }
 
@@ -307,19 +324,15 @@ impl<R: Report> Card<R> {
             return;
         }
         self.done = false;
-        if let (Some(found), Some(report)) = (self.found.take(), &mut self.report) {
-            match found {
-                Ok(mut hits) => {
-                    for hit in &mut hits {
-                        hit.exact = report.mentioned_in(&format!("{} {}", hit.title, hit.text));
-                    }
-                    let listing = report.listing_mut();
-                    listing.asked.push(WEB.into());
-                    listing.web = hits;
-                    listing.web_hidden = 0;
-                }
-                Err(reason) => report.listing_mut().failed.push((WEB.into(), reason)),
+        if let (Some(mut found), Some(report)) = (self.found.take(), &mut self.report) {
+            found.hits.sort_by_key(|hit| !report.comes_first(hit));
+            let listing = report.listing_mut();
+            if !found.asked.is_empty() {
+                listing.web = found.hits;
+                listing.web_hidden = 0;
             }
+            listing.asked.extend(found.asked);
+            listing.failed.extend(found.failed);
         }
         // Deleted while the sources were still answering: leave it deleted.
         if self.saved.is_some() {
@@ -340,43 +353,25 @@ impl<R: Report> Card<R> {
                         "Look at the browser window that opened. It wants to know that you are a person. Answer it there.",
                     );
                 } else {
-                    ui.label("Searching the web. A browser window opens for a few seconds and closes by itself.");
+                    ui.label("Searching the web. A browser window opens for up to a minute and closes by itself. Pages show up here as they are found.");
                 }
             });
-            if ui.button("Skip the web search").clicked() {
+            if ui.button("Skip the rest of the web search").clicked() {
                 self.end_web(Err("You skipped it".into()), database);
+            } else if let Some(found) = &self.found {
+                show_hits(ui, &found.hits, &format!("this {}", noun(R::KIND)), false);
             }
             return;
         }
         let Some(listing) = self.report.as_ref().map(|report| report.listing()) else {
             return;
         };
-        if self.found.is_some() || !(listing.answered(WEB) || !listing.web.is_empty()) {
+        if self.found.is_some() || !(listing.searched() || !listing.web.is_empty()) {
             return;
         }
         ui.add_space(6.0);
         ui.strong("On the web");
-        let noun = noun(R::KIND);
-        let (exact, others): (Vec<_>, Vec<_>) = listing.web.iter().partition(|hit| hit.exact);
-        for hit in &exact {
-            if web::is_people_finder(&hit.url) {
-                ui.weak("People finder, often out of date:");
-            }
-            show_hit(ui, hit);
-        }
-        if exact.is_empty() {
-            ui.label(format!("No page was found that clearly shows this {noun}."));
-        } else {
-            ui.weak("Anyone can write a web page. Open it to check.");
-        }
-        if !others.is_empty() {
-            let title = format!("Other pages, maybe about something else ({})", others.len());
-            ui.collapsing(title, |ui| {
-                for hit in &others {
-                    show_hit(ui, hit);
-                }
-            });
-        }
+        show_hits(ui, &listing.web, &format!("this {}", noun(R::KIND)), true);
         // Lookups saved by versions before 0.41 left these out.
         if listing.web_hidden > 0 {
             ui.weak(format!(
@@ -651,6 +646,40 @@ impl<R: Report> Card<R> {
     }
 }
 
+/// Pages of the web search: first those that clearly show what was looked up.
+pub fn show_hits(ui: &mut egui::Ui, hits: &[Hit], what: &str, done: bool) {
+    let (exact, others): (Vec<_>, Vec<_>) = hits.iter().partition(|hit| hit.exact);
+    if !exact.is_empty() {
+        ui.label(format!("{} {what}:", pages(exact.len())));
+        ui.weak("Anyone can write a web page. Open it to check.");
+    } else if done {
+        ui.label(format!("No page was found that clearly shows {what}."));
+    }
+    for hit in &exact {
+        if web::is_people_finder(&hit.url) {
+            ui.weak("People finder, often out of date:");
+        }
+        show_hit(ui, hit);
+    }
+    if !others.is_empty() {
+        let title = format!("Other pages, maybe about something else ({})", others.len());
+        egui::CollapsingHeader::new(title)
+            .id_salt("other_pages")
+            .show(ui, |ui| {
+                for hit in &others {
+                    show_hit(ui, hit);
+                }
+            });
+    }
+}
+
+fn pages(count: usize) -> String {
+    match count {
+        1 => "1 page that shows".into(),
+        count => format!("{count} pages that show"),
+    }
+}
+
 pub fn show_hit(ui: &mut egui::Ui, hit: &Hit) {
     ui.hyperlink_to(&hit.title, &hit.url);
     let site = reqwest::Url::parse(&hit.url)
@@ -746,6 +775,13 @@ mod tests {
         assert!(line(&["Wikidata"], &[]).starts_with("Nothing changed"));
     }
 
+    fn findings(hits: Vec<Hit>) -> Findings {
+        let mut found = Findings::default();
+        found.add(web::Engine::DuckDuckGo, Ok(hits.clone()));
+        found.add(web::Engine::Bing, Ok(hits));
+        found
+    }
+
     #[test]
     fn an_old_problem_is_not_shown_as_a_new_one() {
         let folder = tempfile::tempdir().unwrap();
@@ -755,7 +791,7 @@ mod tests {
             ..Default::default()
         };
         report.place.address = "70 Example Street".into();
-        report.listing.failed = vec![(WEB.into(), "Fixture".into())];
+        report.listing.failed = vec![("Bing".into(), "Fixture".into())];
         let (lookup, _) = keep(&database, report.clone()).unwrap();
         let mut card = Card::<address_lookup::Report>::default();
         card.open(&database, lookup.id);
@@ -764,7 +800,7 @@ mod tests {
         report.listing.failed.clear();
         card.begin(Some(&database), report);
         assert!(!card.old);
-        card.found = Some(Ok(Vec::new()));
+        card.found = Some(findings(Vec::new()));
         card.finish(Some(&database));
         card.open(&database, lookup.id);
         assert!(card.report.unwrap().listing.failed.is_empty());
@@ -792,11 +828,11 @@ mod tests {
         assert_eq!(card.note, "made up");
         let stored = saved(&database, Kind::Address, "70 Example Street");
         assert_eq!(stored.unwrap().unwrap().report, lookup.report);
-        card.found = Some(Ok(vec![Hit::default()]));
+        card.found = Some(findings(vec![Hit::default()]));
         card.finish(Some(&database));
         let listing = card.report.unwrap().listing;
         assert_eq!(listing.changes, Some(Vec::new()));
         assert_eq!((listing.web.len(), listing.web_hidden), (1, 0));
-        assert!(listing.answered(WEB));
+        assert!(listing.searched());
     }
 }

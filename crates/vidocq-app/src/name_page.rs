@@ -115,7 +115,7 @@ impl Answer {
                 .map(|(site, name)| (site.name.clone(), name));
             let key = match &account {
                 Some((site, name)) => format!("{site} {}", name.to_lowercase()),
-                None => hit.url.trim_end_matches('/').to_owned(),
+                None => web::page_key(&hit.url),
             };
             if !self.seen.insert(key) {
                 continue;
@@ -156,7 +156,9 @@ impl NamePage {
             Ok(person) => {
                 let repaint = ctx.clone();
                 let queries = person.queries();
-                self.search = Some(web::start_all(queries, move || repaint.request_repaint()));
+                self.search = Some(web::start(web::questions(&queries), move || {
+                    repaint.request_repaint()
+                }));
                 self.answer = Some(Answer {
                     person,
                     ..Answer::default()
@@ -174,19 +176,23 @@ impl NamePage {
                     self.needs_person = true;
                     continue;
                 }
-                Ok(web::Step::Part(found)) => {
+                Ok(web::Step::Part(engine, found)) => {
                     self.needs_person = false;
-                    answer.add(found);
+                    match found {
+                        Ok(found) => answer.add(found),
+                        Err(reason) => {
+                            answer.problem = Some(format!("{}: {reason}", engine.name()));
+                        }
+                    }
                     continue;
                 }
-                Ok(web::Step::Done(found)) => found,
+                Ok(web::Step::Done(done)) => done,
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => Err("The search stopped unexpectedly".into()),
             };
             self.search = None;
-            match done {
-                Ok(found) => answer.add(found),
-                Err(problem) => answer.problem = Some(problem),
+            if let Err(problem) = done {
+                answer.problem = Some(problem);
             }
         }
     }

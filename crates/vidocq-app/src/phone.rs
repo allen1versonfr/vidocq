@@ -274,6 +274,33 @@ impl Facts {
         all
     }
 
+    /// What to ask search engines. Websites rarely write the country code, and a number
+    /// without spaces is a different word to a search engine.
+    pub fn queries(&self) -> Vec<String> {
+        let digits = |text: &str| -> String { text.chars().filter(char::is_ascii_digit).collect() };
+        let mut all = if self.number.starts_with("+1") && self.number.len() == 12 {
+            let (area, middle, last) = (&self.number[2..5], &self.number[5..8], &self.number[8..]);
+            vec![
+                format!("\"{area}-{middle}-{last}\""),
+                format!("\"({area}) {middle}-{last}\""),
+                format!("\"{}\"", &self.number[2..]),
+            ]
+        } else {
+            vec![
+                format!("\"{}\"", self.international),
+                format!("\"{}\"", self.national),
+                format!("\"{}\"", digits(&self.national)),
+            ]
+        };
+        let mut seen = Vec::new();
+        all.retain(|query| {
+            let fresh = !seen.contains(query);
+            seen.push(query.clone());
+            fresh
+        });
+        all
+    }
+
     /// Whether a text contains this number in any usual spelling.
     pub fn mentioned_in(&self, text: &str) -> bool {
         let own = &self.number[1..];
@@ -442,6 +469,17 @@ mod tests {
                 .iter()
                 .all(|country| country.region.parse::<Id>().is_ok())
         );
+    }
+
+    #[test]
+    fn search_engines_are_asked_in_the_spellings_of_websites() {
+        assert_eq!(
+            facts("+1 202 555 0100", "US").unwrap().queries(),
+            ["\"202-555-0100\"", "\"(202) 555-0100\"", "\"2025550100\""]
+        );
+        let london = facts("+44 20 7946 0958", "US").unwrap().queries();
+        assert_eq!(london.len(), 3);
+        assert_eq!(london[2], "\"02079460958\"");
     }
 
     #[test]

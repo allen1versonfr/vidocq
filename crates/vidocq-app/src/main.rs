@@ -56,6 +56,7 @@ mod sound;
 mod sources;
 mod supplied_evidence;
 mod updater;
+mod username_web;
 mod variants;
 mod vsco_page;
 mod web;
@@ -646,6 +647,7 @@ impl App {
         if let Err(error) = self.results.begin(self.db.as_ref()) {
             self.status = error;
         }
+        self.results.search_web(ctx, self.db.as_ref(), &usernames);
         self.page = Page::Results;
         self.launch(
             ctx,
@@ -706,6 +708,10 @@ impl App {
         }
         if let Err(error) = self.results.begin(self.db.as_ref()) {
             self.status = error;
+        }
+        if filed.person.is_none() {
+            let usernames: Vec<_> = query.split(", ").map(str::to_owned).collect();
+            self.results.search_web(ctx, self.db.as_ref(), &usernames);
         }
         self.launch(ctx, jobs, query, Target::Repeat(record), filed);
     }
@@ -1025,6 +1031,9 @@ impl Drop for App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.receive();
+        if let Err(error) = self.results.poll_web(self.db.as_ref()) {
+            self.status = error;
+        }
         self.name.poll();
         self.phone.poll(self.db.as_ref());
         self.address.poll(ctx, self.db.as_ref());
@@ -1094,7 +1103,11 @@ impl eframe::App for App {
 impl App {
     /// Whether something runs that a restart would cut off.
     fn busy(&self) -> bool {
-        self.task.is_some() || self.vsco.busy() || self.posts.busy() || self.cleansweep.busy()
+        self.task.is_some()
+            || self.results.searching_web()
+            || self.vsco.busy()
+            || self.posts.busy()
+            || self.cleansweep.busy()
     }
 
     fn show_page(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {

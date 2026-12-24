@@ -7,7 +7,7 @@
 //! Only the page that saves posts keeps its profile, so the user can stay signed in.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io::ErrorKind,
     net::TcpStream,
     path::{Path, PathBuf},
@@ -26,7 +26,58 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket};
 
-pub const WEB: &str = "DuckDuckGo";
+/// Search engines, in the order they are asked. They find different pages. Google and Brave
+/// turn automatic visitors away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Engine {
+    DuckDuckGo,
+    Bing,
+}
+
+impl Engine {
+    pub const ALL: [Self; 2] = [Self::DuckDuckGo, Self::Bing];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::DuckDuckGo => "DuckDuckGo",
+            Self::Bing => "Bing",
+        }
+    }
+
+    /// The page with the answers. Nothing is left out as unsuitable.
+    fn page(self, query: &str) -> Result<String, String> {
+        let (address, everything) = match self {
+            Self::DuckDuckGo => ("https://duckduckgo.com/", ("kp", "-2")),
+            Self::Bing => ("https://www.bing.com/search", ("adlt", "off")),
+        };
+        reqwest::Url::parse_with_params(address, [("q", query), everything])
+            .map(String::from)
+            .map_err(|error| error.to_string())
+    }
+}
+
+/// Whether this source is one of the search engines.
+pub fn is_engine(source: &str) -> bool {
+    Engine::ALL.iter().any(|engine| engine.name() == source)
+}
+
+/// One question for one search engine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Question {
+    pub engine: Engine,
+    pub query: String,
+}
+
+/// Asks every engine everything, in turns, so none gets many questions in a row.
+pub fn questions(queries: &[String]) -> Vec<Question> {
+    let ask = |query: &String| {
+        Engine::ALL.map(|engine| Question {
+            engine,
+            query: query.clone(),
+        })
+    };
+    queries.iter().flat_map(ask).collect()
+}
 
 /// One page that the web search found.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,9 +93,70 @@ pub struct Hit {
 pub enum Step {
     /// The search page asks whether a person is there.
     NeedsPerson,
-    /// What one of several searches found, while the next one starts.
-    Part(Vec<Hit>),
-    Done(Result<Vec<Hit>, String>),
+    /// What one engine said to one question, while the next one is asked.
+    Part(Engine, Result<Vec<Hit>, String>),
+    /// All questions were asked, or why the rest were not.
+    Done(Result<(), String>),
+}
+
+/// The same page is often found several times, under slightly different addresses.
+pub fn page_key(url: &str) -> String {
+    let url = url.split('#').next().unwrap_or_default();
+    let url = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let url = url.strip_prefix("www.").unwrap_or(url);
+    let (host, path) = url.split_once('/').unwrap_or((url, ""));
+    format!("{}/{}", host.to_lowercase(), path.trim_end_matches('/'))
+}
+
+/// Adds pages that are not in the list yet.
+pub fn merge(list: &mut Vec<Hit>, new: Vec<Hit>) {
+    for hit in new {
+        let key = page_key(&hit.url);
+        match list.iter_mut().find(|known| page_key(&known.url) == key) {
+            // One of the previews may show what was looked up and the other not.
+            Some(known) if hit.exact && !known.exact => *known = hit,
+            Some(_) => {}
+            None => list.push(hit),
+        }
+    }
+}
+
+/// What the engines said so far.
+#[derive(Clone, Debug, Default)]
+pub struct Findings {
+    pub hits: Vec<Hit>,
+    pub asked: Vec<String>,
+    pub failed: Vec<(String, String)>,
+}
+
+impl Findings {
+    /// An engine that answered at least once has been asked.
+    pub fn add(&mut self, engine: Engine, answer: Result<Vec<Hit>, String>) {
+        let name = engine.name().to_owned();
+        match answer {
+            Ok(hits) => {
+                merge(&mut self.hits, hits);
+                self.failed.retain(|(failed, _)| *failed != name);
+                if !self.asked.contains(&name) {
+                    self.asked.push(name);
+                }
+            }
+            Err(reason) => {
+                if !self.asked.contains(&name)
+                    && !self.failed.iter().any(|(failed, _)| *failed == name)
+                {
+                    self.failed.push((name, reason));
+                }
+            }
+        }
+    }
+
+    /// Engines that were never reached are named with the reason.
+    pub fn stop(&mut self, reason: &str) {
+        for engine in Engine::ALL {
+            self.add(engine, Err(reason.to_owned()));
+        }
+    }
 }
 
 /// A search that is under way. Dropping it closes the window.
@@ -59,12 +171,8 @@ impl Drop for Search {
     }
 }
 
-pub fn start(query: &str, repaint: impl Fn() + Send + 'static) -> Search {
-    start_all(vec![query.to_owned()], repaint)
-}
-
-/// Searches one after another in the same window.
-pub fn start_all(queries: Vec<String>, repaint: impl Fn() + Send + 'static) -> Search {
+/// Asks one question after another in the same window.
+pub fn start(questions: Vec<Question>, repaint: impl Fn() + Send + 'static) -> Search {
     let (sender, steps) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&cancel);
@@ -73,10 +181,13 @@ pub fn start_all(queries: Vec<String>, repaint: impl Fn() + Send + 'static) -> S
             let _ = sender.send(step);
             repaint();
         };
-        let found = search_all(&queries, &stop, &|| tell(Step::NeedsPerson), &|hits| {
-            tell(Step::Part(hits));
-        });
-        tell(Step::Done(found));
+        let done = search_all(
+            &questions,
+            &stop,
+            &|| tell(Step::NeedsPerson),
+            &|engine, found| tell(Step::Part(engine, found)),
+        );
+        tell(Step::Done(done));
     });
     Search { steps, cancel }
 }
@@ -489,15 +600,52 @@ fn open_with(
     Err(Failed::Final(NOT_OPENED.into()))
 }
 
-const READ: &str = r#"(() => ({
-    ready: document.readyState === "complete" && location.hostname === "duckduckgo.com",
-    person: !!document.querySelector('[class*="anomaly-modal"]'),
-    hits: [...document.querySelectorAll('article[data-testid="result"]')].map(result => {
-        const link = result.querySelector('[data-testid="result-title-a"]');
-        const text = result.querySelector('[data-result="snippet"]');
-        return { title: link?.innerText || "", url: link?.href || "", text: text?.innerText || "" };
-    }),
-}))()"#;
+/// Reads the results of any of the engines. `more` presses the button for further ones.
+const READ: &str = r##"(() => {
+    const all = (list, read) => [...document.querySelectorAll(list)].map(read);
+    const text = (part, wanted) => part.querySelector(wanted)?.innerText || "";
+    const link = (part, wanted) => part.querySelector(wanted)?.href || "";
+    const engines = {
+        "duckduckgo.com": {
+            hits: () => all('article[data-testid="result"]', result => ({
+                title: text(result, '[data-testid="result-title-a"]'),
+                url: link(result, '[data-testid="result-title-a"]'),
+                text: text(result, '[data-result="snippet"]'),
+            })),
+            person: '[class*="anomaly-modal"]',
+            more: "#more-results",
+        },
+        "www.bing.com": {
+            hits: () => all("li.b_algo", result => {
+                let url = link(result, "h2 a");
+                // Bing hides the address of the page inside one of its own.
+                try {
+                    const packed = new URL(url).searchParams.get("u") || "";
+                    if (new URL(url).pathname === "/ck/a" && packed.startsWith("a1"))
+                        url = decodeURIComponent(escape(atob(
+                            packed.slice(2).replace(/-/g, "+").replace(/_/g, "/"))));
+                } catch {}
+                return {
+                    title: text(result, "h2 a"),
+                    url,
+                    text: text(result, ".b_caption p") || text(result, "p"),
+                };
+            }),
+            person: '#b_captcha, .captcha, iframe[src*="challenges.cloudflare.com"]',
+        },
+    };
+    const engine = engines[location.hostname];
+    if (!engine) return { ready: false, person: false, more: false, hits: [] };
+    const hits = engine.hits();
+    return {
+        ready: document.readyState === "complete",
+        person: !hits.length && !!document.querySelector(engine.person),
+        more: !!engine.more && !!document.querySelector(engine.more),
+        hits,
+    };
+})()"##;
+
+const PRESS_MORE: &str = r##"document.querySelector("#more-results")?.click()"##;
 
 /// A window that visits pages one after another.
 pub struct Window {
@@ -697,80 +845,150 @@ impl Page {
     }
 }
 
+/// Bing marks its links with a number for the visitor.
+fn without_tracker(address: &str) -> String {
+    let Some((page, query)) = address.split_once('?') else {
+        return address.to_owned();
+    };
+    if query.contains('#') {
+        return address.to_owned();
+    }
+    let kept: Vec<_> = query
+        .split('&')
+        .filter(|part| !part.starts_with("msockid="))
+        .collect();
+    if kept.is_empty() {
+        page.to_owned()
+    } else {
+        format!("{page}?{}", kept.join("&"))
+    }
+}
+
 fn read_hits(value: &Value) -> Vec<Hit> {
     let hits: Vec<Hit> = serde_json::from_value(value["hits"].clone()).unwrap_or_default();
     let web = |hit: &Hit| hit.url.starts_with("https://") || hit.url.starts_with("http://");
     hits.into_iter()
         .filter(|hit| web(hit) && !hit.title.is_empty())
+        .map(|hit| Hit {
+            url: without_tracker(&hit.url),
+            ..hit
+        })
         .collect()
 }
 
-fn search_page(query: &str) -> Result<String, String> {
-    reqwest::Url::parse_with_params("https://duckduckgo.com/", [("q", query)])
-        .map(String::from)
-        .map_err(|error| error.to_string())
-}
-
-/// Hands out every answer but the last through `part`, and returns the last one.
+/// Hands out every answer through `part`. An engine that turns Vidocq away is not asked
+/// again, and the others still are.
 fn search_all(
-    queries: &[String],
+    questions: &[Question],
     cancel: &AtomicBool,
     needs_person: &dyn Fn(),
-    part: &dyn Fn(Vec<Hit>),
-) -> Result<Vec<Hit>, String> {
-    let (first, others) = queries
-        .split_first()
-        .ok_or("There is nothing to search for")?;
-    let mut window = Window::open(&search_page(first)?, cancel)?;
-    let mut hits = read_results(&mut window, cancel, needs_person)?;
-    for query in others {
-        part(hits);
-        window.go(&search_page(query)?)?;
-        hits = read_results(&mut window, cancel, needs_person)?;
+    part: &dyn Fn(Engine, Result<Vec<Hit>, String>),
+) -> Result<(), String> {
+    let mut window: Option<Window> = None;
+    // Engines that want to know whether a person is there wait until the others are done.
+    let (mut waiting, mut refused) = (Vec::new(), Vec::new());
+    let mut queue: VecDeque<_> = questions.iter().map(|question| (question, false)).collect();
+    while let Some((question, patient)) = queue.pop_front() {
+        let Question { engine, query } = question;
+        if refused.contains(engine) {
+            continue;
+        }
+        if waiting.contains(engine) && !patient {
+            queue.push_back((question, true));
+            continue;
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err(SKIPPED.into());
+        }
+        let page = engine.page(query)?;
+        let window = match &mut window {
+            Some(window) => {
+                // The old results must not be taken for the new ones.
+                window.go("about:blank")?;
+                window.go(&page)?;
+                window
+            }
+            None => window.insert(Window::open(&page, cancel)?),
+        };
+        let answer = match read_results(window, cancel, patient.then_some(needs_person))? {
+            Read::Hits(hits) => Ok(hits),
+            Read::Person => {
+                waiting.push(*engine);
+                queue.push_back((question, true));
+                continue;
+            }
+            Read::Problem(problem) => {
+                refused.push(*engine);
+                Err(problem.to_owned())
+            }
+        };
+        part(*engine, answer);
     }
-    Ok(hits)
+    Ok(())
 }
 
+const SKIPPED: &str = "You skipped it";
+
+enum Read {
+    Hits(Vec<Hit>),
+    /// It asks whether a person is there, and nobody was told to answer yet.
+    Person,
+    Problem(&'static str),
+}
+
+/// An error is about the window. A problem is only about this engine.
 fn read_results(
     window: &mut Window,
     cancel: &AtomicBool,
-    needs_person: &dyn Fn(),
-) -> Result<Vec<Hit>, String> {
+    needs_person: Option<&dyn Fn()>,
+) -> Result<Read, String> {
     let mut end = Instant::now() + Duration::from_secs(25);
     let (mut ready_since, mut asked, mut before) = (None, false, 0);
+    // How many there were when more were asked for, and when that was.
+    let mut pressed: Option<(usize, Instant)> = None;
     while Instant::now() < end {
         if cancel.load(Ordering::Relaxed) {
-            return Err("You skipped it".into());
+            return Err(SKIPPED.into());
         }
         let value = window.eval(READ)?;
         let hits = read_hits(&value);
         // Results arrive in a few pieces: wait until no more are added.
         if !hits.is_empty() && hits.len() == before {
-            return Ok(hits);
+            match pressed {
+                None if value["more"] == true => {
+                    window.eval(PRESS_MORE)?;
+                    pressed = Some((hits.len(), Instant::now()));
+                }
+                Some((count, since))
+                    if hits.len() == count && since.elapsed() < Duration::from_secs(4) => {}
+                _ => return Ok(Read::Hits(hits)),
+            }
         }
         before = hits.len();
         if value["person"] == true {
+            let Some(tell) = needs_person else {
+                return Ok(Read::Person);
+            };
             if !asked {
                 asked = true;
-                end = Instant::now() + Duration::from_secs(120);
-                needs_person();
+                end = Instant::now() + Duration::from_secs(90);
+                tell();
             }
             ready_since = None;
         } else if value["ready"] == true {
             let since = *ready_since.get_or_insert_with(Instant::now);
-            // The page doesn't say so when nothing was found. It just stays empty.
-            if before == 0 && since.elapsed() > Duration::from_secs(10) {
-                return Ok(Vec::new());
+            // The page doesn't always say so when nothing was found. It just stays empty.
+            if before == 0 && since.elapsed() > Duration::from_secs(6) {
+                return Ok(Read::Hits(Vec::new()));
             }
         }
         thread::sleep(Duration::from_millis(500));
     }
-    Err(if asked {
+    Ok(Read::Problem(if asked {
         "The question in the browser window was not answered"
     } else {
-        "Could not connect"
-    }
-    .into())
+        "It didn't answer in time"
+    }))
 }
 
 #[cfg(test)]
@@ -798,16 +1016,92 @@ mod tests {
             {"title": "", "url": "https://example.org", "text": ""}]}));
         assert_eq!(hits.len(), 1);
         assert!(read_hits(&Value::Null).is_empty());
+        for (marked, clean) in [
+            ("https://example.org/a?msockid=1", "https://example.org/a"),
+            (
+                "https://example.org/a?b=2&msockid=1",
+                "https://example.org/a?b=2",
+            ),
+            ("https://example.org/a?b=2#c", "https://example.org/a?b=2#c"),
+        ] {
+            assert_eq!(without_tracker(marked), clean);
+        }
     }
 
     #[test]
     #[ignore = "opens a browser and searches the real web for a public business"]
     fn live_search_finds_a_public_business() {
         let cancel = AtomicBool::new(false);
-        let query = ["+1 212-254-2246".to_owned()];
-        let hits = search_all(&query, &cancel, &|| println!("needs a person"), &|_| {}).unwrap();
-        println!("{hits:#?}");
-        assert!(hits.iter().any(|hit| hit.title.contains("Katz")));
+        let found = std::cell::RefCell::new(Findings::default());
+        let queries = ["\"(212) 254-2246\"".to_owned(), "212-254-2246".to_owned()];
+        search_all(
+            &questions(&queries),
+            &cancel,
+            &|| println!("needs a person"),
+            &|engine, answer| {
+                println!("{} {:?}", engine.name(), answer.as_ref().map(Vec::len));
+                found.borrow_mut().add(engine, answer);
+            },
+        )
+        .unwrap();
+        let found = found.into_inner();
+        for hit in &found.hits {
+            println!("{} | {} | {}", hit.url, hit.title, hit.text);
+        }
+        for engine in [Engine::DuckDuckGo, Engine::Bing] {
+            assert!(found.asked.iter().any(|name| name == engine.name()));
+        }
+        assert!(found.hits.len() > 10);
+        assert!(
+            found
+                .hits
+                .iter()
+                .all(|hit| !hit.url.contains("bing.com/ck/"))
+        );
+        assert!(found.hits.iter().any(|hit| hit.title.contains("Katz")));
+    }
+
+    #[test]
+    fn findings_name_each_page_once_and_say_who_did_not_answer() {
+        let hit = |url: &str, exact| Hit {
+            title: "Fixture".into(),
+            url: url.into(),
+            exact,
+            ..Hit::default()
+        };
+        let mut found = Findings::default();
+        found.add(
+            Engine::DuckDuckGo,
+            Ok(vec![hit("https://www.example.org/A/#top", false)]),
+        );
+        let second = vec![
+            hit("http://example.org/A", true),
+            hit("https://example.org/a", false),
+            hit("https://example.org/?id=1", false),
+        ];
+        found.add(Engine::Bing, Ok(second));
+        found.add(Engine::Bing, Err("Fixture".into()));
+        assert_eq!(found.hits.len(), 3);
+        assert!(found.hits[0].exact);
+        assert_eq!(found.asked, ["DuckDuckGo", "Bing"]);
+        assert!(found.failed.is_empty());
+        let mut stopped = Findings::default();
+        stopped.add(Engine::DuckDuckGo, Ok(Vec::new()));
+        stopped.stop("Stopped");
+        assert_eq!(stopped.failed, [("Bing".into(), "Stopped".into())]);
+    }
+
+    #[test]
+    fn every_engine_is_asked_everything() {
+        let asked = questions(&["a b".to_owned(), "c".to_owned()]);
+        assert_eq!(asked.len(), 4);
+        assert_eq!(
+            (asked[3].engine, asked[3].query.as_str()),
+            (Engine::Bing, "c")
+        );
+        assert!(questions(&[]).is_empty());
+        let page = Engine::Bing.page("\"a b\"").unwrap();
+        assert_eq!(page, "https://www.bing.com/search?q=%22a+b%22&adlt=off");
     }
 
     /// A page on this computer, so that no real site is asked.

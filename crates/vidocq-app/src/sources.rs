@@ -9,7 +9,7 @@ use reqwest::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::web::{Hit, WEB};
+use crate::web::{self, Hit};
 
 pub const WIKIDATA: &str = "Wikidata";
 pub const STREET_MAP: &str = "OpenStreetMap";
@@ -50,12 +50,20 @@ impl Listing {
         self.asked.iter().any(|name| name == source)
     }
 
+    /// Whether a search engine answered.
+    pub fn searched(&self) -> bool {
+        self.asked.iter().any(|name| web::is_engine(name))
+    }
+
     /// Compares with the lookup before. What a source said earlier is kept when it
     /// gives no answer now, because silence doesn't mean a listing is gone.
     pub fn renew(&mut self, old: &Self) {
-        if !self.answered(WEB) {
+        if !self.searched() {
             self.web.clone_from(&old.web);
             self.web_hidden = old.web_hidden;
+        } else if self.failed.iter().any(|(name, _)| web::is_engine(name)) {
+            // The engine that gave no answer now may be the one that found a page before.
+            web::merge(&mut self.web, old.web.clone());
         }
         if old.known.is_empty() {
             self.known.clone_from(&self.asked);
@@ -187,7 +195,7 @@ mod tests {
         let both = [WIKIDATA, STREET_MAP];
         let mut first = listing(vec![owner("a", WIKIDATA), owner("b", STREET_MAP)], &both);
         first.web.push(Hit::default());
-        first.asked.push(WEB.into());
+        first.asked.push("Bing".into());
         first.renew(&Listing::default());
         assert_eq!(first.changes, None);
         let mut second = listing(vec![owner("c", WIKIDATA)], &[WIKIDATA]);

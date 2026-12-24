@@ -44,6 +44,8 @@ pub struct Place {
     pub items: Vec<String>,
     /// Businesses and organizations drawn at this address.
     pub names: Vec<Owner>,
+    /// The map only knows the street. The house number is the one that was typed.
+    pub unmapped: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,6 +140,92 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Street words as they are written in full and on letters.
+const STREET_WORDS: [(&str, &str); 14] = [
+    ("Street", "St"),
+    ("Avenue", "Ave"),
+    ("Road", "Rd"),
+    ("Boulevard", "Blvd"),
+    ("Drive", "Dr"),
+    ("Lane", "Ln"),
+    ("Court", "Ct"),
+    ("Place", "Pl"),
+    ("Square", "Sq"),
+    ("Parkway", "Pkwy"),
+    ("Highway", "Hwy"),
+    ("Circle", "Cir"),
+    ("Terrace", "Ter"),
+    ("Trail", "Trl"),
+];
+/// Words that end a street name and have no usual short form.
+const STREET_ENDS: [&str; 3] = ["Way", "Broadway", "Loop"];
+const DIRECTIONS: [(&str, &str); 8] = [
+    ("North", "N"),
+    ("South", "S"),
+    ("East", "E"),
+    ("West", "W"),
+    ("Northeast", "NE"),
+    ("Northwest", "NW"),
+    ("Southeast", "SE"),
+    ("Southwest", "SW"),
+];
+
+fn is_either(word: &str, (long, short): (&str, &str)) -> bool {
+    let word = word.trim_end_matches('.');
+    word.eq_ignore_ascii_case(long) || word.eq_ignore_ascii_case(short)
+}
+
+fn is_direction(word: &str) -> bool {
+    DIRECTIONS.iter().any(|pair| is_either(word, *pair))
+}
+
+/// "South Main Street" as "S Main St", or the other way round.
+fn respell(road: &str, long: bool) -> String {
+    let parts: Vec<_> = road.split_whitespace().collect();
+    let pick = |(full, short): (&str, &str)| if long { full } else { short }.to_owned();
+    let last = parts.len().saturating_sub(1);
+    let turned = |index: usize| (index == 0 && last > 1) || (index == last && last > 1);
+    let end = if last > 1 && is_direction(parts[last]) {
+        last - 1
+    } else {
+        last
+    };
+    parts
+        .iter()
+        .enumerate()
+        .map(|(index, word)| {
+            let list: &[_] = if index == end && index > 0 {
+                &STREET_WORDS
+            } else if turned(index) {
+                &DIRECTIONS
+            } else {
+                &[]
+            };
+            let known = list.iter().find(|pair| is_either(word, **pair));
+            known.map_or_else(|| (*word).to_owned(), |pair| pick(*pair))
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// "Main St Joplin MO", typed without a comma, as the street and the rest.
+fn split_town(road: &str) -> (&str, &str) {
+    let mut end = 0;
+    let mut found = false;
+    for (index, word) in road.split(' ').enumerate() {
+        if found && !is_direction(word) {
+            return (road[..end].trim(), road[end..].trim());
+        }
+        end += word.len() + 1;
+        let bare = word.trim_end_matches('.');
+        found |= index > 0
+            && (STREET_WORDS.iter().any(|pair| is_either(word, *pair))
+                || STREET_ENDS.iter().any(|end| bare.eq_ignore_ascii_case(end)));
+        end = end.min(road.len());
+    }
+    (road, "")
+}
+
 const ORDINALS: [(&str, &str); 12] = [
     ("first", "1st"),
     ("second", "2nd"),
@@ -169,6 +257,81 @@ impl Place {
         .any(|wanted| text.windows(wanted.len()).any(|part| part == wanted))
     }
 
+    /// Whether a web page is about this address. Many leave out or add the North of a street.
+    pub fn shown_in(&self, text: &str) -> bool {
+        if self.number.is_empty() || self.road.is_empty() {
+            return false;
+        }
+        if self.mentioned_in(text) {
+            return true;
+        }
+        let compass = |word: &String| ["north", "south", "east", "west"].contains(&word.as_str());
+        let (number, road, text) = (words(&self.number), words(&self.road), words(text));
+        let bare = match road.split_first() {
+            Some((first, rest)) if compass(first) && rest.len() > 1 => rest,
+            _ => &road[..],
+        };
+        let has_compass = bare.len() < road.len();
+        text.windows(number.len()).enumerate().any(|(at, part)| {
+            let after = &text[at + number.len()..];
+            let after = match after.split_first() {
+                // North and South Main Street are two streets.
+                Some((first, rest)) if compass(first) && !has_compass => rest,
+                _ => after,
+            };
+            part == number && after.starts_with(bare)
+        })
+    }
+
+    /// Everything after the street, such as "Joplin, MO 64801".
+    fn town(&self) -> String {
+        if !self.city.is_empty() {
+            let state = self.region_code.strip_prefix("US-").unwrap_or_default();
+            return format!("{} {state}", self.city).trim().to_owned();
+        }
+        let street = format!("{} {}", self.number, self.road);
+        let rest = match self.address.strip_prefix(street.trim()) {
+            Some(rest) => rest,
+            None => self.address.split_once(',').map_or("", |(_, rest)| rest),
+        };
+        rest.replace([',', '"'], " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    pub fn in_town(&self, text: &str) -> bool {
+        let (city, text) = (words(&self.city), words(text));
+        !city.is_empty() && text.windows(city.len()).any(|part| part == city)
+    }
+
+    /// What to ask search engines. Websites write "1428 S Main St, Joplin, MO", and hardly
+    /// ever the long line of the map.
+    pub fn queries(&self, unit: Option<&str>) -> Vec<String> {
+        if self.number.is_empty() || self.road.is_empty() {
+            return vec![self.address.replace('"', " ")];
+        }
+        let town = self.town();
+        let road = self.road.replace('"', " ");
+        let write = |road: &str| self.street(road);
+        let (short, long) = (write(&respell(&road, false)), write(&respell(&road, true)));
+        let mut queries = vec![
+            format!("\"{short}\" {town}"),
+            format!("\"{long}\" {town}"),
+            format!("{short}, {town} {}", self.postcode),
+        ];
+        if let Some(unit) = unit {
+            let unit = unit.replace('"', " ");
+            queries.insert(0, format!("\"{short}\" \"{unit}\" {town}"));
+        }
+        let mut seen = BTreeSet::new();
+        queries
+            .into_iter()
+            .map(|query| query.trim().trim_end_matches(',').to_owned())
+            .filter(|query| seen.insert(query.to_lowercase()))
+            .collect()
+    }
+
     /// An address that the map doesn't know.
     pub fn typed(input: &str) -> Self {
         let (address, _) = split_unit(input);
@@ -179,6 +342,11 @@ impl Place {
             (_, Some((rest, last))) if is_number(last) => (last, rest),
             _ => ("", street),
         };
+        let road = if address.contains(',') {
+            road
+        } else {
+            split_town(road).0
+        };
         Self {
             number: number.into(),
             road: road.into(),
@@ -187,16 +355,21 @@ impl Place {
         }
     }
 
-    fn line(&self) -> String {
-        let street = match self.country_code.as_str() {
-            _ if self.number.is_empty() => self.road.clone(),
+    /// The street with the house number where this country writes it.
+    fn street(&self, road: &str) -> String {
+        match self.country_code.as_str() {
+            _ if self.number.is_empty() => road.to_owned(),
             // Countries that write the house number last.
             "de" | "at" | "ch" | "nl" | "be" | "dk" | "se" | "no" | "fi" | "pl" | "cz" | "it"
             | "es" | "pt" | "br" | "mx" | "ar" | "gr" | "ro" | "hu" | "sk" | "si" | "hr" => {
-                format!("{} {}", self.road, self.number)
+                format!("{road} {}", self.number)
             }
-            _ => format!("{} {}", self.number, self.road),
-        };
+            _ => format!("{} {road}", self.number),
+        }
+    }
+
+    fn line(&self) -> String {
+        let street = self.street(&self.road);
         let region = if self.country_code == "us" {
             format!("{} {}", self.region, self.postcode)
         } else {
@@ -337,13 +510,42 @@ pub fn find(input: &str) -> Result<Vec<Place>, String> {
     let places = ask_map(&client, &building)?;
     let short = short_ordinals(&building);
     let vague = places.iter().all(|place| place.number.is_empty());
-    if !vague || short == building {
+    if !vague {
         return Ok(places);
+    }
+    if short == building {
+        return Ok(put_number_back(places, &building));
     }
     // The map allows one question per second.
     thread::sleep(Duration::from_millis(1100));
     let better = ask_map(&client, &short)?;
-    Ok(if better.is_empty() { places } else { better })
+    let places = if better.is_empty() { places } else { better };
+    Ok(put_number_back(places, &building))
+}
+
+/// The map knows most streets but not every house. The number that was typed must not get
+/// lost, or everything after this would be about the whole street.
+fn put_number_back(places: Vec<Place>, input: &str) -> Vec<Place> {
+    let number = Place::typed(input).number;
+    let mut kept: Vec<Place> = Vec::new();
+    for mut place in places {
+        if place.number.is_empty() && !number.is_empty() && place.kind == "street" {
+            place.number.clone_from(&number);
+            place.unmapped = true;
+            // These are about some part of the street, not about the house.
+            place.kind.clear();
+            place.position.clear();
+            place.area.clear();
+            if !input.contains(&place.postcode) {
+                place.postcode.clear();
+            }
+            place.address = place.line();
+        }
+        if !kept.iter().any(|other| other.address == place.address) {
+            kept.push(place);
+        }
+    }
+    kept
 }
 
 /// The map knows "5th Avenue" but not "Fifth Avenue".
@@ -697,6 +899,90 @@ mod tests {
             );
             assert!(typed.mentioned_in("at 70 Example Street"));
         }
+    }
+
+    #[test]
+    fn a_house_the_map_does_not_know_keeps_its_number() {
+        let street = |road: &str, id: u64, postcode: &str| {
+            json!({"osm_type":"way","osm_id":id,"lat":"1","lon":"2","category":"highway",
+                "type":"residential","name":road,"extratags":null,"address":{"road":road,
+                "city":"Sampletown","state":"Example State","ISO3166-2-lvl4":"US-XX",
+                "postcode":postcode,"country":"United States","country_code":"us"}})
+        };
+        let places = read_places(&json!([
+            street("South Main Street", 1, "00001"),
+            street("South Main Street", 2, "00002"),
+            street("North Main Street", 3, "00001"),
+        ]))
+        .unwrap();
+        let found = put_number_back(places.clone(), "1428 Main St, Sampletown");
+        assert_eq!(found.len(), 2);
+        assert_eq!(
+            found[0].address,
+            "1428 South Main Street, Sampletown, Example State, United States"
+        );
+        assert!(found[0].unmapped);
+        // Asking for a whole street still means the street.
+        let whole = put_number_back(places, "Main St, Sampletown");
+        assert!(whole.iter().all(|place| place.number.is_empty()));
+        assert_eq!(
+            found[0].queries(Some("Apt 4")),
+            [
+                "\"1428 S Main St\" \"Apt 4\" Sampletown XX",
+                "\"1428 S Main St\" Sampletown XX",
+                "\"1428 South Main Street\" Sampletown XX",
+                "1428 S Main St, Sampletown XX"
+            ]
+        );
+    }
+
+    #[test]
+    fn typed_addresses_are_asked_the_way_websites_write_them() {
+        let queries = |input: &str| Place::typed(input).queries(None);
+        let expected = [
+            "\"1500 N Example Rd\" Sampletown MO",
+            "\"1500 North Example Road\" Sampletown MO",
+            "1500 N Example Rd, Sampletown MO",
+        ];
+        for input in [
+            "1500 N Example Rd Sampletown MO",
+            "1500 N Example Rd, Sampletown, MO",
+        ] {
+            assert_eq!(queries(input), expected, "{input}");
+        }
+        assert_eq!(respell("St Marks Place", false), "St Marks Pl");
+        assert_eq!(respell("Example Street Southeast", false), "Example St SE");
+        assert_eq!(respell("North Street", false), "North St");
+        assert_eq!(
+            queries("Example Tower Sampletown"),
+            ["Example Tower Sampletown"]
+        );
+    }
+
+    #[test]
+    fn pages_about_the_address_are_recognized_also_by_their_link() {
+        let place = Place {
+            number: "1428".into(),
+            road: "South Main Street".into(),
+            city: "Sampletown".into(),
+            ..Place::default()
+        };
+        for text in [
+            "1428 S. Main St",
+            "1428 Main Street",
+            "https://homes.example/1428-s-main-st-sampletown-xx",
+        ] {
+            assert!(place.shown_in(text), "{text}");
+        }
+        for text in ["1428 N Main St", "11428 S Main St", "1428 Maple St"] {
+            assert!(!place.shown_in(text), "{text}");
+        }
+        let place = Place {
+            road: "Main Street".into(),
+            ..place
+        };
+        assert!(place.shown_in("1428 S Main St"));
+        assert!(place.in_town("Sampletown, XX") && !place.in_town("Othertown"));
     }
 
     #[test]
