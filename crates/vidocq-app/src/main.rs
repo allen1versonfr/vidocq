@@ -39,6 +39,8 @@ mod photo_page;
 mod photos;
 mod picture;
 mod platforms;
+mod posts;
+mod posts_page;
 mod profile_details;
 mod reliability;
 mod report;
@@ -419,6 +421,7 @@ enum Page {
     Phone,
     People,
     Address,
+    Posts,
     Vsco,
     Email,
     OldPages,
@@ -495,6 +498,7 @@ struct App {
     website: website_page::WebsitePage,
     name: name_page::NamePage,
     photo: photo_page::PhotoPage,
+    posts: posts_page::PostsPage,
     car: car_page::CarPage,
     bitcoin: bitcoin_page::BitcoinPage,
     association: association::AssociationPanel,
@@ -507,6 +511,7 @@ impl App {
     fn new(report_folder: Option<std::path::PathBuf>) -> Self {
         let data = std::env::var_os("LOCALAPPDATA")
             .map(|folder| std::path::PathBuf::from(folder).join("Vidocq"));
+        let logins = data.as_ref().map(|folder| folder.join("logins"));
         let db = (|| -> Result<Connection, String> {
             let dir = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is unavailable.")?;
             let dir = std::path::PathBuf::from(dir).join("Vidocq");
@@ -560,6 +565,7 @@ impl App {
             website: website_page::WebsitePage::default(),
             name: name_page::NamePage::default(),
             photo: photo_page::PhotoPage::default(),
+            posts: posts_page::PostsPage::new(logins),
             car: car_page::CarPage::default(),
             bitcoin: bitcoin_page::BitcoinPage::default(),
             association: association::AssociationPanel::default(),
@@ -1047,7 +1053,7 @@ impl eframe::App for App {
                 ui.label(&self.status);
             }
         });
-        let busy = self.task.is_some() || self.vsco.busy();
+        let busy = self.task.is_some() || self.vsco.busy() || self.posts.busy();
         if self.page != Page::Settings && self.updates.notice(ctx, busy) {
             self.page = Page::Settings;
         }
@@ -1142,6 +1148,7 @@ impl App {
                     self.open_search(id);
                 }
             }
+            Page::Posts => self.posts.show(ui),
             Page::Vsco => {
                 let database = self.db.as_ref();
                 if let Some(id) = self.vsco.show(ui, database, self.timeout, &mut self.status) {
@@ -1180,8 +1187,10 @@ impl App {
                         .text("seconds to wait for a slow website"),
                 );
                 self.menu.show_setting(ui);
-                self.updates
-                    .show(ui, self.task.is_some() || self.vsco.busy());
+                self.updates.show(
+                    ui,
+                    self.task.is_some() || self.vsco.busy() || self.posts.busy(),
+                );
             }
             Page::Diagnostics => self
                 .diagnostics
@@ -1556,7 +1565,7 @@ fn main() -> eframe::Result {
     };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1040.0, 720.0])
+            .with_inner_size([1040.0, 780.0])
             .with_min_inner_size([760.0, 520.0]),
         ..Default::default()
     };

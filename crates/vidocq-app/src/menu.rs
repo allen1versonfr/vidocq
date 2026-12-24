@@ -25,6 +25,7 @@ const EVERYDAY: [(&str, &[(Page, &str)]); 3] = [
             (Page::Photo, "Photo"),
             (Page::Car, "Car"),
             (Page::Bitcoin, "Bitcoin"),
+            (Page::Posts, "Instagram, TikTok"),
             (Page::Vsco, "VSCO"),
             (Page::OldPages, "Old pages"),
         ],

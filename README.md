@@ -281,6 +281,12 @@ Type an address to see the balance, the totals, and every payment in and out wit
 
 The **VSCO** page takes one username or profile link. **Look it up** opens the profile in a browser window, shows its name, text and picture, and saves the answer in History. **Save all photos** saves the public photos without looking it up first.
 
+## Instagram and TikTok
+
+Saves the posts of one profile: photos and videos, named by date, with a list of all files. Choose the site, type the username and pick a folder. A browser window opens, and the first time the user logs in there with their own account. Vidocq never reads the password. The window then scrolls through the profile, and Vidocq saves what the page loads for itself. Run it again later to get only the new posts.
+
+The login stays in a browser folder of its own on this computer (`%LOCALAPPDATA%\Vidocq\logins`) until **Log out of both** deletes it. Both sites forbid automatic saving and can lock or ban the account that is used. Private accounts are left out, even when the user may see them, and so are stories. The posts belong to the person who made them.
+
 ## Saving photos
 
 The VSCO page has a **Save all photos** button, and a VSCO match in the results has a **Save photos** button. Choose a folder and Vidocq opens the profile in a window, scrolls to the end and saves the photos that everyone can see, in the largest size the site hands out. Run it again later and only new photos are added. "All photos.html" in the same folder shows them all, with where they came from and a SHA-256 fingerprint of each file. Dates in file names are worked out from the site's photo numbers and can be wrong. Videos and journals are not saved. Vidocq does not sign in, use a key or get past private pages. The photos belong to the person who made them.

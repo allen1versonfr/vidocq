@@ -4,8 +4,10 @@
 //! The window is an ordinary, visible one with an empty temporary profile: it knows
 //! nothing about the user, and nothing about the visit stays behind. When the
 //! site wants to know whether a person is there, the user answers it in the window.
+//! Only the page that saves posts keeps its profile, so the user can stay signed in.
 
 use std::{
+    collections::HashMap,
     io::ErrorKind,
     net::TcpStream,
     path::{Path, PathBuf},
@@ -185,13 +187,22 @@ struct Browser {
     page: Option<Page>,
     /// Removed when the browser is gone.
     profile: Option<tempfile::TempDir>,
+    /// A profile that stays, instead of a temporary one.
+    kept: Option<PathBuf>,
+}
+
+impl Browser {
+    fn folder(&self) -> Option<&Path> {
+        let kept = self.kept.as_deref();
+        kept.or_else(|| self.profile.as_ref().map(tempfile::TempDir::path))
+    }
 }
 
 impl Drop for Browser {
     fn drop(&mut self) {
         // The connection to the tab may be gone while the browser still runs.
         self.page = None;
-        let port = self.profile.as_ref().and_then(|dir| read_port(dir.path()));
+        let port = self.folder().and_then(read_port);
         if let Some(port) = port {
             close(port);
         }
@@ -219,6 +230,11 @@ struct Page {
     last: u64,
     port: u16,
     tab: String,
+    /// Parts of the addresses whose answers are collected.
+    listening: &'static [&'static str],
+    /// Answers that are still arriving, with their address.
+    arriving: HashMap<String, String>,
+    arrived: Vec<(String, String)>,
 }
 
 const CLOSED: &str = "The browser window was closed before Vidocq was done";
@@ -230,9 +246,35 @@ impl Page {
         if let Some(answer) = self.ask(method, &params)? {
             return Ok(answer);
         }
-        let tab = self.tab.clone();
+        let (tab, listening) = (self.tab.clone(), self.listening);
         *self = connect(self.port, |other| other["id"] == tab.as_str()).ok_or(CLOSED)?;
+        if !listening.is_empty() {
+            self.listening = listening;
+            self.ask("Network.enable", &json!({}))?;
+        }
         self.ask(method, &params)?.ok_or_else(|| CLOSED.into())
+    }
+
+    /// Remembers which of the wanted answers the page has received.
+    fn notice(&mut self, event: &Value) {
+        let params = &event["params"];
+        let Some(id) = params["requestId"].as_str() else {
+            return;
+        };
+        match event["method"].as_str() {
+            Some("Network.responseReceived") => {
+                let url = params["response"]["url"].as_str().unwrap_or_default();
+                if self.listening.iter().any(|part| url.contains(part)) {
+                    self.arriving.insert(id.into(), url.into());
+                }
+            }
+            Some("Network.loadingFinished") => {
+                if let Some(url) = self.arriving.remove(id) {
+                    self.arrived.push((id.into(), url));
+                }
+            }
+            _ => {}
+        }
     }
 
     /// The answer, or nothing when the connection dropped.
@@ -255,6 +297,7 @@ impl Page {
                     if answer["id"] == self.last {
                         return Ok(Some(answer));
                     }
+                    self.notice(&answer);
                 }
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(error))
@@ -306,6 +349,9 @@ fn connect(port: u16, wanted: impl Fn(&Value) -> bool) -> Option<Page> {
         last: 0,
         port,
         tab: tab["id"].as_str()?.to_owned(),
+        listening: &[],
+        arriving: HashMap::new(),
+        arrived: Vec::new(),
     })
 }
 
@@ -337,14 +383,15 @@ enum Failed {
     Final(String),
 }
 
-fn open(url: &str, cancel: &AtomicBool) -> Result<Browser, String> {
-    open_first(&find_browsers(), url, cancel)
-}
-
-fn open_first(programs: &[PathBuf], url: &str, cancel: &AtomicBool) -> Result<Browser, String> {
+fn open_first(
+    programs: &[PathBuf],
+    kept: Option<&Path>,
+    url: &str,
+    cancel: &AtomicBool,
+) -> Result<Browser, String> {
     let mut problem = "It needs Microsoft Edge or Google Chrome".to_owned();
     for program in programs {
-        match open_with(program, url, cancel) {
+        match open_with(program, kept, url, cancel) {
             Ok(browser) => return Ok(browser),
             Err(Failed::Useless(reason)) => problem = reason,
             Err(Failed::Final(reason)) => return Err(reason),
@@ -353,20 +400,40 @@ fn open_first(programs: &[PathBuf], url: &str, cancel: &AtomicBool) -> Result<Br
     Err(problem)
 }
 
-fn open_with(program: &Path, url: &str, cancel: &AtomicBool) -> Result<Browser, Failed> {
+fn open_with(
+    program: &Path,
+    kept: Option<&Path>,
+    url: &str,
+    cancel: &AtomicBool,
+) -> Result<Browser, Failed> {
     let name = match program.file_stem().and_then(|name| name.to_str()) {
         Some("msedge") => "Microsoft Edge",
         Some("chrome") => "Google Chrome",
         _ => "The browser",
     };
-    let profile = tempfile::Builder::new()
-        .prefix("vidocq-web-")
-        .tempdir()
-        .map_err(|error| Failed::Final(error.to_string()))?;
+    let failed = |error: std::io::Error| Failed::Final(error.to_string());
+    let (profile, folder) = match kept {
+        // Edge and Chrome can't share a profile.
+        Some(kept) => {
+            let folder = kept.join(program.file_stem().unwrap_or_default());
+            std::fs::create_dir_all(&folder).map_err(failed)?;
+            // The port of the last visit would lead nowhere.
+            let _ = std::fs::remove_file(folder.join("DevToolsActivePort"));
+            (None, folder)
+        }
+        None => {
+            let profile = tempfile::Builder::new()
+                .prefix("vidocq-web-")
+                .tempdir()
+                .map_err(failed)?;
+            let folder = profile.path().to_owned();
+            (Some(profile), folder)
+        }
+    };
     let process = Command::new(program)
         // Port 0 lets the browser pick a free one. It only listens on this computer.
         .arg("--remote-debugging-port=0")
-        .arg(format!("--user-data-dir={}", profile.path().display()))
+        .arg(format!("--user-data-dir={}", folder.display()))
         .args([
             "--no-first-run",
             "--no-default-browser-check",
@@ -384,13 +451,13 @@ fn open_with(program: &Path, url: &str, cancel: &AtomicBool) -> Result<Browser, 
     let mut browser = Browser {
         process,
         page: None,
-        profile: Some(profile),
+        kept: profile.is_none().then_some(folder),
+        profile,
     };
     let began = Instant::now();
     let mut ended = None;
     while began.elapsed() < Duration::from_secs(30) && !cancel.load(Ordering::Relaxed) {
-        let folder = browser.profile.as_ref().map(tempfile::TempDir::path);
-        let port = folder.and_then(read_port);
+        let port = browser.folder().and_then(read_port);
         // The browser may show a page of its own first, such as a welcome page.
         let patient = began.elapsed() < Duration::from_secs(6);
         browser.page = port.and_then(|port| {
@@ -455,7 +522,47 @@ const STATE: &str = r#"(() => {
 
 impl Window {
     pub fn open(url: &str, cancel: &AtomicBool) -> Result<Self, String> {
-        open(url, cancel).map(|browser| Self { browser })
+        open_first(&find_browsers(), None, url, cancel).map(|browser| Self { browser })
+    }
+
+    /// Opens a window that remembers in this folder where the user signed in.
+    pub fn open_kept(folder: &Path, url: &str, cancel: &AtomicBool) -> Result<Self, String> {
+        open_first(&find_browsers(), Some(folder), url, cancel).map(|browser| Self { browser })
+    }
+
+    /// Whether the site has set a cookie with this name. Its value is not looked at.
+    pub fn has_cookie(&mut self, url: &str, name: &str) -> Result<bool, String> {
+        let answer = self
+            .page()?
+            .call("Network.getCookies", json!({"urls": [url]}))?;
+        let cookies = answer["result"]["cookies"].as_array();
+        Ok(cookies.is_some_and(|all| all.iter().any(|cookie| cookie["name"] == name)))
+    }
+
+    /// Collects what the page itself loads from addresses that contain one of these parts.
+    pub fn listen(&mut self, parts: &'static [&'static str]) -> Result<(), String> {
+        let page = self.page()?;
+        page.listening = parts;
+        page.call("Network.enable", json!({}))?;
+        Ok(())
+    }
+
+    /// Address and text of the answers that arrived since the last time.
+    pub fn heard(&mut self) -> Result<Vec<(String, String)>, String> {
+        let page = self.page()?;
+        let mut answers = Vec::new();
+        for (id, url) in std::mem::take(&mut page.arrived) {
+            let answer = page.call("Network.getResponseBody", json!({"requestId": id}))?;
+            let body = &answer["result"];
+            let text = body["body"].as_str().unwrap_or_default();
+            if body["base64Encoded"] == true {
+                let bytes = BASE64.decode(text).unwrap_or_default();
+                answers.push((url, String::from_utf8_lossy(&bytes).into_owned()));
+            } else if !text.is_empty() {
+                answers.push((url, text.to_owned()));
+            }
+        }
+        Ok(answers)
     }
 
     fn page(&mut self) -> Result<&mut Page, String> {
@@ -717,6 +824,38 @@ mod tests {
 
     #[test]
     #[ignore = "opens browser windows on a made-up page on this computer"]
+    fn live_window_stays_signed_in_and_hears_what_the_page_loads() {
+        let (page, cancel) = (made_up_page(), AtomicBool::new(false));
+        let folder = tempfile::tempdir().unwrap();
+        let open = || {
+            let mut window = Window::open_kept(folder.path(), &page, &cancel).unwrap();
+            assert_eq!(title(&mut window).unwrap(), "Fixture");
+            window
+        };
+        let mut window = open();
+        assert!(!window.has_cookie(&page, "sessionid").unwrap());
+        window
+            .eval("document.cookie = 'sessionid=made-up; max-age=9999'")
+            .unwrap();
+        window.listen(&["/wanted"]).unwrap();
+        window.eval("fetch('/other'); fetch('/wanted')").unwrap();
+        let mut heard = Vec::new();
+        for _ in 0..20 {
+            window.eval("1").unwrap();
+            heard.extend(window.heard().unwrap());
+            if !heard.is_empty() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(200));
+        }
+        assert_eq!(heard.len(), 1);
+        assert!(heard[0].0.ends_with("/wanted") && heard[0].1.contains("Fixture"));
+        drop(window);
+        assert!(open().has_cookie(&page, "sessionid").unwrap());
+    }
+
+    #[test]
+    #[ignore = "opens browser windows on a made-up page on this computer"]
     fn live_window_opens_when_the_started_program_hands_over() {
         let folder = tempfile::tempdir().unwrap();
         let script = |name: &str, line: &str| {
@@ -745,13 +884,13 @@ mod tests {
         );
         let ends = script("ends", "exit 0");
         let (page, cancel) = (made_up_page(), AtomicBool::new(false));
-        let problem = open_first(std::slice::from_ref(&ends), &page, &cancel).err();
+        let problem = open_first(std::slice::from_ref(&ends), None, &page, &cancel).err();
         assert_eq!(
             problem.as_deref(),
             Some("The browser stopped before it opened a window")
         );
         // The next browser gets its turn, even if it is started in a roundabout way.
-        let browser = open_first(&[ends, hands_over], &page, &cancel).unwrap();
+        let browser = open_first(&[ends, hands_over], None, &page, &cancel).unwrap();
         let profile = browser.profile.as_ref().unwrap().path().to_owned();
         let mut window = Window { browser };
         assert_eq!(title(&mut window).unwrap(), "Fixture");

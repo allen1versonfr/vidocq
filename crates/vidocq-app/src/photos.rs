@@ -29,6 +29,8 @@ const QUIET: Duration = Duration::from_secs(8);
 
 pub enum Step {
     NeedsPerson,
+    /// The user has to sign in to the site.
+    NeedsLogin,
     /// Photos seen on the page so far.
     Found(usize),
     /// Photos done, out of all.
@@ -44,22 +46,27 @@ pub struct Summary {
     pub already: usize,
     pub failed: usize,
     pub stopped: bool,
+    /// The site had more, but didn't show it.
+    pub held_back: bool,
 }
 
 impl Summary {
-    pub fn describe(&self) -> String {
+    /// `noun` is what was saved, such as "photos".
+    pub fn describe(&self, noun: &str) -> String {
         let mut line = match (self.new, self.already) {
-            (0, 0) if self.failed == 0 => return "No photos were found on this page.".into(),
+            (0, 0) if self.failed == 0 => return format!("No {noun} were found on this page."),
             (0, 0) => String::new(),
-            (0, _) => format!("No new photos. You already have {}.", self.already),
-            (new, 0) => format!("Saved {new} photos."),
-            (new, old) => format!("Saved {new} new photos. You already had {old}."),
+            (0, _) => format!("No new {noun}. You already have {}.", self.already),
+            (new, 0) => format!("Saved {new} {noun}."),
+            (new, old) => format!("Saved {new} new {noun}. You already had {old}."),
         };
         if self.failed > 0 {
             line += &format!(" {} could not be saved.", self.failed);
         }
         if self.stopped {
             line += " You stopped early, so there may be more.";
+        } else if self.held_back {
+            line += " The site stopped showing more. Try again tomorrow to get the rest.";
         }
         line.trim().to_owned()
     }
@@ -93,6 +100,18 @@ pub fn start(
     folder: PathBuf,
     repaint: impl Fn() + Send + 'static,
 ) -> Run {
+    run(repaint, move |stop, done, tell| {
+        save(&title, &page, &pattern, &folder, stop, done, tell)
+    })
+}
+
+/// Runs the work in the background. It is given the signs to stop and to look no further.
+pub fn run(
+    repaint: impl Fn() + Send + 'static,
+    work: impl FnOnce(&AtomicBool, &AtomicBool, &dyn Fn(Step)) -> Result<Summary, String>
+    + Send
+    + 'static,
+) -> Run {
     let (sender, steps) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let enough = Arc::new(AtomicBool::new(false));
@@ -102,7 +121,7 @@ pub fn start(
             let _ = sender.send(step);
             repaint();
         };
-        let result = save(&title, &page, &pattern, &folder, &stop, &done, &tell);
+        let result = work(&stop, &done, &tell);
         tell(Step::Done(result));
     });
     Run {
@@ -164,6 +183,9 @@ fn uploaded(key: &str) -> Option<String> {
 }
 
 fn extension(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.get(4..8) == Some(b"ftyp") && !matches!(bytes.get(8..11), Some(b"hei" | b"avi")) {
+        return Some("mp4");
+    }
     match image::guess_format(bytes).ok()? {
         image::ImageFormat::Jpeg => Some("jpg"),
         image::ImageFormat::Png => Some("png"),
@@ -183,7 +205,7 @@ fn file_stem(key: &str) -> String {
 }
 
 fn existing(folder: &Path, stem: &str) -> Option<String> {
-    ["jpg", "png", "webp", "gif"]
+    ["jpg", "png", "webp", "gif", "mp4"]
         .iter()
         .map(|end| format!("{stem}.{end}"))
         .find(|name| folder.join(name).is_file())
@@ -255,20 +277,58 @@ fn save(
     if photos.is_empty() {
         return Ok(summary);
     }
+    let files = photos.into_iter().map(|photo| File {
+        stem: file_stem(&photo.key),
+        urls: photo.urls,
+    });
+    store(
+        &mut window,
+        &files.collect::<Vec<_>>(),
+        folder,
+        LARGEST,
+        Duration::ZERO,
+        cancel,
+        tell,
+        &mut summary,
+    )?;
+    let about =
+        "A date in a name is worked out from the photo's number on the site and can be wrong.";
+    write_index(title, page, about, folder)?;
+    Ok(summary)
+}
+
+pub struct File {
+    /// The name without an ending. The same file always gets the same name.
+    pub stem: String,
+    /// The best one first.
+    pub urls: Vec<String>,
+}
+
+/// Saves the files that are not in the folder yet.
+#[allow(clippy::too_many_arguments)]
+pub fn store(
+    window: &mut Window,
+    files: &[File],
+    folder: &Path,
+    largest: usize,
+    pause: Duration,
+    cancel: &AtomicBool,
+    tell: &dyn Fn(Step),
+    summary: &mut Summary,
+) -> Result<(), String> {
     std::fs::create_dir_all(folder)
         .map_err(|error| format!("The folder could not be made ({error})"))?;
-    let all = photos.len();
-    for (index, photo) in photos.iter().enumerate() {
+    let all = files.len();
+    for (index, File { stem, urls }) in files.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             summary.stopped = true;
             break;
         }
-        let stem = file_stem(&photo.key);
-        if existing(folder, &stem).is_some() {
+        if existing(folder, stem).is_some() {
             summary.already += 1;
         } else {
-            let loaded = photo.urls.iter().find_map(|url| {
-                let bytes = window.load(url, LARGEST)?;
+            let loaded = urls.iter().find_map(|url| {
+                let bytes = window.load(url, largest)?;
                 extension(&bytes).map(|end| (bytes, end))
             });
             match loaded {
@@ -277,21 +337,25 @@ fn save(
                     let part = folder.join(format!("{stem}.part"));
                     std::fs::write(&part, bytes)
                         .and_then(|()| std::fs::rename(&part, folder.join(format!("{stem}.{end}"))))
-                        .map_err(|error| format!("A photo could not be written ({error})"))?;
+                        .map_err(|error| format!("A file could not be written ({error})"))?;
                     summary.new += 1;
                 }
                 None => summary.failed += 1,
             }
+            thread::sleep(pause);
         }
         tell(Step::Saved(index + 1, all));
     }
-    write_index(title, page, folder)
-        .map_err(|error| format!("The photos are saved, but not their list ({error})"))?;
-    Ok(summary)
+    Ok(())
 }
 
 /// A page with all photos in the folder, their fingerprints and where they came from.
-fn write_index(title: &str, page: &str, folder: &Path) -> std::io::Result<()> {
+pub fn write_index(title: &str, page: &str, about: &str, folder: &Path) -> Result<(), String> {
+    index(title, page, about, folder)
+        .map_err(|error| format!("The files are saved, but not their list ({error})"))
+}
+
+fn index(title: &str, page: &str, about: &str, folder: &Path) -> std::io::Result<()> {
     let mut names = BTreeSet::new();
     for entry in std::fs::read_dir(folder)? {
         let name = entry?.file_name().to_string_lossy().into_owned();
@@ -303,22 +367,24 @@ fn write_index(title: &str, page: &str, folder: &Path) -> std::io::Result<()> {
     let mut out = format!(
         "<!doctype html><meta charset=\"utf-8\"><title>{0}</title><style>body{{font:16px sans-serif;\
          margin:24px}}figure{{display:inline-block;width:240px;margin:8px;vertical-align:top}}\
-         img{{width:240px}}figcaption{{font-size:12px;overflow-wrap:anywhere}}</style><h1>{0}</h1>\
-         <p>{1} photos. List made on {2} from {3}</p><p>A date in a name is worked out from the \
-         photo's number on the site and can be wrong. The long code is the photo's fingerprint: \
+         img,video{{width:240px}}figcaption{{font-size:12px;overflow-wrap:anywhere}}</style><h1>{0}</h1>\
+         <p>{1} files. List made on {2} from {3}</p><p>{4} The long code is the file's fingerprint: \
          it changes if the file is changed.</p>",
         report::escape(title),
         names.len(),
         report::escape(&clock::now().replace('T', " ").replace('Z', " UTC")),
-        report::escape(page)
+        report::escape(page),
+        report::escape(about)
     );
     for name in names.iter().rev() {
         let hash = format!("{:x}", Sha256::digest(std::fs::read(folder.join(name))?));
         let name = report::escape(name);
-        out += &format!(
-            "<figure><a href=\"{name}\"><img loading=\"lazy\" src=\"{name}\"></a>\
-             <figcaption>{name}<br>{hash}</figcaption></figure>"
-        );
+        let shown = if name.ends_with(".mp4") {
+            format!("<video controls preload=\"none\" src=\"{name}\"></video>")
+        } else {
+            format!("<a href=\"{name}\"><img loading=\"lazy\" src=\"{name}\"></a>")
+        };
+        out += &format!("<figure>{shown}<figcaption>{name}<br>{hash}</figcaption></figure>");
     }
     std::fs::write(folder.join("All photos.html"), out)
 }
@@ -363,18 +429,18 @@ mod tests {
             ..Summary::default()
         };
         assert_eq!(
-            summary(0, 0, 0).describe(),
+            summary(0, 0, 0).describe("photos"),
             "No photos were found on this page."
         );
         assert_eq!(
-            summary(0, 4, 0).describe(),
+            summary(0, 4, 0).describe("photos"),
             "No new photos. You already have 4."
         );
         assert_eq!(
-            summary(2, 4, 1).describe(),
+            summary(2, 4, 1).describe("photos"),
             "Saved 2 new photos. You already had 4. 1 could not be saved."
         );
-        assert_eq!(summary(0, 0, 3).describe(), "3 could not be saved.");
+        assert_eq!(summary(0, 0, 3).describe("photos"), "3 could not be saved.");
     }
 
     /// A made-up site on this computer: first a question, then photos that load in parts.
