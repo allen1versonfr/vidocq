@@ -6,7 +6,7 @@ use eframe::egui;
 use reqwest::Url;
 
 use crate::{
-    lookup,
+    handle_ideas, lookup,
     search_box::{self, Glance},
     sites,
     web::{self, Hit},
@@ -139,6 +139,14 @@ impl Answer {
     }
 }
 
+/// What the user wants to do with a username on this page.
+pub enum Next {
+    /// Put it into the search box.
+    Suggest(String),
+    /// Search for it right away.
+    Search(String),
+}
+
 #[derive(Default)]
 pub struct NamePage {
     name: String,
@@ -225,15 +233,14 @@ impl NamePage {
         }
     }
 
-    /// Returns a username the user wants to search for.
-    pub fn show(&mut self, ui: &mut egui::Ui) -> Option<String> {
+    pub fn show(&mut self, ui: &mut egui::Ui) -> Option<Next> {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| self.contents(ui))
             .inner
     }
 
-    fn contents(&mut self, ui: &mut egui::Ui) -> Option<String> {
+    fn contents(&mut self, ui: &mut egui::Ui) -> Option<Next> {
         ui.heading("Find someone by their real name");
         ui.label("Vidocq searches the web for public profiles and pages with this name.");
         let mut enter = false;
@@ -262,8 +269,13 @@ impl NamePage {
         if self.search.is_some() {
             self.show_progress(ui);
         }
-        let answer = self.answer.as_ref()?;
-        show_answer(ui, answer, self.search.is_some())
+        let idea = show_ideas(ui, &self.name).map(Next::Search);
+        let found = self
+            .answer
+            .as_ref()
+            .and_then(|answer| show_answer(ui, answer, self.search.is_some()))
+            .map(Next::Suggest);
+        idea.or(found)
     }
 
     fn show_progress(&mut self, ui: &mut egui::Ui) {
@@ -285,6 +297,33 @@ impl NamePage {
             }
         }
     }
+}
+
+/// Usernames that the person may have. Returns the one that was clicked.
+fn show_ideas(ui: &mut egui::Ui, name: &str) -> Option<String> {
+    // Not for an email address or half a name.
+    let person = Person::read(name, "").ok()?;
+    let ideas = handle_ideas::ideas(&person.name);
+    if ideas.is_empty() {
+        return None;
+    }
+    let mut wanted = None;
+    ui.add_space(6.0);
+    egui::CollapsingHeader::new(format!("Handle ideas ({})", ideas.len()))
+        .id_salt("handle_ideas")
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.label("Guesses from the name. None of them is proof. Click one to search for it.");
+            for idea in ideas {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.link(&idea.handle).clicked() {
+                        wanted = Some(idea.handle);
+                    }
+                    ui.weak(idea.reason);
+                });
+            }
+        });
+    wanted
 }
 
 fn show_answer(ui: &mut egui::Ui, answer: &Answer, searching: bool) -> Option<String> {
@@ -326,6 +365,15 @@ fn show_answer(ui: &mut egui::Ui, answer: &Answer, searching: bool) -> Option<St
                     );
                 }
                 lookup::show_hit(ui, &found.hit);
+                if let Some((_, name)) = &found.account {
+                    let parts = handle_ideas::name_parts(&answer.person.name, name);
+                    if !parts.is_empty() {
+                        ui.weak(format!(
+                            "The username has \"{}\" from the name in it.",
+                            parts.join("\" and \"")
+                        ));
+                    }
+                }
                 if let Some((site, name)) = &found.account
                     && ui
                         .button(format!("Search for the username \"{name}\""))

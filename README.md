@@ -269,6 +269,8 @@ Paste a link to see copies that the [Wayback Machine](https://web.archive.org/) 
 
 Type a first and last name, and a city, job or school if you know it. Vidocq asks DuckDuckGo and Bing two questions each in a browser window: one about the whole web, and one only on sites where people use their real name, such as LinkedIn and Facebook. Pages that also mention the city or job come first. A button searches for the username of a profile on other sites. Many people share a name, so these are possible matches and never proof. Nothing the search finds is left out. People-finder sites have a section of their own, because they are often out of date and mix up people. The list is not saved.
 
+**Handle ideas** on the same page lists usernames that the person may have, such as `sarahmiller`, `s.miller` and `miller_sarah`, as soon as a first and last name is typed. They are guesses from the name, and none of them is proof. Nothing is searched until you click one, which starts a normal username search for it. If another search is still running, the username is put into the search box instead. Only names in Latin letters give ideas; accents are left out. When the username of a profile in the list has a part of the name in it, Vidocq says which part.
+
 ## Email
 
 Searches the web for pages that show the address, see Web search. Also tells whether it belongs to a website that gives out throwaway addresses, using a list inside the app, see [crates/vidocq-app/data](crates/vidocq-app/data/README.md). The web pages are not saved. An address that is not on the list can still be fake. A button searches for the part before the @ as a username.

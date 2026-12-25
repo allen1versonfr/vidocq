@@ -92,6 +92,15 @@ fn shortened_repeats(seed: &str) -> String {
     result
 }
 
+/// Whether a made-up name can be a username at all.
+pub fn usable(candidate: &str) -> bool {
+    (4..=100).contains(&candidate.len())
+        && candidate.bytes().any(|byte| byte.is_ascii_alphabetic())
+        && candidate
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+}
+
 fn candidates(seed: &str, mode: Mode) -> Vec<String> {
     let compact: String = seed
         .chars()
@@ -198,13 +207,7 @@ fn candidates(seed: &str, mode: Mode) -> Vec<String> {
         .into_iter()
         .filter(|candidate| {
             !candidate.eq_ignore_ascii_case(seed)
-                && (4..=100).contains(&candidate.len())
-                && candidate
-                    .chars()
-                    .any(|character| character.is_ascii_alphabetic())
-                && candidate
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+                && usable(candidate)
                 && seen.insert(candidate.to_ascii_lowercase())
         })
         .take(mode.limit())

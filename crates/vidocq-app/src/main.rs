@@ -30,6 +30,7 @@ mod fixture_runner;
 mod follows;
 mod follows_page;
 mod gallery;
+mod handle_ideas;
 mod highlights;
 mod history;
 mod investigation;
@@ -1380,8 +1381,16 @@ impl App {
                 }
             }
             Page::Name => {
-                if let Some(name) = self.name.show(ui) {
-                    self.suggest(name);
+                match self.name.show(ui) {
+                    Some(name_page::Next::Suggest(name)) => self.suggest(name),
+                    Some(name_page::Next::Search(name)) => {
+                        self.suggest(name);
+                        // While another search runs, the name waits in the search box.
+                        if self.task.is_none() {
+                            self.start(ctx);
+                        }
+                    }
+                    None => {}
                 }
             }
             Page::OldPages => self.old_pages.show(ui),
