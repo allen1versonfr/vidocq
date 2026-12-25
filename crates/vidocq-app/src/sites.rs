@@ -124,6 +124,18 @@ pub enum JoinedFormat {
     UnixMs,
 }
 
+/// Where the public numbers of a profile are. An empty path is not read.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CountPaths {
+    pub followers: String,
+    pub following: String,
+    /// What the account published: posts, videos, repositories and so on.
+    pub posts: String,
+    /// Likes the account received, not the ones it gave.
+    pub likes: String,
+}
+
 /// Where the public profile fields are. `*` in a link path visits every list item.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -139,6 +151,7 @@ pub struct DetailPaths {
     pub picture: String,
     /// Address prefix to the path of a bare username on that site.
     pub handles: BTreeMap<String, String>,
+    pub counts: CountPaths,
 }
 
 #[derive(Debug, Deserialize)]
@@ -604,6 +617,28 @@ mod tests {
             assert!(find(name).is_some(), "{name}");
         }
         assert_eq!(all().iter().filter(|site| site.supplemental).count(), 4);
+    }
+
+    #[test]
+    fn count_paths_are_optional_and_checked() {
+        let paths: DetailPaths =
+            serde_json::from_str(r#"{"counts":{"followers":"/followers"}}"#).unwrap();
+        assert_eq!(paths.counts.followers, "/followers");
+        assert_eq!(paths.counts.posts, "");
+        assert!(serde_json::from_str::<DetailPaths>(r#"{"counts":{"fans":"/fans"}}"#).is_err());
+        for site in all() {
+            let counts = &site.details.counts;
+            for path in [
+                &counts.followers,
+                &counts.following,
+                &counts.posts,
+                &counts.likes,
+            ] {
+                assert!(path.is_empty() || path.starts_with('/'), "{}", site.name);
+                // Only structured answers are read for numbers.
+                assert!(path.is_empty() || !site.html(), "{}", site.name);
+            }
+        }
     }
 
     #[test]

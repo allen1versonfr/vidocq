@@ -245,10 +245,10 @@ fn push_match(out: &mut String, row: &Value, sign: leads::Sign, clues: &[String]
         escape(text(profile, "username")),
         anchor(text(profile, "url"))
     );
-    for (key, label) in results::FACTS.into_iter().chain([("bio", "Bio")]) {
-        let value = text(details, key);
+    let bio = ("Bio", text(details, "bio").to_owned());
+    for (label, value) in results::facts(details).into_iter().chain([bio]) {
         if !value.is_empty() {
-            *out += &format!("<br><b>{label}:</b> {}", escape(value));
+            *out += &format!("<br><b>{label}:</b> {}", escape(&value));
         }
     }
     let links: Vec<_> = details["links"]

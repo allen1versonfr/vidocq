@@ -40,7 +40,7 @@ fn read(input: &str) -> Result<String, String> {
 }
 
 /// Puts commas in a number: "4,754,869".
-fn grouped(number: u64) -> String {
+pub fn grouped(number: u64) -> String {
     let digits = number.to_string();
     let mut text = String::new();
     for (index, digit) in digits.chars().enumerate() {

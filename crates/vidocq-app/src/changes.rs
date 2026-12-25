@@ -5,9 +5,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use crate::{
+    clips_page::grouped,
     investigation::{account_key, describe, unanswered},
-    picture, sites,
+    picture,
+    profile_details::COUNTS,
+    sites,
 };
+
+/// With fewer posts than this, an empty profile says little.
+const WIPE_MINIMUM: u64 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
@@ -90,6 +96,31 @@ fn links(details: &Value) -> BTreeSet<&str> {
         .collect()
 }
 
+/// Only numbers that both runs have are compared. A missing one was not read, which is not zero.
+fn count_changes(before: &Value, after: &Value) -> Vec<String> {
+    let mut changes = Vec::new();
+    for (key, label) in COUNTS {
+        let (Some(old), Some(new)) = (before[key].as_u64(), after[key].as_u64()) else {
+            continue;
+        };
+        if old == new {
+            continue;
+        }
+        let (was, now) = (grouped(old), grouped(new));
+        changes.push(match (old, new) {
+            (0, _) => format!("{label} added: {now}"),
+            (_, 0) => format!("{label} removed: was {was}, now 0"),
+            _ => format!("{label} changed from {was} to {now}"),
+        });
+        if key == "posts" && old >= WIPE_MINIMUM && new == 0 {
+            changes.push(format!(
+                "Content looks wiped: posts went from {was} to {now}"
+            ));
+        }
+    }
+    changes
+}
+
 fn profile_changes(old: &Value, new: &Value) -> Vec<String> {
     let mut changes = Vec::new();
     let (before, after) = (&old["profile"]["details"], &new["profile"]["details"]);
@@ -111,6 +142,7 @@ fn profile_changes(old: &Value, new: &Value) -> Vec<String> {
                 }
             }
         }
+        changes.extend(count_changes(before, after));
         let (before, after) = (links(before), links(after));
         changes.extend(
             after
@@ -284,6 +316,74 @@ mod tests {
         };
         assert!(compare(&with(1), &[], &with(1), &[]).is_empty());
         assert_eq!(compare(&with(1), &[], &with(2), &[])[0].kind, Kind::Changed);
+    }
+
+    /// What is reported for one account whose details went from `old` to `new`.
+    fn between(old: Value, new: Value) -> Vec<String> {
+        compare(&[row("github", old)], &[], &[row("github", new)], &[])
+            .into_iter()
+            .map(|change| {
+                assert_eq!(change.kind, Kind::Changed);
+                change
+                    .text
+                    .strip_prefix("GitHub / fixture: ")
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn numbers_are_compared_in_plain_words() {
+        assert_eq!(
+            between(
+                json!({"followers":3500,"following":0,"posts":14,"likes":5}),
+                json!({"followers":3512,"following":12,"posts":9,"likes":0}),
+            ),
+            [
+                "Followers changed from 3,500 to 3,512",
+                "Following added: 12",
+                "Likes removed: was 5, now 0",
+                "Posts changed from 14 to 9",
+            ]
+        );
+        let same = json!({"followers":3500,"posts":0});
+        assert!(between(same.clone(), same).is_empty());
+    }
+
+    #[test]
+    fn a_missing_number_is_neither_a_change_nor_a_wipe() {
+        let without = json!({"bio":"same"});
+        for with in [
+            json!({"bio":"same","followers":12,"following":3,"posts":14,"likes":2}),
+            json!({"bio":"same","followers":0,"following":0,"posts":0,"likes":0}),
+        ] {
+            assert!(between(without.clone(), with.clone()).is_empty());
+            assert!(between(with.clone(), without.clone()).is_empty());
+            assert!(between(Value::Null, with.clone()).is_empty());
+            assert!(between(with, Value::Null).is_empty());
+        }
+    }
+
+    #[test]
+    fn only_a_profile_that_lost_all_of_several_posts_looks_wiped() {
+        let posts = |old: u64, new: u64| between(json!({"posts":old}), json!({"posts":new}));
+        assert_eq!(
+            posts(14, 0),
+            [
+                "Content looks wiped: posts went from 14 to 0",
+                "Posts removed: was 14, now 0",
+            ]
+        );
+        assert_eq!(posts(3, 0).len(), 2);
+        assert_eq!(posts(2, 0), ["Posts removed: was 2, now 0"]);
+        assert_eq!(posts(14, 1), ["Posts changed from 14 to 1"]);
+        assert_eq!(posts(0, 14), ["Posts added: 14"]);
+        // Other numbers can drop to nothing without a wipe.
+        assert_eq!(
+            between(json!({"likes":50}), json!({"likes":0})),
+            ["Likes removed: was 50, now 0"]
+        );
     }
 
     fn account(platform: &str, username: &str, id: &str) -> Value {

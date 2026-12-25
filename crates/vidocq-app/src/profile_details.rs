@@ -11,6 +11,15 @@ use crate::{
 
 const TEXT_LIMIT: usize = 500;
 const LINK_LIMIT: usize = 10;
+/// No profile has more of anything. A larger number is an ID or a mistake.
+const COUNT_LIMIT: u64 = 10_000_000_000;
+/// The numbers of a profile and what they are called on screen.
+pub const COUNTS: [(&str, &str); 4] = [
+    ("followers", "Followers"),
+    ("following", "Following"),
+    ("posts", "Posts"),
+    ("likes", "Likes"),
+];
 
 /// Profile text is written by strangers: drop control and text-direction characters and bound it.
 pub fn text(value: &str) -> Option<String> {
@@ -42,6 +51,14 @@ fn id(value: &Value) -> Option<String> {
         .as_u64()
         .map(|id| id.to_string())
         .or_else(|| string(value))
+}
+
+/// A number that a profile shows. Some sites write it as text.
+fn count(value: &Value) -> Option<u64> {
+    value
+        .as_u64()
+        .or_else(|| value.as_str()?.trim().parse().ok())
+        .filter(|count| *count <= COUNT_LIMIT)
 }
 
 /// Only web links are kept, because the results page makes them clickable.
@@ -247,6 +264,10 @@ pub fn from_json(site: &Site, body: &Value) -> Option<ProfileDetails> {
             JoinedFormat::UnixMs => joined_unix(at(&paths.joined), 1_000),
         },
         links,
+        followers: count(at(&paths.counts.followers)),
+        following: count(at(&paths.counts.following)),
+        posts: count(at(&paths.counts.posts)),
+        likes: count(at(&paths.counts.likes)),
     })
 }
 
@@ -405,6 +426,62 @@ mod tests {
         )
         .unwrap();
         assert_eq!(mastodon.links.len(), 1);
+    }
+
+    #[test]
+    fn public_numbers_are_read_where_the_site_list_says() {
+        let read = |site, body| from_json(find(site).unwrap(), &body);
+        let github = read(
+            "GitHub",
+            json!({"followers":3512,"following":" 750 ","public_repos":0}),
+        )
+        .unwrap();
+        assert_eq!(github.followers, Some(3_512));
+        assert_eq!(github.following, Some(750));
+        assert_eq!(github.posts, Some(0));
+        assert_eq!(github.likes, None);
+
+        let bluesky = read(
+            "Bluesky",
+            json!({"followersCount":3,"followsCount":2,"postsCount":1}),
+        )
+        .unwrap();
+        assert_eq!(
+            (bluesky.followers, bluesky.following, bluesky.posts),
+            (Some(3), Some(2), Some(1))
+        );
+        let wattpad = read("Wattpad", json!({"votesReceived":9})).unwrap();
+        assert_eq!(wattpad.likes, Some(9));
+        // A site without count paths ignores numbers.
+        assert!(read("GitLab", json!([{"followers":5}])).is_none());
+    }
+
+    #[test]
+    fn unusable_numbers_are_left_out() {
+        for value in [
+            json!(null),
+            json!(-1),
+            json!(1.5),
+            json!(true),
+            json!([1]),
+            json!(""),
+            json!("-1"),
+            json!("3,512"),
+            json!("12K"),
+            json!(10_000_000_001_u64),
+            json!("99999999999999999999999"),
+        ] {
+            assert_eq!(count(&value), None, "{value}");
+        }
+        assert_eq!(count(&json!(10_000_000_000_u64)), Some(10_000_000_000));
+    }
+
+    #[test]
+    fn details_saved_without_numbers_load_and_stay_the_same() {
+        let old = json!({"account_id":"7","bio":"hello"});
+        let details: ProfileDetails = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!((details.followers, details.posts), (None, None));
+        assert_eq!(serde_json::to_value(details).unwrap(), old);
     }
 
     #[test]

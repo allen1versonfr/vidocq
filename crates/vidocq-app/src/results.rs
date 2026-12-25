@@ -13,11 +13,15 @@ use serde_json::{Value, json};
 use super::{
     SearchOutput,
     changes::{self, Change, Kind},
-    clips, dialogs, export,
+    clips,
+    clips_page::grouped,
+    dialogs, export,
     history::{self, Filed},
     investigation,
     leads::{self, Sign, Ties, Trail},
-    library, media, old_pictures, people, photos, picture, posts, sites,
+    library, media, old_pictures, people, photos, picture, posts,
+    profile_details::COUNTS,
+    sites,
     username_web::UsernameWeb,
 };
 
@@ -27,7 +31,7 @@ const LABELS: [(&str, &str); 4] = [
     ("likely", "Probably them"),
     ("ruled_out", "Not them"),
 ];
-pub const FACTS: [(&str, &str); 5] = [
+const FACTS: [(&str, &str); 5] = [
     ("display_name", "Name"),
     ("location", "Says they are in"),
     ("email", "Email"),
@@ -1319,15 +1323,24 @@ fn show_leads(ui: &mut egui::Ui, leads: &[Trail], busy: bool) -> Option<Trail> {
     follow
 }
 
+/// The short facts and numbers of a profile, each with its label.
+pub fn facts(details: &Value) -> Vec<(&'static str, String)> {
+    let texts = FACTS
+        .into_iter()
+        .map(|(key, label)| (label, text(details, key).to_owned()))
+        .filter(|(_, value)| !value.is_empty());
+    let counts = COUNTS
+        .into_iter()
+        .filter_map(|(key, label)| Some((label, grouped(details[key].as_u64()?))));
+    texts.chain(counts).collect()
+}
+
 /// What the profile says about itself.
 pub fn show_details(ui: &mut egui::Ui, details: &Value) {
-    let mut facts = Vec::new();
-    for (key, label) in FACTS {
-        let value = text(details, key);
-        if !value.is_empty() {
-            facts.push(format!("{label}: {value}"));
-        }
-    }
+    let facts: Vec<_> = facts(details)
+        .into_iter()
+        .map(|(label, value)| format!("{label}: {value}"))
+        .collect();
     if !facts.is_empty() {
         ui.add(egui::Label::new(facts.join("  ·  ")).wrap());
     }
@@ -1651,6 +1664,20 @@ mod tests {
                 json!({"engine":"native","platform":"GitHub","username":"fixture","outcome":outcome}),
             ],
         }
+    }
+
+    #[test]
+    fn numbers_are_shown_with_the_other_facts() {
+        let details = json!({"joined":"2015-02-03","followers":3512,"posts":0});
+        assert_eq!(
+            facts(&details),
+            [
+                ("Joined", "2015-02-03".to_owned()),
+                ("Followers", "3,512".to_owned()),
+                ("Posts", "0".to_owned()),
+            ]
+        );
+        assert!(facts(&Value::Null).is_empty());
     }
 
     #[test]

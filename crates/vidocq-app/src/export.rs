@@ -12,13 +12,19 @@ fn csv_cell(value: &str) -> String {
 fn csv(rows: &[Value]) -> String {
     let mut output = String::from(
         "platform,username,url,identity_status,discovery_method,sources,derived_from,\
-         display_name,bio,location,email,joined,account_id,links,review_label,review_note,\
-         disputed_by,evidence\r\n",
+         display_name,bio,location,email,joined,account_id,links,followers,following,posts,likes,\
+         review_label,review_note,disputed_by,evidence\r\n",
     );
     for row in rows {
         let profile = &row["profile"];
         let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
         let details = &profile["details"];
+        let number = |value: &Value| {
+            value
+                .as_u64()
+                .map(|number| number.to_string())
+                .unwrap_or_default()
+        };
         let review = &row["review"];
         let list = |value: &Value| {
             value
@@ -44,6 +50,10 @@ fn csv(rows: &[Value]) -> String {
             text(&details["joined"]),
             text(&details["account_id"]),
             list(&details["links"]),
+            number(&details["followers"]),
+            number(&details["following"]),
+            number(&details["posts"]),
+            number(&details["likes"]),
             text(&review["label"]),
             text(&review["note"]),
             list(&row["disputed_by"]),
@@ -152,17 +162,20 @@ mod tests {
     fn exports_include_evidence_notes_and_failed_checks() {
         let rows = vec![json!({
             "profile":{"platform":"example","username":"fixture","url":"https://example.invalid/a",
-                "details":{"bio":"=cmd","links":["https://example.org/","https://example.net/"]}},
+                "details":{"bio":"=cmd","links":["https://example.org/","https://example.net/"],
+                    "followers":3512,"posts":0}},
             "review":{"label":"likely","note":"same photo"},
             "evidence":[{"engine":"native","checked_at":"2025-01-02T03:04:05Z"}]
         })];
         let data = csv(&rows);
         let mut lines = data.lines();
         let columns = lines.next().unwrap().split(',').count();
-        assert_eq!(columns, 18);
+        assert_eq!(columns, 22);
         let row = lines.next().unwrap();
         assert!(row.contains("\"'=cmd\""));
-        assert!(row.contains("\"https://example.org/ https://example.net/\""));
+        assert!(
+            row.contains("\"https://example.org/ https://example.net/\",\"3512\",\"\",\"0\",\"\"")
+        );
         assert!(row.contains("\"likely\",\"same photo\""));
         assert!(row.contains("2025-01-02T03:04:05Z"));
         let checks = checks_csv(&[json!({"platform":"Example","username":"fixture",
