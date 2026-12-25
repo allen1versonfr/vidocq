@@ -33,8 +33,8 @@ pub fn from_bytes(url: Url, bytes: &[u8]) -> Option<Picture> {
     Some(Picture { url, hash, small })
 }
 
-/// The look fingerprint and a small copy. Blank pictures have no usable look.
-fn summarize(bytes: &[u8]) -> Option<(String, String)> {
+/// Opens a picture, unless it is broken or unreasonably large.
+pub fn decode(bytes: &[u8]) -> Option<DynamicImage> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
@@ -43,7 +43,17 @@ fn summarize(bytes: &[u8]) -> Option<(String, String)> {
     limits.max_image_height = Some(5_000);
     limits.max_alloc = Some(128 * 1024 * 1024);
     reader.limits(limits);
-    let picture = reader.decode().ok()?.to_rgba8();
+    reader.decode().ok()
+}
+
+/// Only the look fingerprint, for a file of any size.
+pub fn look(bytes: &[u8]) -> Option<String> {
+    summarize(bytes).map(|(look, _)| look)
+}
+
+/// The look fingerprint and a small copy. Blank pictures have no usable look.
+fn summarize(bytes: &[u8]) -> Option<(String, String)> {
+    let picture = decode(bytes)?.to_rgba8();
     // Sites fill transparent areas differently, so settle on white.
     let mut flat = RgbaImage::from_pixel(picture.width(), picture.height(), Rgba([255; 4]));
     imageops::overlay(&mut flat, &picture, 0, 0);
@@ -113,7 +123,7 @@ pub fn sample(seed: u32) -> (String, String) {
 }
 
 #[cfg(test)]
-fn drawing(seed: u32, side: u32, format: image::ImageFormat) -> Vec<u8> {
+pub fn drawing(seed: u32, side: u32, format: image::ImageFormat) -> Vec<u8> {
     let picture = image::RgbImage::from_fn(side, side, |x, y| {
         let (column, row) = (x * 6 / side, y * 6 / side);
         let value = (column * 37 + row * 91 + seed * (column * row + 13)) * 57 % 256;

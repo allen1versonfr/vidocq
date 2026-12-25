@@ -2,6 +2,7 @@
 
 use std::{
     collections::{BTreeSet, HashMap},
+    sync::mpsc,
     time::{Duration, Instant},
 };
 
@@ -16,7 +17,7 @@ use super::{
     history::{self, Filed},
     investigation,
     leads::{self, Sign, Ties, Trail},
-    library, people, photos, picture, sites,
+    library, media, people, photos, picture, sites,
     username_web::UsernameWeb,
 };
 
@@ -129,6 +130,8 @@ pub struct ResultsPanel {
     stale: bool,
     saving: Option<Saving>,
     saved: Option<SavedPhotos>,
+    /// Profile pictures that are being saved.
+    downloading: Option<photos::Run>,
     /// Typed under "Build person".
     person_name: String,
 }
@@ -593,7 +596,10 @@ impl ResultsPanel {
         ui.label(
             "\"Found\" means an account with that name exists. It does not prove who owns it.",
         );
-        ui.horizontal_wrapped(|ui| action = self.show_buttons(ui, database, busy, status));
+        ui.horizontal_wrapped(|ui| {
+            action = self.show_buttons(ui, database, busy, status);
+            self.show_save_pictures(ui, busy, status);
+        });
         let hidden = self.rows.iter().filter(|row| removed(row)).count();
         if self.rows.len() > 4 || hidden > 0 || !self.filter.is_empty() {
             ui.horizontal(|ui| {
@@ -727,6 +733,69 @@ impl ResultsPanel {
             action = self.show_build(ui, database, status).or(action);
         }
         action
+    }
+
+    /// Saves the profile pictures of all matches that are not hidden.
+    fn show_save_pictures(&mut self, ui: &mut egui::Ui, busy: bool, status: &mut String) {
+        if self.downloading.is_some() {
+            if ui.button("Stop saving pictures").clicked() {
+                self.downloading = None;
+                *status = "Stopped. Pictures that were already saved are kept.".into();
+            }
+            return;
+        }
+        if busy || self.rows.iter().all(removed) {
+            return;
+        }
+        let button = ui.button("Save pictures").on_hover_text(
+            "Saves the profile picture of every account that is not hidden, in the largest \
+             size the site shows to everyone. The pictures belong to the person who made them.",
+        );
+        if !button.clicked() {
+            return;
+        }
+        let wanted = media::wanted(&self.rows);
+        if wanted.is_empty() {
+            *status = "None of these accounts came with a picture.".into();
+            return;
+        }
+        let Some(root) = media::root() else {
+            *status = "Vidocq has no folder on this computer to work in.".into();
+            return;
+        };
+        *status = format!("Saving pictures. 0 of {} done…", wanted.len());
+        let repaint = ui.ctx().clone();
+        self.downloading = Some(media::start(wanted, root, move || {
+            repaint.request_repaint();
+        }));
+    }
+
+    pub fn saving_pictures(&self) -> bool {
+        self.downloading.is_some()
+    }
+
+    /// Tells how far saving pictures is, on every page.
+    pub fn poll_pictures(&mut self, status: &mut String) {
+        while let Some(run) = &self.downloading {
+            match run.steps.try_recv() {
+                Ok(photos::Step::Saved(count, all)) => {
+                    *status = format!("Saving pictures. {count} of {all} done…");
+                }
+                Ok(photos::Step::Done(result)) => {
+                    *status = match result {
+                        Ok(summary) => media::describe(&summary),
+                        Err(problem) => format!("The pictures could not be saved. {problem}."),
+                    };
+                    self.downloading = None;
+                }
+                Ok(_) => {}
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    *status = "Something went wrong. Try again.".into();
+                    self.downloading = None;
+                }
+            }
+        }
     }
 
     /// Makes one person out of the matches and the accounts they mention.

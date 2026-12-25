@@ -32,6 +32,7 @@ mod job;
 mod leads;
 mod library;
 mod lookup;
+mod media;
 mod menu;
 mod name_page;
 mod native;
@@ -1166,6 +1167,7 @@ impl eframe::App for App {
         if let Err(error) = self.results.poll_web(self.db.as_ref()) {
             self.status = error;
         }
+        self.results.poll_pictures(&mut self.status);
         self.name.poll();
         self.email.poll();
         self.phone.poll(self.db.as_ref());
@@ -1238,6 +1240,7 @@ impl App {
     fn busy(&self) -> bool {
         self.task.is_some()
             || self.results.searching_web()
+            || self.results.saving_pictures()
             || self.vsco.busy()
             || self.posts.busy()
             || self.cleansweep.busy()

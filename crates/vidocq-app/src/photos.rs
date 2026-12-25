@@ -288,7 +288,7 @@ fn uploaded(key: &str) -> Option<String> {
         .then(|| clock::date(seconds))
 }
 
-fn extension(bytes: &[u8]) -> Option<&'static str> {
+pub fn extension(bytes: &[u8]) -> Option<&'static str> {
     if bytes.get(4..8) == Some(b"ftyp") && !matches!(bytes.get(8..11), Some(b"hei" | b"avi")) {
         return Some("mp4");
     }
