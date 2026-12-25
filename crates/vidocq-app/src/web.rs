@@ -451,6 +451,8 @@ pub struct Reply {
 const EMPTY: &str = "about:blank";
 const CLOSED: &str = "The browser window was closed before Vidocq was done";
 const NOT_OPENED: &str = "The browser window didn't open";
+/// How long a busy browser may take to answer. One that was closed refuses at once.
+const BUSY: Duration = Duration::from_secs(10);
 
 impl Page {
     /// Asks once more over a new connection when the old one drops but the tab is still there.
@@ -497,11 +499,8 @@ impl Page {
     fn ask(&mut self, method: &str, params: &Value) -> Result<Option<Value>, String> {
         self.last += 1;
         let request = json!({"id": self.last, "method": method, "params": params});
-        if self
-            .socket
-            .send(Message::text(request.to_string()))
-            .is_err()
-        {
+        if let Err(error) = self.socket.send(Message::text(request.to_string())) {
+            app_log::note(format!("Window: the connection dropped ({error})"));
             return Ok(None);
         }
         let end = Instant::now() + Duration::from_secs(30);
@@ -518,7 +517,10 @@ impl Page {
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(error))
                     if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
-                Err(_) => return Ok(None),
+                Err(error) => {
+                    app_log::note(format!("Window: the connection dropped ({error})"));
+                    return Ok(None);
+                }
             }
         }
         Err("The browser window stopped answering".into())
@@ -535,7 +537,7 @@ fn read_port(profile: &Path) -> Option<u16> {
 fn status(port: u16, what: &str) -> Option<Value> {
     let client = reqwest::blocking::Client::builder()
         .no_proxy()
-        .timeout(Duration::from_secs(5))
+        .timeout(BUSY)
         .build()
         .ok()?;
     let answer = client
@@ -547,11 +549,14 @@ fn status(port: u16, what: &str) -> Option<Value> {
 
 fn socket(port: u16, target: &Value) -> Option<WebSocket<TcpStream>> {
     let stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
-    stream
+    stream.set_read_timeout(Some(BUSY)).ok()?;
+    let address = target["webSocketDebuggerUrl"].as_str()?;
+    let (socket, _) = tungstenite::client(address, stream).ok()?;
+    socket
+        .get_ref()
         .set_read_timeout(Some(Duration::from_millis(500)))
         .ok()?;
-    let address = target["webSocketDebuggerUrl"].as_str()?;
-    Some(tungstenite::client(address, stream).ok()?.0)
+    Some(socket)
 }
 
 fn connect(port: u16, wanted: impl Fn(&Value) -> bool) -> Option<Page> {
@@ -597,7 +602,7 @@ fn same_host(tab: &Value, wanted: &str) -> bool {
 }
 
 enum Failed {
-    /// The program ended without ever opening a window: another browser may do better.
+    /// The program never opened a window that can be used: another browser may do better.
     Useless(String),
     Final(String),
 }
@@ -727,9 +732,13 @@ impl Browser {
             if self.page.is_some() {
                 return Ok(());
             }
-            // The program that was started may hand over to another one and end. Only when
-            // that one doesn't show up either, the browser is really gone.
-            if ended.is_none() && !matches!(self.process.try_wait(), Ok(None)) {
+            // The program that was started may hand over to another one and end, as Edge does.
+            // That one can be slow to start, but it holds the profile for as long as it runs.
+            let runs =
+                matches!(self.process.try_wait(), Ok(None)) || self.folder().is_some_and(in_use);
+            if runs {
+                ended = None;
+            } else if ended.is_none() {
                 ended = Some(Instant::now());
             }
             if let Some(ended) = ended {
@@ -744,7 +753,13 @@ impl Browser {
             }
             thread::sleep(Duration::from_millis(250));
         }
-        Err(Failed::Final(NOT_OPENED.into()))
+        // A browser that never gave its port can't be steered.
+        let steered = self.folder().and_then(read_port).is_some();
+        Err(if steered || cancel.load(Ordering::Relaxed) {
+            Failed::Final(NOT_OPENED.into())
+        } else {
+            Failed::Useless(NOT_OPENED.into())
+        })
     }
 }
 
@@ -1322,10 +1337,14 @@ mod tests {
         thread::spawn(move || {
             for stream in server.incoming() {
                 let mut stream = stream.unwrap();
-                let _ = stream.read(&mut [0; 4096]);
-                let _ = stream.write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Length: 22\r\nConnection: close\r\n\r\n<title>Fixture</title>",
-                );
+                // Browsers also open spare connections that ask nothing. They must not hold up
+                // the others.
+                thread::spawn(move || {
+                    let _ = stream.read(&mut [0; 4096]);
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 22\r\nConnection: close\r\n\r\n<title>Fixture</title>",
+                    );
+                });
             }
         });
         address
@@ -1348,7 +1367,11 @@ mod tests {
         assert_eq!(window.eval("document.title").unwrap(), "Fixture");
         // The user closes the window.
         close(window.browser.page.as_ref().unwrap().port);
-        thread::sleep(Duration::from_secs(1));
+        let profile = window.browser.folder().unwrap().to_owned();
+        let end = Instant::now() + Duration::from_secs(10);
+        while in_use(&profile) && Instant::now() < end {
+            thread::sleep(Duration::from_millis(100));
+        }
         assert_eq!(window.eval("document.title").unwrap_err(), CLOSED);
         drop(window);
         for _ in 0..2 {
@@ -1398,25 +1421,27 @@ mod tests {
         thread::spawn(move || {
             for stream in server.incoming() {
                 let mut stream = stream.unwrap();
-                let mut request = [0; 4096];
-                let size = stream.read(&mut request).unwrap_or(0);
-                let request = String::from_utf8_lossy(&request[..size]).into_owned();
-                let (status, body) = if accepts && request.contains("person=yes") {
-                    ("200 OK", "<title>Fixture</title>")
-                } else {
-                    (
-                        "403 Forbidden",
-                        "<title>Just a moment...</title><script>if (!navigator.webdriver) {\
-                         document.cookie = 'person=yes; max-age=9999';\
-                         setTimeout(() => window.close(), 4000) }</script>",
-                    )
-                };
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
-                     Connection: close\r\n\r\n{body}",
-                    body.len()
-                );
+                thread::spawn(move || {
+                    let mut request = [0; 4096];
+                    let size = stream.read(&mut request).unwrap_or(0);
+                    let request = String::from_utf8_lossy(&request[..size]).into_owned();
+                    let (status, body) = if accepts && request.contains("person=yes") {
+                        ("200 OK", "<title>Fixture</title>")
+                    } else {
+                        (
+                            "403 Forbidden",
+                            "<title>Just a moment...</title><script>if (!navigator.webdriver) {\
+                             document.cookie = 'person=yes; max-age=9999';\
+                             setTimeout(() => window.close(), 4000) }</script>",
+                        )
+                    };
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+                         Connection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                });
             }
         });
         address

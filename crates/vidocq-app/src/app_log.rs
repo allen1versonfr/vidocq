@@ -128,6 +128,10 @@ impl Log {
 
 /// Adds a line. Never pass on who or what was looked up.
 pub fn note(line: impl AsRef<str>) {
+    // A failed test shows what led to it.
+    if cfg!(test) {
+        println!("{}", line.as_ref());
+    }
     if let Some(log) = lock(&LOG).as_mut() {
         log.add(line.as_ref());
     }

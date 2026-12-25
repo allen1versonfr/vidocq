@@ -25,8 +25,8 @@ use crate::{app_log, clock, gallery, report, web::Window};
 const MOST: usize = 3_000;
 const LARGEST: usize = 60 * 1024 * 1024;
 /// The page counts as finished when nothing new shows up for this long.
-/// Long enough for a slow connection. The made-up site in the tests answers at once.
-const QUIET: Duration = Duration::from_secs(if cfg!(test) { 8 } else { 29 });
+/// Long enough for a slow connection.
+const QUIET: Duration = Duration::from_secs(29);
 /// The same, once the site says that this was all.
 const ALL_SEEN: Duration = Duration::from_secs(8);
 
@@ -952,8 +952,11 @@ mod tests {
                             .unwrap();
                         ("200 OK", "image/png", bytes.into_inner())
                     } else if path == "/profile" {
-                        let body = "<title>Just a moment...</title><script>\
-                            setTimeout(() => location = '/profile?person', 1500)</script>";
+                        // It goes away by itself, but not before Vidocq has looked at it.
+                        let body = "<title>Just a moment...</title><script>let gone;\
+                            Object.defineProperty(document, 'title', {get() {\
+                            gone ??= setTimeout(() => location = '/profile?person', 1500);\
+                            return 'Just a moment...' }})</script>";
                         ("403 Forbidden", "text/html", body.into())
                     } else if path == "/profile?person" {
                         // The page only draws the photos of the list it has.
@@ -1055,6 +1058,7 @@ mod tests {
             first.missed
         );
         let second = run(port, &target);
+        assert_eq!(second.unseen, None);
         assert_eq!((second.new, second.already), (0, 21));
         let list = std::fs::read_to_string(target.join("All photos.html")).unwrap();
         assert_eq!(list.matches("<figure>").count(), 21);
