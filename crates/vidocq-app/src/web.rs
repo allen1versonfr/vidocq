@@ -376,8 +376,9 @@ impl Browser {
         }
         let _ = self.process.kill();
         let _ = self.process.wait();
+        // A browser that was started by another program can only be waited for by its profile.
         let folder = self.folder().map(Path::to_owned);
-        for _ in 0..20 {
+        for _ in 0..100 {
             if !folder.as_deref().is_some_and(in_use) {
                 break;
             }
@@ -401,11 +402,13 @@ impl Drop for Browser {
         self.quit();
         // Helper programs of the browser let go of their files a little later.
         if let Some(folder) = self.profile.take().map(tempfile::TempDir::keep) {
-            for _ in 0..20 {
-                if std::fs::remove_dir_all(&folder).is_ok() {
+            for _ in 0..60 {
+                let _ = std::fs::remove_dir_all(&folder);
+                thread::sleep(Duration::from_millis(250));
+                // They may also have put something back meanwhile.
+                if !folder.exists() {
                     break;
                 }
-                thread::sleep(Duration::from_millis(250));
             }
         }
     }
