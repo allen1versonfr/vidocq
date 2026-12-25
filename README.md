@@ -244,6 +244,8 @@ Looking a number up sends it to [Wikidata](https://www.wikidata.org/) and [OpenS
 
 The country, place, first phone company and kind of number come from data inside the app, see [crates/vidocq-app/data](crates/vidocq-app/data/README.md). They describe where the number started, not where its owner is now. No free public source names the owners of most private numbers, and Vidocq does not guess. When a source names somebody who may be a person, **Search this name** looks for them on the Real name page.
 
+- **From your saved addresses** appears under a phone lookup when a name or web page found with the number shows an address that you looked up before. The Address page has the same hint the other way round, **Phone lookups that mention this address**. Street and house number are compared, and Vidocq says so when the town is not confirmed. It asks no website anything. These are leads, not proof.
+
 Run the independent offline fixture with an unused report path.
 
     Start-Process ./dist/Vidocq.exe -Wait -PassThru -ArgumentList 'benchmark-phone-fixture "C:/private/phone-fixture.json"'

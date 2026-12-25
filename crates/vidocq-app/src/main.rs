@@ -1490,6 +1490,9 @@ impl App {
                     self.name.open(ctx, &name);
                     self.page = Page::Name;
                 }
+                Some(phone_page::Next::Address(id)) => {
+                    self.open_lookup(history::Kind::Address, id);
+                }
                 None => {}
             },
             Page::People => {
@@ -1506,11 +1509,13 @@ impl App {
                     None => {}
                 }
             }
-            Page::Address => {
-                if let Some(id) = self.address.show(ui, self.db.as_ref(), &mut self.status) {
-                    self.open_search(id);
+            Page::Address => match self.address.show(ui, self.db.as_ref(), &mut self.status) {
+                Some(address_page::Next::Open(id)) => self.open_search(id),
+                Some(address_page::Next::Phone(id)) => {
+                    self.open_lookup(history::Kind::Phone, id);
                 }
-            }
+                None => {}
+            },
             Page::Posts => self.posts.show(ui, self.follows.busy()),
             Page::Follows => self.follows.show(ui, self.posts.busy()),
             Page::Friends => {

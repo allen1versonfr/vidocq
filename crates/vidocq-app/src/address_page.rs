@@ -9,8 +9,9 @@ use crate::{
     address::AddressPanel,
     address_lookup::{self, Place, Report},
     clock,
-    history::Kind,
-    lookup::{self, Card},
+    history::{Kind, Lookup},
+    lookup::{self, Card, Shared},
+    phone_lookup,
     search_box::Glance,
     sources::Listing,
     web::Hit,
@@ -87,6 +88,11 @@ impl lookup::Report for Report {
         remarks.extend(warning(&self.place).map(str::to_owned));
         remarks
     }
+
+    fn shared_with(&self, other: &Lookup) -> Option<Shared> {
+        let phone: phone_lookup::Report = lookup::read(other).ok()?;
+        lookup::shared(&phone, self)
+    }
 }
 
 fn warning(place: &Place) -> Option<&'static str> {
@@ -108,6 +114,14 @@ enum Step {
     Choose(Vec<Place>),
     Found(Box<Place>),
     Done(Box<Report>),
+}
+
+/// What the user wants to open from this page.
+pub enum Next {
+    /// A saved search.
+    Open(i64),
+    /// A saved phone number.
+    Phone(i64),
 }
 
 #[derive(Default)]
@@ -252,14 +266,14 @@ impl AddressPage {
         *self = Self::default();
     }
 
-    /// Returns a saved search the user wants to open.
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
         database: Option<&Connection>,
         status: &mut String,
-    ) -> Option<i64> {
+    ) -> Option<Next> {
         let mut open = None;
+        let mut phone = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -291,7 +305,7 @@ impl AddressPage {
                 }
                 self.show_choices(ui);
                 if self.card.report.is_some() {
-                    self.show_report(ui, database, status, &mut open);
+                    phone = self.show_report(ui, database, status, &mut open);
                 } else if self.choices.is_empty() {
                     ui.label("Looking it up sends the address to OpenStreetMap and the search engines DuckDuckGo and Bing, and the building to Wikidata and the GLEIF company register. Nobody there is told.");
                 }
@@ -304,7 +318,7 @@ impl AddressPage {
                 ui.add_space(8.0);
                 ui.collapsing("Are two addresses the same?", |ui| self.compare.show(ui));
             });
-        open
+        open.map(Next::Open).or(phone.map(Next::Phone))
     }
 
     fn show_choices(&mut self, ui: &mut egui::Ui) {
@@ -332,16 +346,15 @@ impl AddressPage {
         }
     }
 
+    /// Returns a saved phone number the user wants to open.
     fn show_report(
         &mut self,
         ui: &mut egui::Ui,
         database: Option<&Connection>,
         status: &mut String,
         open: &mut Option<i64>,
-    ) {
-        let Some(place) = self.card.report.as_ref().map(|report| report.place.clone()) else {
-            return;
-        };
+    ) -> Option<i64> {
+        let place = self.card.report.as_ref()?.place.clone();
         let busy = self.busy();
         ui.separator();
         ui.horizontal_wrapped(|ui| {
@@ -411,10 +424,16 @@ impl AddressPage {
                 ui.weak("Map data © OpenStreetMap contributors");
             });
         }
+        let phone = if busy {
+            None
+        } else {
+            self.card.show_hints(ui, database)
+        };
         if !busy && self.card.show_failed(ui) {
             self.again(ui.ctx(), database);
         }
         self.card.show_filing(ui, database, busy, status);
+        phone
     }
 }
 

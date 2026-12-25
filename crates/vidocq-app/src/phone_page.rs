@@ -6,9 +6,9 @@ use eframe::egui;
 use rusqlite::Connection;
 
 use crate::{
-    clock,
-    history::Kind,
-    lookup::{self, Card},
+    address_lookup, clock,
+    history::{Kind, Lookup},
+    lookup::{self, Card, Shared},
     phone::{self, Facts},
     phone_lookup::{self, Report},
     search_box::Glance,
@@ -74,6 +74,11 @@ impl lookup::Report for Report {
         }
         remarks
     }
+
+    fn shared_with(&self, other: &Lookup) -> Option<Shared> {
+        let address: address_lookup::Report = lookup::read(other).ok()?;
+        lookup::shared(self, &address)
+    }
 }
 
 const STARTED: &str =
@@ -118,6 +123,8 @@ pub enum Next {
     Open(i64),
     /// Look for this person on the "Real name" page.
     Name(String),
+    /// A saved address.
+    Address(i64),
 }
 
 pub struct PhonePage {
@@ -238,6 +245,7 @@ impl PhonePage {
     ) -> Option<Next> {
         let mut open = None;
         let mut name = None;
+        let mut address = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -264,7 +272,7 @@ impl PhonePage {
                     ui.colored_label(ui.visuals().error_fg_color, &self.card.problem);
                 }
                 if self.card.report.is_some() {
-                    self.show_report(ui, database, status, &mut open, &mut name);
+                    address = self.show_report(ui, database, status, &mut open, &mut name);
                 } else {
                     ui.label("Looking it up sends the number to the search engines DuckDuckGo and Bing, Wikidata, OpenStreetMap and, for American numbers, the US government's list of unwanted calls. Nobody gets a call or a message.");
                 }
@@ -277,9 +285,12 @@ impl PhonePage {
                 }
                 self.show_compare(ui);
             });
-        open.map(Next::Open).or(name.map(Next::Name))
+        open.map(Next::Open)
+            .or(name.map(Next::Name))
+            .or(address.map(Next::Address))
     }
 
+    /// Returns a saved address the user wants to open.
     fn show_report(
         &mut self,
         ui: &mut egui::Ui,
@@ -287,10 +298,8 @@ impl PhonePage {
         status: &mut String,
         open: &mut Option<i64>,
         name: &mut Option<String>,
-    ) {
-        let Some(report) = self.card.report.clone() else {
-            return;
-        };
+    ) -> Option<i64> {
+        let report = self.card.report.clone()?;
         let facts = &report.facts;
         let busy = self.busy();
         ui.separator();
@@ -343,11 +352,17 @@ impl PhonePage {
                 ui.weak(FAKED);
             }
         }
+        let address = if busy {
+            None
+        } else {
+            self.card.show_hints(ui, database)
+        };
         if !busy && self.card.show_failed(ui) {
             self.input.clone_from(&facts.international);
             self.look_up(ui.ctx(), database);
         }
         self.card.show_filing(ui, database, busy, status);
+        address
     }
 
     fn show_compare(&mut self, ui: &mut egui::Ui) {

@@ -342,7 +342,16 @@ impl Place {
     pub fn typed(input: &str) -> Self {
         let (address, _) = split_unit(input);
         let street = address.split(',').next().unwrap_or_default().trim();
-        let is_number = |word: &str| word.starts_with(|c: char| c.is_ascii_digit());
+        // "5th Avenue" is a street without a house number.
+        let ordinal = |word: &str| {
+            let word = word.to_lowercase();
+            ["st", "nd", "rd", "th"].iter().any(|end| {
+                word.strip_suffix(end)
+                    .is_some_and(|digits| digits.bytes().all(|b| b.is_ascii_digit()))
+            })
+        };
+        let is_number =
+            |word: &str| word.starts_with(|c: char| c.is_ascii_digit()) && !ordinal(word);
         let (number, road) = match (street.split_once(' '), street.rsplit_once(' ')) {
             (Some((first, rest)), _) if is_number(first) => (first, rest),
             (_, Some((rest, last))) if is_number(last) => (last, rest),
@@ -914,6 +923,14 @@ mod tests {
                 ("70", "Example St")
             );
             assert!(typed.mentioned_in("at 70 Example Street"));
+        }
+        for (input, number, road) in [
+            ("5th Avenue, Sampletown", "", "5th Avenue"),
+            ("5th Avenue 350, Sampletown", "350", "5th Avenue"),
+            ("12B 5th Avenue, Sampletown", "12B", "5th Avenue"),
+        ] {
+            let typed = Place::typed(input);
+            assert_eq!((typed.number.as_str(), typed.road.as_str()), (number, road));
         }
     }
 

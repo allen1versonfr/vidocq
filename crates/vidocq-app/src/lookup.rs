@@ -39,6 +39,8 @@ pub trait Report: Clone + Default + Serialize + DeserializeOwned {
     fn rows(&self) -> Vec<(&'static str, String)>;
     /// Further sentences for a report page.
     fn remarks(&self) -> Vec<String>;
+    /// The address this has in common with a saved lookup of the other kind.
+    fn shared_with(&self, other: &Lookup) -> Option<Shared>;
 }
 
 /// "number" or "address", for sentences.
@@ -100,7 +102,72 @@ fn mentions(database: &Connection, report: &impl Report) -> Result<Vec<Mention>,
     Ok(found)
 }
 
-fn read<R: Report>(lookup: &Lookup) -> Result<R, String> {
+/// Where a phone lookup shows an address that was looked up too.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shared {
+    /// Names and web pages that the address stands next to.
+    seen: Vec<String>,
+    /// Other towns have streets with the same name.
+    town: bool,
+}
+
+/// shortcut: only names and web previews that were saved with the number are compared, not
+/// whole pages, read the pages if too many addresses are missed.
+pub fn shared(phone: &phone_lookup::Report, address: &address_lookup::Report) -> Option<Shared> {
+    let mut found = Shared {
+        seen: Vec::new(),
+        town: false,
+    };
+    for owner in &phone.listing.owners {
+        if address.place.shown_in(&owner.about) {
+            found
+                .seen
+                .push(format!("{} on {}", owner.name, owner.source));
+            found.town |= address.place.in_town(&owner.about);
+        }
+    }
+    // The other pages may be about something else than this number.
+    for hit in phone.listing.web.iter().filter(|hit| hit.exact) {
+        if address.shown_on(hit) {
+            found.seen.push(hit.title.clone());
+            found.town |= address.comes_first(hit);
+        }
+    }
+    (!found.seen.is_empty()).then_some(found)
+}
+
+/// A saved lookup of the other kind that may be about the same place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Hint {
+    lookup: i64,
+    name: String,
+    created: String,
+    shared: Shared,
+}
+
+/// Those that name the same town come first.
+fn hints<R: Report>(database: &Connection, report: &R) -> Result<Vec<Hint>, String> {
+    let other = match R::KIND {
+        Kind::Phone => Kind::Address,
+        Kind::Address => Kind::Phone,
+    };
+    let mut found: Vec<_> = history::lookups(database, other)
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .filter_map(|lookup| {
+            Some(Hint {
+                shared: report.shared_with(&lookup)?,
+                lookup: lookup.id,
+                name: lookup.name,
+                created: lookup.created,
+            })
+        })
+        .collect();
+    found.sort_by_key(|hint| !hint.shared.town);
+    Ok(found)
+}
+
+pub fn read<R: Report>(lookup: &Lookup) -> Result<R, String> {
     serde_json::from_str(&lookup.report).map_err(|_| {
         format!(
             "This saved {} is damaged and can't be opened.",
@@ -214,6 +281,9 @@ pub struct Card<R> {
     saved: Option<i64>,
     note: String,
     mentions: Vec<Mention>,
+    hints: Vec<Hint>,
+    /// How many changes the database had seen when the hints were made.
+    hints_at: Option<u64>,
     /// People this was added to.
     people: Vec<String>,
     confirm_delete: Option<i64>,
@@ -237,6 +307,8 @@ impl<R> Default for Card<R> {
             saved: None,
             note: String::new(),
             mentions: Vec::new(),
+            hints: Vec::new(),
+            hints_at: None,
             people: Vec::new(),
             confirm_delete: None,
             web: None,
@@ -576,6 +648,56 @@ impl<R: Report> Card<R> {
             });
     }
 
+    /// Saved lookups of the other kind with the same address. Returns one the user wants to open.
+    pub fn show_hints(&mut self, ui: &mut egui::Ui, database: Option<&Connection>) -> Option<i64> {
+        let (Some(database), Some(report)) = (database, &self.report) else {
+            return None;
+        };
+        // shortcut: every saved change, a typed note too, reads all lookups of the other kind
+        // again, keep the addresses in a table of their own if thousands make this slow.
+        let now = Some(database.total_changes());
+        if self.hints_at != now {
+            self.hints_at = now;
+            match hints(database, report) {
+                Ok(found) => self.hints = found,
+                Err(error) => self.problem = error,
+            }
+        }
+        if self.hints.is_empty() {
+            return None;
+        }
+        let mut open = None;
+        ui.add_space(6.0);
+        ui.strong(match R::KIND {
+            Kind::Phone => "From your saved addresses",
+            Kind::Address => "Phone lookups that mention this address",
+        });
+        ui.weak("Maybe the same place. Leads, not proof.");
+        for hint in &self.hints {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(
+                    super::good_color(ui),
+                    egui::RichText::new(&hint.name).strong(),
+                );
+                ui.weak(format!("looked up {}", hint.created));
+                if ui.link("Open").clicked() {
+                    open = Some(hint.lookup);
+                }
+            });
+            let seen = &hint.shared.seen;
+            let more = match seen.len() {
+                0..=3 => String::new(),
+                count => format!(" and {} more", count - 3),
+            };
+            let first = seen[..seen.len().min(3)].join(" · ");
+            ui.label(format!("The address is shown with: {first}{more}"));
+            if !hint.shared.town {
+                ui.weak("The town is not confirmed. Other towns can have the same street.");
+            }
+        }
+        open
+    }
+
     /// Returns true when the user wants to try again.
     pub fn show_failed(&self, ui: &mut egui::Ui) -> bool {
         let Some(report) = &self.report else {
@@ -821,6 +943,103 @@ mod tests {
             places(mentions(&database, &address).unwrap()),
             ["GitHub / other"]
         );
+    }
+
+    fn saved_address(database: &Connection, typed: &str, city: &str) -> Lookup {
+        let mut place = address_lookup::Place::typed(typed);
+        place.city = city.into();
+        let report = address_lookup::Report {
+            place,
+            ..Default::default()
+        };
+        keep(database, report).unwrap().0
+    }
+
+    fn number_at(about: &str) -> phone_lookup::Report {
+        phone_lookup::Report {
+            facts: phone::facts("202 555 0100", "US").unwrap(),
+            listing: Listing {
+                owners: vec![crate::sources::Owner {
+                    name: "Fixture Bakery".into(),
+                    about: about.into(),
+                    source: "OpenStreetMap".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_number_and_an_address_at_the_same_place_hint_at_each_other() {
+        let folder = tempfile::tempdir().unwrap();
+        let database = history::open(&folder.path().join("history.sqlite")).unwrap();
+        let far = saved_address(&database, "350 Fifth Ave., Othertown", "Othertown");
+        let near = saved_address(&database, "350 5TH AVENUE, Sampletown", "Sampletown");
+        saved_address(&database, "351 5th Avenue, Sampletown", "Sampletown");
+        saved_address(&database, "5th Avenue, Sampletown", "Sampletown");
+        history::save_lookup(&database, Kind::Address, "damaged", "{").unwrap();
+
+        let number = number_at("bakery, 350 5th Ave, Sampletown");
+        let found = hints(&database, &number).unwrap();
+        let ids: Vec<_> = found.iter().map(|hint| hint.lookup).collect();
+        assert_eq!(ids, [near.id, far.id]);
+        assert_eq!(found[0].name, "350 5TH AVENUE, Sampletown");
+        assert_eq!(found[0].shared.seen, ["Fixture Bakery on OpenStreetMap"]);
+        assert!(found[0].shared.town && !found[1].shared.town);
+
+        let address: address_lookup::Report = read(&near).unwrap();
+        assert!(hints(&database, &address).unwrap().is_empty());
+        let (phone, _) = keep(&database, number).unwrap();
+        let back = hints(&database, &address).unwrap();
+        assert_eq!((back.len(), back[0].lookup), (1, phone.id));
+
+        for about in ["", "bakery", "bakery, 1350 5th Ave, Sampletown"] {
+            let found = hints(&database, &number_at(about)).unwrap();
+            assert!(found.is_empty(), "{about}");
+        }
+    }
+
+    #[test]
+    fn only_web_pages_that_show_the_number_give_an_address() {
+        let mut number = number_at("");
+        number.listing.web = vec![Hit {
+            title: "Fixture page".into(),
+            text: "Lives at 70 Example St, Sampletown".into(),
+            ..Hit::default()
+        }];
+        let address = address_lookup::Report {
+            place: address_lookup::Place::typed("70 Example Street, Sampletown"),
+            ..Default::default()
+        };
+        assert_eq!(shared(&number, &address), None);
+        number.listing.web[0].exact = true;
+        assert_eq!(shared(&number, &address).unwrap().seen, ["Fixture page"]);
+    }
+
+    #[test]
+    fn hints_appear_as_soon_as_the_address_is_saved_and_take_no_room_before() {
+        let folder = tempfile::tempdir().unwrap();
+        let database = history::open(&folder.path().join("history.sqlite")).unwrap();
+        let mut card = Card {
+            report: Some(number_at("bakery, 70 Example St, Sampletown")),
+            ..Card::default()
+        };
+        let mut height = || {
+            let mut used = 0.0;
+            let _ = egui::Context::default().run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let top = ui.cursor().top();
+                    card.show_hints(ui, Some(&database));
+                    used = ui.cursor().top() - top;
+                });
+            });
+            used
+        };
+        assert_eq!(height(), 0.0);
+        saved_address(&database, "70 Example Street, Sampletown", "Sampletown");
+        assert!(height() > 0.0);
     }
 
     #[test]
