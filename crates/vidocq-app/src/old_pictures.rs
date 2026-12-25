@@ -252,7 +252,7 @@ impl Archive {
             self.pause();
             let options = [
                 ("fl", "timestamp,original,digest"),
-                ("collapse", "digest"),
+                ("collapse", "timestamp:6"),
                 ("limit", &limit),
             ];
             old_pages::ask(&self.client, address, &options)
