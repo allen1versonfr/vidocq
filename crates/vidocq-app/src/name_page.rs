@@ -8,6 +8,7 @@ use reqwest::Url;
 use crate::{
     handle_ideas, lookup,
     search_box::{self, Glance},
+    seeds::{SEEDS, Seed},
     sites,
     web::{self, Hit},
     website_page,
@@ -398,6 +399,15 @@ impl NamePage {
         self.start(ctx);
     }
 
+    /// Starts over with a well-known person. Nothing is searched yet.
+    fn fill(&mut self, seed: &Seed) {
+        self.name = seed.name.into();
+        // They were typed for somebody else.
+        self.detail.clear();
+        self.school.clear();
+        self.problem.clear();
+    }
+
     pub fn glance(&self) -> Glance {
         let matches = self
             .answer
@@ -490,6 +500,13 @@ impl NamePage {
         if self.search.is_some() {
             self.show_progress(ui);
         }
+        let mut chosen = None;
+        let known = show_seeds(ui, &mut chosen).map(Next::Search);
+        if let Some(seed) = chosen {
+            self.fill(seed);
+            // The boxes above were drawn with the old text.
+            ui.ctx().request_repaint();
+        }
         let idea = show_ideas(ui, &self.name).map(Next::Search);
         let email = show_emails(ui, &self.name, &read_school(&self.school)).map(Next::Email);
         let venmo = show_venmo(ui, &self.name).map(Next::Search);
@@ -503,7 +520,7 @@ impl NamePage {
             self.name = name;
             self.start(ui.ctx());
         }
-        idea.or(email).or(venmo).or(found)
+        known.or(idea).or(email).or(venmo).or(found)
     }
 
     fn show_progress(&mut self, ui: &mut egui::Ui) {
@@ -525,6 +542,31 @@ impl NamePage {
             }
         }
     }
+}
+
+/// Well-known people to start with. Returns the username that was clicked. `chosen` gets the
+/// person whose name was clicked.
+fn show_seeds(ui: &mut egui::Ui, chosen: &mut Option<&'static Seed>) -> Option<String> {
+    let mut wanted = None;
+    ui.add_space(6.0);
+    egui::CollapsingHeader::new(format!("Well-known people ({})", SEEDS.len()))
+        .id_salt("well_known_people")
+        .show(ui, |ui| {
+            ui.label("A place to start. Click a name to fill it in above, or a username to search for it.");
+            for seed in &SEEDS {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.link(seed.name).clicked() {
+                        *chosen = Some(seed);
+                    }
+                    if ui.link(seed.handle).clicked() {
+                        wanted = Some(seed.handle.to_owned());
+                    }
+                    ui.weak(seed.platform);
+                });
+            }
+            ui.weak("Leads, not proof. Usernames change, and other sites can have somebody else under the same one.");
+        });
+    wanted
 }
 
 /// Usernames that the person may have. Returns the one that was clicked.
@@ -956,6 +998,77 @@ mod tests {
             "Lives at 12 Old Oak Street, Boulder"
         );
         assert!(answer.matches[2].finder && !answer.matches[1].finder);
+    }
+
+    /// Clicks on a text of the page like a user does.
+    fn click(ctx: &egui::Context, page: &mut NamePage, wanted: &str) -> Option<Next> {
+        let mut next = None;
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                // High enough to show everything without scrolling.
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 4000.0),
+                )),
+                events,
+                ..egui::RawInput::default()
+            };
+            ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| next = page.show(ui).or(next.take()));
+            })
+        };
+        // A section needs some frames to finish opening.
+        for _ in 0..20 {
+            frame(vec![]);
+        }
+        let place = frame(vec![])
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == wanted => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{wanted} is not shown"));
+        frame(vec![egui::Event::PointerMoved(place)]);
+        for pressed in [true, false] {
+            frame(vec![egui::Event::PointerButton {
+                pos: place,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            }]);
+        }
+        next
+    }
+
+    #[test]
+    fn a_well_known_person_fills_the_name_and_the_username_starts_a_search() {
+        let ctx = egui::Context::default();
+        let mut page = NamePage {
+            name: "Sarah Miller".into(),
+            detail: "Denver".into(),
+            school: "uic.edu".into(),
+            ..NamePage::default()
+        };
+        let title = format!("Well-known people ({})", SEEDS.len());
+        assert!(click(&ctx, &mut page, &title).is_none());
+        assert!(click(&ctx, &mut page, "Hasan Piker").is_none());
+        assert_eq!(
+            Person::read(&page.name, &page.detail),
+            Ok(person("Hasan Piker", ""))
+        );
+        assert!(page.school.is_empty() && page.search.is_none());
+        let next = click(&ctx, &mut page, "hasanabi");
+        assert!(matches!(next, Some(Next::Search(handle)) if handle == "hasanabi"));
+    }
+
+    #[test]
+    fn every_well_known_name_can_be_searched() {
+        for seed in &SEEDS {
+            assert_eq!(person(seed.name, "").name, seed.name);
+        }
     }
 
     #[test]

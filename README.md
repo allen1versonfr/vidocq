@@ -280,6 +280,8 @@ With a school website, **Email guesses** also lists addresses the person may hav
 
 **Venmo guesses** lists likely Venmo usernames such as `sarah-miller-1`, and **Family or related names** lists the names that people-finder sites show next to the person; click one to search for it. Both are leads, not proof.
 
+- **Well-known people** on the same page lists some public figures with their main username, such as Kai Cenat with `kaicenat` on Twitch. Click a name to fill it in, or the username to start a normal username search for it. The list is inside the app and asks no website anything. These are leads, not proof: usernames change, and other sites can have somebody else under the same one.
+
 ## Email
 
 Searches the web for pages that show the address, see Web search. Also tells whether it belongs to a website that gives out throwaway addresses, using a list inside the app, see [crates/vidocq-app/data](crates/vidocq-app/data/README.md). The web pages are not saved. An address that is not on the list can still be fake. A button searches for the part before the @ as a username.

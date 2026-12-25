@@ -68,6 +68,7 @@ mod results;
 mod reverse_image;
 mod reverse_image_page;
 mod search_box;
+mod seeds;
 mod site_check;
 mod sites;
 mod sound;
