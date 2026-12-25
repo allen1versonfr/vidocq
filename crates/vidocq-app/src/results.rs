@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use super::{
     SearchOutput,
     changes::{self, Change, Kind},
-    dialogs, export,
+    clips, dialogs, export,
     history::{self, Filed},
     investigation,
     leads::{self, Sign, Ties, Trail},
@@ -94,6 +94,8 @@ pub enum Action {
     OldPages(String),
     /// Have this profile ready on the page for followers.
     Follows(posts::Site, String),
+    /// Have this channel ready on the page for Twitch clips.
+    Clips(String),
     /// This person was just made. Have them ready on the People page.
     Built(i64),
     /// Open the Search page.
@@ -1161,6 +1163,16 @@ impl ResultsPanel {
                         {
                             let name = text(profile, "username").to_owned();
                             action = Some(Action::Follows(site, name));
+                        }
+                        if clips::has_clips(text(profile, "platform"))
+                            && ui
+                                .small_button("Save clips")
+                                .on_hover_text(
+                                    "Opens the page that lists the clips of this channel and saves their thumbnails.",
+                                )
+                                .clicked()
+                        {
+                            action = Some(Action::Clips(text(profile, "username").to_owned()));
                         }
                     });
                     if let Some(lead) = show_leads(ui, leads, busy) {

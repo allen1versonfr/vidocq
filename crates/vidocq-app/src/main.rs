@@ -13,6 +13,8 @@ mod changes;
 mod cleansweep_folders;
 mod cleansweep_page;
 mod cleansweep_viewer;
+mod clips;
+mod clips_page;
 mod clock;
 mod dashboard;
 mod decoders;
@@ -446,6 +448,7 @@ enum Page {
     Address,
     Posts,
     Follows,
+    Clips,
     Vsco,
     CleanSweep,
     Email,
@@ -534,6 +537,7 @@ struct App {
     photo: photo_page::PhotoPage,
     posts: posts_page::PostsPage,
     follows: follows_page::FollowsPage,
+    clips: clips_page::ClipsPage,
     car: car_page::CarPage,
     bitcoin: bitcoin_page::BitcoinPage,
     association: association::AssociationPanel,
@@ -609,6 +613,7 @@ impl App {
             photo: photo_page::PhotoPage::default(),
             posts: posts_page::PostsPage::new(logins.clone()),
             follows: follows_page::FollowsPage::new(logins),
+            clips: clips_page::ClipsPage::default(),
             car: car_page::CarPage::default(),
             bitcoin: bitcoin_page::BitcoinPage::default(),
             association: association::AssociationPanel::default(),
@@ -1187,6 +1192,7 @@ impl eframe::App for App {
         }
         self.updates.poll(ctx);
         self.follows.poll();
+        self.clips.poll();
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.add_space(9.0);
             ui.horizontal(|ui| {
@@ -1252,6 +1258,7 @@ impl App {
             || self.vsco.busy()
             || self.posts.busy()
             || self.follows.busy()
+            || self.clips.busy()
             || self.cleansweep.busy()
     }
 
@@ -1292,6 +1299,10 @@ impl App {
                     Some(results::Action::Follows(site, username)) => {
                         self.follows.open(site, username);
                         self.page = Page::Follows;
+                    }
+                    Some(results::Action::Clips(username)) => {
+                        self.clips.open(username);
+                        self.page = Page::Clips;
                     }
                     Some(results::Action::Built(person)) => self.people.go_to(Some(person)),
                     Some(results::Action::NewSearch) => self.page = Page::Search,
@@ -1339,6 +1350,7 @@ impl App {
             }
             Page::Posts => self.posts.show(ui, self.follows.busy()),
             Page::Follows => self.follows.show(ui, self.posts.busy()),
+            Page::Clips => self.clips.show(ui),
             Page::Vsco => {
                 let database = self.db.as_ref();
                 if let Some(id) = self.vsco.show(ui, database, self.timeout, &mut self.status) {

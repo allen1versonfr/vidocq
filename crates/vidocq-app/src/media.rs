@@ -188,10 +188,10 @@ pub fn write(folder: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
 }
 
 /// A downloaded picture that can be opened.
-struct Loaded {
-    url: Url,
-    bytes: Vec<u8>,
-    ending: &'static str,
+pub struct Loaded {
+    pub url: Url,
+    pub bytes: Vec<u8>,
+    pub ending: &'static str,
 }
 
 /// Returns false when the same picture is already there.
@@ -224,7 +224,7 @@ fn store(root: &Path, wanted: &Wanted, loaded: &Loaded) -> Result<bool, String> 
     Ok(true)
 }
 
-fn download(client: &Client, url: Url) -> Result<Loaded, String> {
+pub fn download(client: &Client, url: Url) -> Result<Loaded, String> {
     // The log must not name the account, so problems never hold the address.
     let response = client
         .get(url.clone())

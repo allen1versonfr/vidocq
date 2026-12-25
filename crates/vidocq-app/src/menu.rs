@@ -47,11 +47,16 @@ const EVERYDAY: [(&str, &[(Page, &str)]); 4] = [
 /// Pages few people need, with what each is for.
 type Extra = (Page, &'static str, &'static str);
 
-const MORE: [Extra; 4] = [
+const MORE: [Extra; 5] = [
     (
         Page::Follows,
         "Following & followers",
         "Saves whom an Instagram or TikTok profile follows and who follows it, and shows what changed.",
+    ),
+    (
+        Page::Clips,
+        "Twitch clips",
+        "Lists the public clips of a Twitch channel and saves their thumbnails.",
     ),
     (
         Page::ProfileLinks,
