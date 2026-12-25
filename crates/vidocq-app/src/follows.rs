@@ -1,8 +1,8 @@
 //! Saves whom an Instagram or TikTok profile follows, and who follows it.
 //!
 //! It works like saving posts: the user signs in to the site in a browser window, and
-//! Vidocq scrolls through the two lists like a visitor. Private accounts are left out,
-//! even when the user may see them.
+//! Vidocq scrolls through the two lists like a visitor. Lists of private accounts are only
+//! read when the site shows them to the user.
 
 use std::{
     collections::HashSet,
@@ -28,7 +28,9 @@ use crate::{
 };
 
 /// The most names that are read from one list.
-pub const MOST: usize = 2_000;
+pub const MOST: usize = 10_000;
+/// What `MOST` was in Vidocq 0.47. A saved list of this length was cut off there.
+const EARLIER_MOST: usize = 2_000;
 /// A list counts as finished when no new name shows up for this long.
 const QUIET: Duration = Duration::from_secs(15);
 /// Going slower than a person keeps the load on the site low.
@@ -90,6 +92,11 @@ pub struct Follows {
     pub fetched_at: String,
     pub following: Vec<String>,
     pub followers: Vec<String>,
+    /// Names are missing that no run has read yet. The next run can't call them new.
+    #[serde(default)]
+    pub following_partial: bool,
+    #[serde(default)]
+    pub followers_partial: bool,
 }
 
 /// What is different between two saved versions.
@@ -141,6 +148,7 @@ fn load(site: Site, username: &str, collected: &[(List, String)]) -> Follows {
         fetched_at: clock::now(),
         following: names(List::Following),
         followers: names(List::Followers),
+        ..Follows::default()
     }
 }
 
@@ -167,8 +175,14 @@ fn difference(old: &[String], new: &[String]) -> (Vec<String>, Vec<String>) {
 }
 
 pub fn compare(old: &Follows, new: &Follows) -> Changes {
-    let (followed, unfollowed) = difference(&old.following, &new.following);
-    let (new_followers, lost_followers) = difference(&old.followers, &new.followers);
+    let (mut followed, unfollowed) = difference(&old.following, &new.following);
+    let (mut new_followers, lost_followers) = difference(&old.followers, &new.followers);
+    if old.following_partial {
+        followed.clear();
+    }
+    if old.followers_partial {
+        new_followers.clear();
+    }
     Changes {
         followed,
         unfollowed,
@@ -202,6 +216,8 @@ struct Reading {
     total: Option<usize>,
     /// The site refused to go on.
     blocked: bool,
+    /// The user stopped it before the end.
+    stopped: bool,
 }
 
 impl Reading {
@@ -211,6 +227,9 @@ impl Reading {
         if found >= MOST {
             return true;
         }
+        if self.stopped {
+            return false;
+        }
         match self.total {
             Some(total) => found * 10 >= total.min(MOST) * 9,
             None => found > 0 && !self.blocked,
@@ -219,7 +238,7 @@ impl Reading {
 }
 
 /// Adds the names from last time to a list that ended too early. Nobody counts as gone
-/// only because the site stopped showing names. Returns what to tell the user.
+/// only because the site stopped showing names, or the user stopped the run. Returns what to tell the user.
 fn fill_up(
     list: List,
     names: &mut Vec<String>,
@@ -237,11 +256,14 @@ fn fill_up(
     let of = reading
         .total
         .map_or(String::new(), |total| format!(" of about {total}"));
-    let mut note = format!(
-        "The site only showed {}{of} names under {}. The list may be hidden, or the site wants a break.",
-        names.len(),
-        list.name()
-    );
+    let (count, name) = (names.len(), list.name());
+    let mut note = if reading.stopped {
+        format!("You stopped after {count}{of} names under {name}, so this list is not complete.")
+    } else {
+        format!(
+            "The site only showed {count}{of} names under {name}. The list may be hidden, or the site wants a break."
+        )
+    };
     if let Some(old) = old {
         names.extend(missing_from(old, names));
         names.truncate(MOST);
@@ -266,9 +288,13 @@ fn place(root: &Path, platform: &str, username: &str) -> (PathBuf, String) {
 fn saved(root: &Path, platform: &str, username: &str) -> Option<Follows> {
     let (folder, name) = place(root, platform, username);
     let bytes = std::fs::read(folder.join(name)).ok()?;
-    let follows = serde_json::from_slice(&bytes).ok();
-    if follows.is_none() {
-        app_log::note("Follows: the list from last time is damaged");
+    let mut follows: Option<Follows> = serde_json::from_slice(&bytes).ok();
+    match &mut follows {
+        Some(follows) => {
+            follows.following_partial |= follows.following.len() == EARLIER_MOST;
+            follows.followers_partial |= follows.followers.len() == EARLIER_MOST;
+        }
+        None => app_log::note("Follows: the list from last time is damaged"),
     }
     follows
 }
@@ -289,12 +315,19 @@ pub struct Report {
     pub since: Option<(String, Changes)>,
     /// What may be missing.
     pub notes: Vec<String>,
+    /// The user stopped it before both lists were read.
+    pub stopped: bool,
 }
 
 impl Report {
     pub fn describe(&self) -> String {
         let (following, followers) = (self.follows.following.len(), self.follows.followers.len());
-        let line = format!("Following {following}, followers {followers}");
+        let partial = if self.stopped {
+            "Partial result, because you stopped. "
+        } else {
+            ""
+        };
+        let line = format!("{partial}Following {following}, followers {followers}");
         match &self.since {
             Some((_, changes)) => format!(
                 "{line} - {} new, {} gone since last time",
@@ -314,6 +347,11 @@ fn finish(
     followers: Reading,
 ) -> Result<Report, String> {
     let old = saved(root, &follows.platform, &follows.username);
+    // Together with a whole list from last time, a short one lacks nobody known.
+    follows.following_partial = !following.complete(follows.following.len())
+        && old.as_ref().is_none_or(|old| old.following_partial);
+    follows.followers_partial = !followers.complete(follows.followers.len())
+        && old.as_ref().is_none_or(|old| old.followers_partial);
     let notes = [
         fill_up(
             List::Following,
@@ -337,6 +375,7 @@ fn finish(
         follows,
         since,
         notes: notes.into_iter().flatten().collect(),
+        stopped: following.stopped || followers.stopped,
     })
 }
 
@@ -353,6 +392,17 @@ pub enum Step {
 pub struct Run {
     pub steps: mpsc::Receiver<Step>,
     cancel: Arc<AtomicBool>,
+}
+
+impl Run {
+    /// Ends the reading. The names found so far are still saved and come with `Step::Done`.
+    pub fn stop(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    pub fn stopping(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
 }
 
 impl Drop for Run {
@@ -456,6 +506,8 @@ struct Reader<'a> {
     window: Window,
     site: Site,
     username: &'a str,
+    /// The site says that the profile is private. The user may see it all the same.
+    private: bool,
     cancel: &'a AtomicBool,
     tell: &'a dyn Fn(Step),
 }
@@ -480,16 +532,13 @@ impl Reader<'_> {
         }
         let built_in = self.window.eval(posts::BUILT_IN)?;
         for script in built_in.as_array().into_iter().flatten() {
-            self.refuse_private(script.as_str().unwrap_or_default())?;
+            self.notice_private(script.as_str().unwrap_or_default());
         }
         Ok(true)
     }
 
-    fn refuse_private(&self, answer: &str) -> Result<(), String> {
-        if posts::is_private(self.site, self.username, answer) {
-            return Err(posts::PRIVATE.into());
-        }
-        Ok(())
+    fn notice_private(&mut self, answer: &str) {
+        self.private |= posts::is_private(self.site, self.username, answer);
     }
 
     /// Reads what the page has loaded. Returns true when the site refuses to go on.
@@ -497,7 +546,7 @@ impl Reader<'_> {
         let mut refused = false;
         for reply in self.window.heard()? {
             refused |= reply.code == 429;
-            self.refuse_private(&reply.text)?;
+            self.notice_private(&reply.text);
         }
         Ok(refused)
     }
@@ -546,19 +595,37 @@ impl Reader<'_> {
         self.appears(look)
     }
 
+    /// Reads one list. When the user stops it, the names until then stay in `collected`.
     fn read(&mut self, list: List, collected: &mut Vec<(List, String)>) -> Result<Reading, String> {
+        let mut reading = Reading::default();
+        let result = if self.cancel.load(Ordering::Relaxed) {
+            Err(STOPPED.into())
+        } else {
+            self.scroll(list, collected, &mut reading)
+        };
+        // Whatever goes wrong after Stop comes from stopping.
+        if result.is_err() && self.cancel.load(Ordering::Relaxed) {
+            reading.stopped = true;
+            return Ok(reading);
+        }
+        result.map(|()| reading)
+    }
+
+    fn scroll(
+        &mut self,
+        list: List,
+        collected: &mut Vec<(List, String)>,
+        reading: &mut Reading,
+    ) -> Result<(), String> {
         (self.tell)(Step::Found(list, 0));
         let opener = opener(self.site, self.username, list);
         let look = look(&opener);
         let open = self.open(list, &opener, &look)?;
         let state = self.window.eval(&look)?;
-        let mut reading = Reading {
-            total: state["total"].as_str().and_then(count),
-            // Private profiles show no list, so this is also where they are noticed.
-            blocked: self.refused()?,
-        };
+        reading.total = state["total"].as_str().and_then(count);
+        reading.blocked = self.refused()?;
         if !open {
-            return Ok(reading);
+            return Ok(());
         }
         let mut seen = HashSet::new();
         let mut last_new = Instant::now();
@@ -585,8 +652,23 @@ impl Reader<'_> {
             }
             self.wait(PAUSE)?;
         }
-        Ok(reading)
+        Ok(())
     }
+}
+
+/// Why there is nothing to save, if there isn't.
+fn nothing(following: Reading, followers: Reading, private: bool) -> Option<&'static str> {
+    if following.stopped || followers.stopped {
+        return Some(STOPPED);
+    }
+    if following.total == Some(0) && followers.total == Some(0) {
+        return None;
+    }
+    Some(if private {
+        posts::HIDDEN
+    } else {
+        "The site didn't show either list. Check the spelling. The lists can also be hidden, or the site wants a break"
+    })
 }
 
 fn fetch(
@@ -609,18 +691,17 @@ fn fetch(
         window,
         site,
         username,
+        private: false,
         cancel,
         tell,
     };
     let mut collected = Vec::new();
     let following = reader.read(List::Following, &mut collected)?;
     let followers = reader.read(List::Followers, &mut collected)?;
-    let empty = |reading: Reading| reading.total == Some(0);
-    if collected.is_empty() && !(empty(following) && empty(followers)) {
-        return Err("The site didn't show either list. Check the spelling. The lists can also be hidden, or the site wants a break".into());
-    }
-    if cancel.load(Ordering::Relaxed) {
-        return Err(STOPPED.into());
+    if collected.is_empty()
+        && let Some(why) = nothing(following, followers, reader.private)
+    {
+        return Err(why.into());
     }
     finish(root, load(site, username, &collected), following, followers)
 }
@@ -644,13 +725,22 @@ mod tests {
             fetched_at: "2026-01-01T00:00:00Z".into(),
             following: names(following),
             followers: names(followers),
+            ..Follows::default()
         }
     }
 
     fn of(total: usize) -> Reading {
         Reading {
             total: Some(total),
-            blocked: false,
+            ..Reading::default()
+        }
+    }
+
+    fn stopped(total: Option<usize>) -> Reading {
+        Reading {
+            total,
+            stopped: true,
+            ..Reading::default()
         }
     }
 
@@ -778,6 +868,70 @@ mod tests {
         assert!(of(0).complete(0) && !of(1).complete(0));
         assert!(of(1_000_000).complete(MOST) && !of(1_000_000).complete(50));
         assert!(unknown.complete(5) && !unknown.complete(0) && !blocked.complete(5));
+        // Nobody knows who would have come after Stop.
+        assert!(!stopped(Some(100)).complete(99) && !stopped(None).complete(5));
+        assert!(stopped(None).complete(MOST));
+    }
+
+    #[test]
+    fn stopping_keeps_the_names_so_far() {
+        let root = tempfile::tempdir().unwrap();
+        let run = |follows, following, followers| {
+            finish(root.path(), follows, following, followers).unwrap()
+        };
+        let first = run(follows(&["a"], &[]), stopped(Some(3)), stopped(None));
+        assert_eq!(
+            first.describe(),
+            "Partial result, because you stopped. Following 1, followers 0. Run it again later to see what changed."
+        );
+        assert_eq!(first.notes.len(), 2);
+        assert!(first.notes[0].contains("stopped after 1 of about 3 names under following"));
+
+        // Names that the stopped run didn't reach are not new.
+        let whole = run(follows(&["a", "b", "c"], &["d"]), of(3), of(1));
+        assert!(!whole.stopped && !whole.follows.following_partial);
+        assert_eq!(whole.since.unwrap().1, Changes::default());
+
+        // And after a whole run, nobody is gone because the next one was stopped.
+        let third = run(follows(&["e"], &[]), stopped(Some(4)), stopped(None));
+        assert_eq!(third.follows.following, ["e", "a", "b", "c"]);
+        assert_eq!(third.follows.followers, ["d"]);
+        assert!(!third.follows.following_partial && !third.follows.followers_partial);
+        let changes = third.since.unwrap().1;
+        assert_eq!(changes.followed, ["e"]);
+        assert!(changes.unfollowed.is_empty() && changes.lost_followers.is_empty());
+    }
+
+    #[test]
+    fn a_list_cut_off_by_the_earlier_limit_makes_nobody_new() {
+        let root = tempfile::tempdir().unwrap();
+        // As Vidocq 0.47 saved it.
+        let (folder, name) = place(root.path(), "instagram", "fixture");
+        std::fs::create_dir_all(&folder).unwrap();
+        let old = json!({"platform": "instagram", "username": "fixture", "fetched_at": "",
+            "following": many(EARLIER_MOST), "followers": ["a"]});
+        std::fs::write(folder.join(name), old.to_string()).unwrap();
+        let new = Follows {
+            following: many(EARLIER_MOST + 500),
+            ..follows(&[], &["a", "b"])
+        };
+        let report = finish(root.path(), new, of(EARLIER_MOST + 500), of(2)).unwrap();
+        let changes = report.since.unwrap().1;
+        assert!(changes.followed.is_empty() && changes.unfollowed.is_empty());
+        assert_eq!(changes.new_followers, ["b"]);
+    }
+
+    #[test]
+    fn a_run_without_names_says_why() {
+        let unknown = Reading::default();
+        assert_eq!(nothing(of(0), of(0), true), None);
+        assert_eq!(nothing(of(5), of(5), true), Some(posts::HIDDEN));
+        assert_eq!(nothing(unknown, stopped(None), true), Some(STOPPED));
+        assert!(
+            nothing(unknown, unknown, false)
+                .unwrap()
+                .contains("either list")
+        );
     }
 
     #[test]

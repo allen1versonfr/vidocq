@@ -152,8 +152,6 @@ pub struct Saving {
     looking: bool,
     /// What is saved, such as "photos".
     noun: &'static str,
-    /// Nothing is put in the folder before the end.
-    at_once: bool,
 }
 
 impl Saving {
@@ -166,15 +164,6 @@ impl Saving {
             line: "Opening the profile in a browser window…".into(),
             looking: true,
             noun,
-            at_once: false,
-        }
-    }
-
-    /// For work that saves nothing when it is stopped.
-    pub fn at_once(self) -> Self {
-        Self {
-            at_once: true,
-            ..self
         }
     }
 
@@ -1288,12 +1277,7 @@ pub fn show_saving(
             *saving = None;
         }
         None if stop => {
-            *status = if current.at_once {
-                "Stopped. Nothing from this run was saved."
-            } else {
-                "Stopped. Files that were already saved are still in the folder."
-            }
-            .into();
+            *status = "Stopped. Files that were already saved are still in the folder.".into();
             *saving = None;
         }
         None => {}

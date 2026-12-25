@@ -126,7 +126,7 @@ impl PostsPage {
         self.saved.clear();
         self.saving = Some(match what {
             What::Posts => Saving::new(run, "posts", owner),
-            What::Highlights => Saving::new(run, "photos", owner).at_once(),
+            What::Highlights => Saving::new(run, "photos", owner),
         });
     }
 
@@ -200,7 +200,7 @@ impl PostsPage {
         ui.label("2. Leave the window open. It scrolls by itself, which can take a long time for big profiles.");
         ui.label("3. Do it again later to get only the new posts.");
         ui.label("4. Save highlights makes a folder for each highlight. Instagram can show the owner that your account looked at it.");
-        ui.weak("Private accounts are not saved, and neither are stories that are not in a highlight. The posts belong to the person who made them, so ask before you share them.");
+        ui.weak("Posts of private accounts are not saved, and their highlights only when the site shows them to the account you log in with. Stories that are not in a highlight are not saved. The posts belong to the person who made them, so ask before you share them.");
         self.show_logout(ui, taken);
     }
 

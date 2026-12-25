@@ -187,22 +187,26 @@ impl FollowsPage {
         );
         ui.label("3. Do it again later to see who is new and who is gone.");
         ui.weak(format!(
-            "Private accounts are not saved. Vidocq reads at most {} names of each list and keeps them only on this computer. Following somebody does not prove that two people know each other.",
+            "Lists of a private account are only saved when the site shows them to the account you log in with. Vidocq reads at most {} names of each list and keeps them only on this computer. Following somebody does not prove that two people know each other.",
             follows::MOST
         ));
     }
 
-    fn show_progress(&mut self, ui: &mut egui::Ui) {
-        let mut stop = false;
+    fn show_progress(&self, ui: &mut egui::Ui) {
+        let Some(run) = &self.run else {
+            return;
+        };
         ui.horizontal_wrapped(|ui| {
             ui.spinner();
+            if run.stopping() {
+                ui.label("Stopping. The names found so far are kept…");
+                return;
+            }
             ui.label(&self.line);
-            stop = ui.button("Stop").clicked();
+            if ui.button("Stop").clicked() {
+                run.stop();
+            }
         });
-        if stop {
-            self.run = None;
-            self.problem = "Stopped. Nothing was saved from this run.".into();
-        }
     }
 
     fn show_report(&mut self, ui: &mut egui::Ui) {
@@ -268,6 +272,7 @@ mod tests {
             },
             since: None,
             notes: Vec::new(),
+            stopped: false,
         };
         assert_eq!(lists(&report).len(), 2);
         report.since = Some((String::new(), Changes::default()));

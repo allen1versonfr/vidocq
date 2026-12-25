@@ -1,8 +1,9 @@
 //! Saves the photos in the story highlights of an Instagram profile.
 //!
 //! It works like saving posts: the user signs in to the site in a browser window, and
-//! Vidocq opens one highlight after another like a visitor. Private accounts are left out,
-//! even when the user may see them. Videos are listed, but not saved.
+//! Vidocq opens one highlight after another like a visitor. Highlights of private
+//! accounts are only saved when the site shows them to the user. Videos are listed, but not
+//! saved.
 
 use std::{
     cell::Cell,
@@ -300,10 +301,9 @@ enum Added {
     Twice,
 }
 
-/// The photos of one highlight. New ones wait in another folder until the run is over.
+/// The photos of one highlight.
 struct Album {
     folder: PathBuf,
-    waiting: PathBuf,
     known: Vec<Print>,
     /// How many of the known ones an earlier run saved. They come first.
     old: usize,
@@ -311,19 +311,16 @@ struct Album {
     met: HashSet<usize>,
     /// The number of the next photo.
     next: usize,
-    new: Vec<String>,
 }
 
 impl Album {
-    fn open(folder: PathBuf, waiting: PathBuf) -> Self {
+    fn open(folder: PathBuf) -> Self {
         let mut album = Self {
             folder,
-            waiting,
             known: Vec::new(),
             old: 0,
             met: HashSet::new(),
             next: 1,
-            new: Vec::new(),
         };
         for entry in std::fs::read_dir(&album.folder)
             .into_iter()
@@ -355,28 +352,13 @@ impl Album {
                 Added::Twice
             });
         }
-        std::fs::create_dir_all(&self.waiting)
-            .map_err(|error| format!("The folder could not be made ({error})"))?;
-        let name = format!("{:02}.{ending}", self.next);
-        media::write(&self.waiting, &name, bytes)?;
-        self.known.push(print);
-        self.next += 1;
-        self.new.push(name);
-        Ok(Added::New)
-    }
-
-    /// Moves the new photos to where they belong.
-    fn keep(&self) -> Result<(), String> {
-        if self.new.is_empty() {
-            return Ok(());
-        }
         std::fs::create_dir_all(&self.folder)
             .map_err(|error| format!("The folder could not be made ({error})"))?;
-        for name in &self.new {
-            std::fs::rename(self.waiting.join(name), self.folder.join(name))
-                .map_err(|error| format!("A file could not be written ({error})"))?;
-        }
-        Ok(())
+        let name = format!("{:02}.{ending}", self.next);
+        media::write(&self.folder, &name, bytes)?;
+        self.known.push(print);
+        self.next += 1;
+        Ok(Added::New)
     }
 }
 
@@ -420,8 +402,10 @@ enum Trouble {
     This(String),
     /// The site or the window doesn't go on. What was found until then is saved.
     Rest(String),
-    /// Nothing may be saved.
+    /// The run failed. Photos that are in the folder stay there.
     All(String),
+    /// The user stopped it. What was saved until then stays.
+    Stop,
 }
 
 /// Problems of the window itself come as plain text.
@@ -435,6 +419,7 @@ impl Trouble {
     fn why(self) -> String {
         match self {
             Self::This(why) | Self::Rest(why) | Self::All(why) => why,
+            Self::Stop => STOPPED.into(),
         }
     }
 }
@@ -447,6 +432,8 @@ struct Reader<'a> {
     profile: &'a str,
     /// The site refused to load something.
     refused: bool,
+    /// The site says that the profile is private. The user may see it all the same.
+    private: bool,
     cancel: &'a AtomicBool,
     enough: &'a AtomicBool,
     tell: &'a dyn Fn(Step),
@@ -463,7 +450,7 @@ impl Reader<'_> {
 
     fn check_stop(&self) -> Result<(), Trouble> {
         if self.cancel.load(Ordering::Relaxed) {
-            return Err(Trouble::All(STOPPED.into()));
+            return Err(Trouble::Stop);
         }
         Ok(())
     }
@@ -522,12 +509,9 @@ impl Reader<'_> {
             self.refused |= reply.code == 429;
             texts.push(reply.text);
         }
-        if texts
+        self.private |= texts
             .iter()
-            .any(|text| posts::is_private(Site::Instagram, self.profile, text))
-        {
-            return Err(Trouble::All(posts::PRIVATE.into()));
-        }
+            .any(|text| posts::is_private(Site::Instagram, self.profile, text));
         Ok(texts.iter().flat_map(|text| posts::values(text)).collect())
     }
 
@@ -553,6 +537,9 @@ impl Reader<'_> {
         merge(&mut data, links);
         if data.is_empty() && self.refused {
             return Err(Trouble::Rest(TOO_FAST.into()));
+        }
+        if data.is_empty() && self.private {
+            return Err(Trouble::All(posts::HIDDEN.into()));
         }
         Ok(data)
     }
@@ -651,9 +638,8 @@ impl Reader<'_> {
         Ok(second)
     }
 
-    /// Saves the photos of all highlights in the waiting folder, and moves them when
-    /// everything is done.
-    fn save(&mut self, folder: &Path, waiting: &Path) -> Result<Summary, Trouble> {
+    /// Saves the photos of all highlights. After Stop, the result tells what was saved.
+    fn save(&mut self, folder: &Path) -> Result<Summary, Trouble> {
         let mut highlights = self.find()?;
         let mut summary = Summary {
             folder: folder.to_owned(),
@@ -664,8 +650,24 @@ impl Reader<'_> {
         }
         let names = folder_names(&highlights);
         highlights.truncate(MOST);
+        let mut done = Highlights::default();
+        match self.save_all(folder, &highlights, &names, &mut summary, &mut done) {
+            Err(Trouble::Stop) => summary.stopped = true,
+            result => result?,
+        }
+        summary.highlights = Some(done);
+        Ok(summary)
+    }
+
+    fn save_all(
+        &mut self,
+        folder: &Path,
+        highlights: &[Highlight],
+        names: &[String],
+        summary: &mut Summary,
+        done: &mut Highlights,
+    ) -> Result<(), Trouble> {
         let all = highlights.len();
-        let (mut albums, mut done) = (Vec::new(), Highlights::default());
         for (index, highlight) in highlights.iter().enumerate() {
             if self.enough() {
                 summary.stopped = true;
@@ -707,10 +709,7 @@ impl Reader<'_> {
                 Err(all) => return Err(all),
             };
             done.read += 1;
-            let mut album = Album::open(
-                folder.join(&names[index]),
-                waiting.join((index + 1).to_string()),
-            );
+            let mut album = Album::open(folder.join(&names[index]));
             let mut photo = 0;
             for (position, item) in items.iter().enumerate() {
                 if self.enough() {
@@ -729,6 +728,8 @@ impl Reader<'_> {
                     Some(url) => self.load(url)?,
                     None => Err("The site didn't say where the photo is".into()),
                 };
+                // A new run may work in this folder by now.
+                self.check_stop()?;
                 match loaded {
                     Ok((bytes, ending)) => {
                         match album.add(&bytes, ending).map_err(Trouble::All)? {
@@ -745,16 +746,9 @@ impl Reader<'_> {
                 }
                 self.wait(PHOTO_PAUSE)?;
             }
-            albums.push(album);
             self.wait(PAUSE)?;
         }
-        // The last moment at which Stop leaves nothing behind.
-        self.check_stop()?;
-        for album in &albums {
-            album.keep().map_err(Trouble::All)?;
-        }
-        summary.highlights = Some(done);
-        Ok(summary)
+        Ok(())
     }
 }
 
@@ -796,35 +790,12 @@ fn collect(
         base,
         profile,
         refused: false,
+        private: false,
         cancel,
         enough,
         tell,
     };
-    in_waiting(folder, |waiting| {
-        reader.save(folder, waiting).map_err(Trouble::why)
-    })
-}
-
-/// Gives the work a folder for unfinished files, on the same drive as the real one. It is
-/// removed afterwards, and so is the real one if it is new and nothing was saved.
-fn in_waiting<T>(
-    folder: &Path,
-    work: impl FnOnce(&Path) -> Result<T, String>,
-) -> Result<T, String> {
-    let problem = |error| format!("The folder could not be made ({error})");
-    let made = !folder.exists();
-    std::fs::create_dir_all(folder).map_err(problem)?;
-    let waiting = tempfile::Builder::new()
-        .prefix(".vidocq-")
-        .tempdir_in(folder)
-        .map_err(problem)?;
-    let result = work(waiting.path());
-    drop(waiting);
-    if made {
-        // Only removes an empty folder.
-        let _ = std::fs::remove_dir(folder);
-    }
-    result
+    reader.save(folder).map_err(Trouble::why)
 }
 
 #[cfg(test)]
@@ -988,10 +959,10 @@ mod tests {
     fn only_new_photos_are_saved_and_numbers_go_on() {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("Summer");
-        let open = |run: &str| Album::open(folder.clone(), root.path().join(run));
+        let open = || Album::open(folder.clone());
         let drawing = |seed, format| picture::drawing(seed, 200, format);
 
-        let mut first = open("first");
+        let mut first = open();
         let add = |album: &mut Album, seed, format, ending| {
             album.add(&drawing(seed, format), ending).unwrap()
         };
@@ -1000,38 +971,17 @@ mod tests {
         // The same photo in another file format.
         assert_eq!(add(&mut first, 1, ImageFormat::WebP, "webp"), Added::Twice);
         assert_eq!(add(&mut first, 2, ImageFormat::Jpeg, "jpg"), Added::New);
-        // Nothing is in the real folder before the end.
-        assert!(!folder.exists());
-        first.keep().unwrap();
+        // They are there at once, so Stop keeps them.
         assert_eq!(files(&folder), ["01.png", "02.jpg"]);
 
         // A lost photo leaves a gap, and other files don't count.
         std::fs::remove_file(folder.join("01.png")).unwrap();
         std::fs::write(folder.join("notes.txt"), "mine").unwrap();
-        let mut second = open("second");
+        let mut second = open();
         assert_eq!(add(&mut second, 2, ImageFormat::Jpeg, "jpg"), Added::Old);
         assert_eq!(add(&mut second, 2, ImageFormat::Jpeg, "jpg"), Added::Twice);
         assert_eq!(add(&mut second, 3, ImageFormat::Png, "png"), Added::New);
-        second.keep().unwrap();
         assert_eq!(files(&folder), ["02.jpg", "03.png", "notes.txt"]);
-    }
-
-    #[test]
-    fn unfinished_files_are_removed() {
-        let root = tempfile::tempdir().unwrap();
-        let folder = root.path().join("Fixture");
-        let stopped = in_waiting(&folder, |waiting| {
-            std::fs::write(waiting.join("01.jpg"), "unfinished").unwrap();
-            Err::<(), _>(STOPPED.into())
-        });
-        assert_eq!(stopped, Err(STOPPED.into()));
-        assert!(!folder.exists());
-
-        // A folder with something in it stays.
-        std::fs::create_dir(&folder).unwrap();
-        std::fs::write(folder.join("old.jpg"), "old").unwrap();
-        in_waiting(&folder, |_| Err::<(), _>(STOPPED.into())).unwrap_err();
-        assert_eq!(files(&folder), ["old.jpg"]);
     }
 
     /// A made-up site on this computer. Highlight 111 has data, 222 can only be clicked
@@ -1064,6 +1014,9 @@ mod tests {
                             "/hidden/" => r#"<a href="/stories/highlights/111/"></a>
                                 <script type="application/json">
                                 {"user": {"username": "hidden", "is_private": true}}</script>"#
+                                .to_owned(),
+                            "/closed/" => r#"<script type="application/json">
+                                {"user": {"username": "closed", "is_private": true}}</script>"#
                                 .to_owned(),
                             "/stories/highlights/111/" => {
                                 let data = json!({"id": "highlight:111", "items": [
@@ -1132,17 +1085,25 @@ mod tests {
 
     #[test]
     #[ignore = "opens browser windows on a made-up site on this computer"]
-    fn live_window_saves_no_highlights_when_stopped_or_private() {
+    fn live_window_keeps_photos_after_stop_and_tries_private_profiles() {
         let base = made_up_site();
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("Fixture");
-        assert_eq!(run(&base, "fixture", &folder, 2), Err(STOPPED.into()));
-        assert!(!folder.exists());
         assert_eq!(
-            run(&base, "hidden", &folder, 0),
-            Err(posts::PRIVATE.to_owned())
+            run(&base, "closed", &folder, 0),
+            Err(posts::HIDDEN.to_owned())
         );
         assert!(!folder.exists());
+        let stopped = run(&base, "fixture", &folder, 2).unwrap();
+        assert!(stopped.stopped);
+        assert_eq!((stopped.new, stopped.highlights.unwrap().read), (2, 1));
+        assert_eq!(files(&folder), ["Summer"]);
+        assert_eq!(files(&folder.join("Summer")), ["01.png", "02.png"]);
+
+        // Private, but the site shows the highlight to this user.
+        let folder = root.path().join("Hidden");
+        assert_eq!(run(&base, "hidden", &folder, 0).unwrap().new, 2);
+        assert_eq!(files(&folder), ["highlight-111"]);
     }
 
     #[test]

@@ -17,7 +17,7 @@ use crate::{
     picture, sites, sources,
 };
 
-const LARGEST: u64 = 10 * 1024 * 1024;
+const LARGEST: u64 = 25 * 1024 * 1024;
 pub const MANIFEST: &str = "manifest.json";
 
 /// Whether this is a size such as "400x400".
@@ -240,7 +240,10 @@ pub fn download(client: &Client, url: Url) -> Result<Loaded, String> {
         .read_to_end(&mut bytes)
         .map_err(|_| "The download broke off")?;
     if bytes.len() as u64 > LARGEST {
-        return Err("The picture is larger than 10 MB".into());
+        return Err(format!(
+            "The picture is larger than {} MB",
+            LARGEST / 1024 / 1024
+        ));
     }
     let ending = ending(&bytes).ok_or("The site sent something that isn't a picture")?;
     Ok(Loaded { url, bytes, ending })

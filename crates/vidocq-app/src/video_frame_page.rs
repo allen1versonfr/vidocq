@@ -127,7 +127,7 @@ impl VideoFramePage {
         }
         self.show_saved(ui);
         ui.add_space(8.0);
-        ui.weak("The link is opened by yt-dlp, and ffmpeg takes the picture. Both must be on this computer. Only a few seconds around the time are downloaded, or the whole video if the site can't send a part and it is at most 15 minutes long. The picture is kept only on this computer, and the video is deleted again.");
+        ui.weak("The link is opened by yt-dlp, and ffmpeg takes the picture. Both must be on this computer. Only a few seconds around the time are downloaded, or the whole video if the site can't send a part and it is at most 60 minutes long. The picture is kept only on this computer, and the video is deleted again.");
     }
 
     fn show_progress(&mut self, ui: &mut egui::Ui) {

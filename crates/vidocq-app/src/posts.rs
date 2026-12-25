@@ -28,7 +28,10 @@ const QUIET: Duration = Duration::from_secs(15);
 /// Going slower than a person keeps the load on the site low.
 const PAUSE: Duration = Duration::from_millis(2_000);
 const LOGIN_TIME: Duration = Duration::from_secs(600);
-pub const PRIVATE: &str = "This account is private, and Vidocq only saves public ones";
+const PRIVATE: &str = "This account is private, and Vidocq only saves posts of public ones";
+/// For lists and highlights, which are tried anyway.
+pub const HIDDEN: &str =
+    "This account is private, and the site doesn't show this to the account you logged in with";
 pub const LOGIN_AGAIN: &str = "The site wants you to log in again. Press \"Log out of both\" on the \"Instagram, TikTok\" page, then try again";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

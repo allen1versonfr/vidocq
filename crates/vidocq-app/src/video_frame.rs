@@ -32,11 +32,11 @@ const AFTER: f64 = 3.0;
 /// Clips are often a few frames longer than asked for.
 const SLACK: f64 = 0.25;
 /// Up to this many seconds a whole video is downloaded when a part can't be.
-const SHORT: f64 = 15.0 * 60.0;
+const SHORT: f64 = 60.0 * 60.0;
 /// A few seconds never take this much, so the site is sending the whole video.
 const LARGEST_PART: u64 = 200 * 1024 * 1024;
 const LARGEST_TIME: f64 = 100.0 * 3600.0;
-const DOWNLOAD_LIMIT: Duration = Duration::from_secs(180);
+const DOWNLOAD_LIMIT: Duration = Duration::from_secs(600);
 const PICTURE_LIMIT: Duration = Duration::from_secs(60);
 const FORMAT: &str = "bv*[height<=1080][ext=mp4]/bv*[height<=1080]/b";
 
@@ -543,7 +543,7 @@ impl Work<'_> {
             Some(total) if total <= SHORT => {}
             Some(_) => {
                 return Err(format!(
-                    "{}. The whole video is longer than 15 minutes, so Vidocq didn't download it",
+                    "{}. The whole video is longer than 60 minutes, so Vidocq didn't download it",
                     failed.why
                 ));
             }

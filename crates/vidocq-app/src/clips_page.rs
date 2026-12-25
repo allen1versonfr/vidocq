@@ -164,7 +164,7 @@ impl ClipsPage {
         self.show_clips(ui);
         ui.add_space(8.0);
         ui.weak(format!(
-            "The name is sent to Twitch. No login is needed. Vidocq gets the {} most watched clips at most and keeps their thumbnails and details only on this computer. The videos are not saved. Anybody can make a clip of a channel, so the titles are often not by its owner.",
+            "The name is sent to Twitch. No login is needed. Vidocq gets the {} most watched clips at most, and Twitch may stop after the first 100. Vidocq keeps their thumbnails and details only on this computer. The videos are not saved. Anybody can make a clip of a channel, so the titles are often not by its owner.",
             clips::MOST
         ));
     }
@@ -216,7 +216,7 @@ impl ClipsPage {
         if listing.more {
             ui.colored_label(
                 super::caution_color(ui),
-                "The channel has more clips. These are the most watched ones.",
+                "The channel has more clips than Twitch listed here. These are the most watched ones.",
             );
         }
         ui.group(|ui| {

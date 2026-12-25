@@ -30,8 +30,10 @@ const PLATFORM: &str = "Twitch";
 const ADDRESS: &str = "https://gql.twitch.tv/gql";
 /// The public name of Twitch's own website. It is the same for every visitor.
 const CLIENT_ID: &str = "kimne78kx3ncx6brgo4mv6wki5h1ko";
+/// The most clips that are listed for one channel.
+pub const MOST: usize = 500;
 /// The most clips that Twitch lists in one answer.
-pub const MOST: usize = 100;
+const PAGE: usize = 100;
 /// A hundred clips take about 60 KB.
 const LARGEST_ANSWER: u64 = 4 * 1024 * 1024;
 const FOLDER: &str = "clips";
@@ -39,12 +41,14 @@ const FOLDER: &str = "clips";
 pub const CLIPS: &str = "clips.json";
 const MANIFEST: &str = "manifest.json";
 
-const QUESTION: &str = "query($login: String!, $first: Int!) { user(login: $login) { \
-    clips(first: $first, criteria: {period: ALL_TIME, sort: VIEWS_DESC}) { \
-    edges { node { slug title viewCount createdAt thumbnailURL durationSeconds } } \
+const QUESTION: &str = "query($login: String!, $first: Int!, $after: Cursor) { \
+    user(login: $login) { \
+    clips(first: $first, after: $after, criteria: {period: ALL_TIME, sort: VIEWS_DESC}) { \
+    edges { cursor node { slug title viewCount createdAt thumbnailURL durationSeconds } } \
     pageInfo { hasNextPage } } } }";
 
 const UNREADABLE: &str = "Twitch gave an answer Vidocq doesn't understand";
+const NO_CLIPS: &str = "No clips found. Twitch lists none for this channel";
 const STOPPED: &str = "You stopped it";
 
 /// Whether this is the site that has clips.
@@ -85,8 +89,17 @@ pub struct Listing {
     pub more: bool,
 }
 
-fn question(login: &str) -> String {
-    json!({"query": QUESTION, "variables": {"login": login, "first": MOST}}).to_string()
+/// One answer of Twitch.
+#[derive(Debug)]
+struct Page {
+    listing: Listing,
+    /// Where the next answer goes on.
+    cursor: Option<String>,
+}
+
+fn question(login: &str, after: Option<&str>) -> String {
+    let variables = json!({"login": login, "first": PAGE, "after": after});
+    json!({"query": QUESTION, "variables": variables}).to_string()
 }
 
 /// The page of a clip. A strange slug can't lead to another site.
@@ -119,7 +132,7 @@ fn clip(node: &Value) -> Option<Clip> {
 }
 
 /// Reads Twitch's answer. Each clip is listed once.
-fn parse(answer: &[u8]) -> Result<Listing, String> {
+fn parse(answer: &[u8]) -> Result<Page, String> {
     let answer: Value = serde_json::from_slice(answer).map_err(|_| UNREADABLE)?;
     let user = &answer["data"]["user"];
     let clips = &user["clips"];
@@ -143,7 +156,7 @@ fn parse(answer: &[u8]) -> Result<Listing, String> {
     }
     let edges = edges.ok_or(UNREADABLE)?;
     if edges.is_empty() {
-        return Err("No clips found. Twitch lists none for this channel".into());
+        return Err(NO_CLIPS.into());
     }
     let mut seen = HashSet::new();
     let found: Vec<_> = edges
@@ -154,10 +167,59 @@ fn parse(answer: &[u8]) -> Result<Listing, String> {
     if found.is_empty() {
         return Err(UNREADABLE.into());
     }
-    Ok(Listing {
-        clips: found,
-        more: clips["pageInfo"]["hasNextPage"] == true,
+    let last = edges.last().and_then(|edge| edge["cursor"].as_str());
+    Ok(Page {
+        listing: Listing {
+            clips: found,
+            more: clips["pageInfo"]["hasNextPage"] == true,
+        },
+        cursor: last.filter(|cursor| !cursor.is_empty()).map(str::to_owned),
     })
+}
+
+/// Asks for one page after another, up to the limit. Twitch often refuses later pages to
+/// visitors without a login, and then the clips it did list are kept.
+fn collect(
+    cancel: &AtomicBool,
+    mut ask: impl FnMut(Option<&str>) -> Result<Page, String>,
+) -> Result<Listing, String> {
+    let Page {
+        mut listing,
+        mut cursor,
+    } = ask(None)?;
+    let mut seen: HashSet<_> = listing.clips.iter().map(|clip| clip.slug.clone()).collect();
+    while listing.more && listing.clips.len() < MOST {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(STOPPED.into());
+        }
+        let Some(after) = cursor.take() else {
+            break;
+        };
+        let page = match ask(Some(&after)) {
+            Ok(page) => page,
+            Err(why) => {
+                listing.more = why != NO_CLIPS;
+                if listing.more {
+                    app_log::note(format!("Clips: Twitch gave no further page. {why}"));
+                }
+                break;
+            }
+        };
+        let before = listing.clips.len();
+        let new = page.listing.clips.into_iter();
+        listing
+            .clips
+            .extend(new.filter(|clip| seen.insert(clip.slug.clone())));
+        listing.more = page.listing.more;
+        // The same clips again would go on forever.
+        if listing.clips.len() == before {
+            break;
+        }
+        cursor = page.cursor;
+    }
+    listing.more |= listing.clips.len() > MOST;
+    listing.clips.truncate(MOST);
+    Ok(listing)
 }
 
 fn client() -> Result<Client, String> {
@@ -171,12 +233,12 @@ fn client() -> Result<Client, String> {
         .map_err(|error| error.to_string())
 }
 
-fn ask(client: &Client, login: &str) -> Result<Listing, String> {
+fn ask(client: &Client, login: &str, after: Option<&str>) -> Result<Page, String> {
     let response = client
         .post(ADDRESS)
         .header("Client-Id", CLIENT_ID)
         .header(CONTENT_TYPE, "application/json")
-        .body(question(login))
+        .body(question(login, after))
         .send()
         .map_err(|error| {
             if error.is_timeout() {
@@ -402,7 +464,7 @@ fn fetch(
     tell: &dyn Fn(Step),
 ) -> Result<Summary, String> {
     let client = client()?;
-    let listing = ask(&client, login)?;
+    let listing = collect(cancel, |after| ask(&client, login, after))?;
     if cancel.load(Ordering::Relaxed) {
         return Err(STOPPED.into());
     }
@@ -481,7 +543,7 @@ mod tests {
         ],"pageInfo":{"hasNextPage":true}}}}}"#;
 
     fn listed() -> Vec<Clip> {
-        parse(ANSWER.as_bytes()).unwrap().clips
+        parse(ANSWER.as_bytes()).unwrap().listing.clips
     }
 
     fn loaded(url: Url, seed: u32, format: ImageFormat) -> Loaded {
@@ -505,7 +567,7 @@ mod tests {
 
     #[test]
     fn clips_are_read_once_each() {
-        let listing = parse(ANSWER.as_bytes()).unwrap();
+        let listing = parse(ANSWER.as_bytes()).unwrap().listing;
         assert!(listing.more);
         assert_eq!(listing.clips.len(), 2);
         let first = &listing.clips[0];
@@ -527,6 +589,69 @@ mod tests {
         );
         assert_eq!(listing.clips[1].thumbnail_url, None);
         assert_eq!(listing.clips[1].length(), "1:00");
+    }
+
+    /// A page of clips with these numbers, as Twitch sends it.
+    fn page(numbers: std::ops::Range<usize>, more: bool) -> Result<Page, String> {
+        let cursor = numbers.end.to_string();
+        let edges: Vec<_> = numbers
+            .map(|number| json!({"cursor": cursor, "node": {"slug": format!("Clip{number}")}}))
+            .collect();
+        let clips = json!({"edges": edges, "pageInfo": {"hasNextPage": more}});
+        parse(
+            json!({"data": {"user": {"clips": clips}}})
+                .to_string()
+                .as_bytes(),
+        )
+    }
+
+    /// Asks a made-up Twitch. Returns the listing and after which clips it was asked.
+    fn paged(answer: impl Fn(usize) -> Result<Page, String>) -> (Listing, Vec<usize>) {
+        let mut asked = Vec::new();
+        let listing = collect(&AtomicBool::new(false), |after| {
+            let start = after.map_or(0, |after| after.parse().unwrap());
+            asked.push(start);
+            answer(start)
+        });
+        (listing.unwrap(), asked)
+    }
+
+    #[test]
+    fn pages_are_read_up_to_the_limit() {
+        let (listing, asked) = paged(|start| page(start..start + PAGE, true));
+        assert_eq!(asked, [0, 100, 200, 300, 400]);
+        assert_eq!((listing.clips.len(), listing.more), (MOST, true));
+        assert_eq!(listing.clips[MOST - 1].slug, "Clip499");
+
+        // Twitch has no more after the second page.
+        let (listing, asked) = paged(|start| page(start..start + 60, start == 0));
+        assert_eq!(
+            (listing.clips.len(), listing.more, asked.len()),
+            (120, false, 2)
+        );
+        let (listing, _) = paged(|start| page(start..60, true));
+        assert_eq!((listing.clips.len(), listing.more), (60, false));
+        // Pages that overlap fill up to the limit too, and the same page again ends it.
+        let (listing, _) = paged(|start| page(start.saturating_sub(30)..start + 70, true));
+        assert_eq!((listing.clips.len(), listing.more), (MOST, true));
+        let (listing, asked) = paged(|_| page(0..PAGE, true));
+        assert_eq!((listing.clips.len(), asked.len()), (PAGE, 2));
+    }
+
+    #[test]
+    fn a_refused_page_keeps_the_clips_before_it() {
+        let refused = r#"{"errors":[{"message":"failed integrity check"}],
+            "data":{"user":{"clips":null}}}"#;
+        let (listing, _) = paged(|start| match start {
+            0 => page(0..PAGE, true),
+            _ => parse(refused.as_bytes()),
+        });
+        assert_eq!((listing.clips.len(), listing.more), (PAGE, true));
+        let first = collect(&AtomicBool::new(false), |_| parse(refused.as_bytes()));
+        assert!(first.unwrap_err().contains("failed integrity check"));
+
+        let stopped = collect(&AtomicBool::new(true), |_| page(0..PAGE, true));
+        assert_eq!(stopped, Err(STOPPED.into()));
     }
 
     #[test]
@@ -561,10 +686,12 @@ mod tests {
 
     #[test]
     fn the_question_and_the_addresses_are_built_safely() {
-        let question: Value = serde_json::from_str(&question(r#"a") { id } #"#)).unwrap();
+        let question: Value =
+            serde_json::from_str(&question(r#"a") { id } #"#, Some("MTAw"))).unwrap();
         assert_eq!(question["query"], QUESTION);
         assert_eq!(question["variables"]["login"], r#"a") { id } #"#);
-        assert_eq!(question["variables"]["first"], MOST);
+        assert_eq!(question["variables"]["first"], PAGE);
+        assert_eq!(question["variables"]["after"], "MTAw");
         assert_eq!(
             clip_url("Fixture-a_B1"),
             "https://clips.twitch.tv/Fixture-a_B1"
