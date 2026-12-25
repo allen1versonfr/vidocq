@@ -913,8 +913,8 @@ impl App {
 
     /// Searches for a watched item again to compare, or for the first time. The web is left
     /// out: its pages are not compared, and every item would open a browser window.
-    /// shortcut: each check takes over the Results page, as any new search does; give the
-    /// watch list a `ResultsPanel` of its own when that gets in the way of reading.
+    /// Each check takes over the Results page, as any new search does, because there is one
+    /// page for running searches. Everything stays under History.
     fn check_watched(&mut self, ctx: &egui::Context, item: &watch::Item) -> Result<(), String> {
         let database = self
             .db
@@ -937,9 +937,6 @@ impl App {
     }
 
     /// What the search that was just saved says about a watched item.
-    /// shortcut: only the last two searches are compared, so an account that gave no answer
-    /// in one check is not called gone or changed in the next; use the latest real answers
-    /// like `results::earlier` does for a person when such changes get missed.
     fn watched_result(&self) -> Result<watch::Checked, String> {
         let database = self.db.as_ref();
         let (database, record) = database

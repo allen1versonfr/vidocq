@@ -344,8 +344,8 @@ impl Feed {
                 .filter(|parts| !parts.is_empty())
                 .unwrap_or_else(|| vec![value]);
             let names = instagram_names(value, &parts);
-            // shortcut: a post whose data leaves out its tags or its poster is skipped, trust
-            // the tagged list itself if Instagram stops sending them there.
+            // The page also loads posts that have nothing to do with the profile, and only the
+            // tags tell them apart. So a post whose data leaves them out can't be recognized.
             if self.tagged && !names.iter().any(|name| name.eq_ignore_ascii_case(profile)) {
                 return;
             }
@@ -522,7 +522,7 @@ pub fn sign_in(
 }
 
 /// `page` is the profile, or with `tagged` its list of posts from others.
-/// shortcut: `tagged` is only for Instagram, add TikTok if it ever shows such a list.
+/// `tagged` is only for Instagram, because TikTok shows no such list.
 #[allow(clippy::too_many_arguments)]
 pub fn save(
     site: Site,

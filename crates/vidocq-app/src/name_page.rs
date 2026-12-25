@@ -105,6 +105,19 @@ const NOT_NAMES: [&str; 47] = [
     "results",
 ];
 
+/// Small words inside a name, such as "Maria de la Cruz".
+const PARTICLES: [&str; 26] = [
+    "al", "bin", "bint", "da", "das", "de", "del", "della", "den", "der", "di", "do", "dos", "du",
+    "el", "ibn", "la", "las", "le", "los", "ten", "ter", "van", "von", "y", "zu",
+];
+
+/// Words that show that a list of names is over, such as "in New York".
+const TEXT: [&str; 34] = [
+    "a", "at", "been", "by", "for", "from", "had", "has", "have", "he", "her", "his", "in", "it",
+    "near", "not", "on", "other", "others", "she", "that", "their", "they", "this", "was", "we",
+    "went", "were", "when", "where", "who", "whose", "you", "your",
+];
+
 fn name_word(word: &str) -> bool {
     word.starts_with(char::is_alphabetic)
         && word
@@ -117,14 +130,19 @@ pub fn like_a_person(name: &str) -> bool {
     name.split_whitespace().count() >= 2 && name.split_whitespace().all(name_word)
 }
 
-/// The names in a list such as "Maria Khan, 34, and Mary A. Smith. Lives in Boston".
+/// The names in a list such as "Maria Khan, 34, and Mary A. Smith. Lives in Boston". Names in
+/// small letters count too. Only the end of a name in capitals is seen by its capitals.
 fn listed(text: &str) -> Vec<String> {
+    let small = |word: &str| !word.starts_with(char::is_uppercase);
+    let particle = |word: &str| PARTICLES.contains(&word.to_lowercase().as_str());
     let mut names = Vec::new();
     let mut run: Vec<&str> = Vec::new();
     // Whether the name of this entry is over, and only an age or the like can follow.
     let mut over = false;
     let mut close = |run: &mut Vec<&str>| {
-        if matches!(run.len(), 2 | 3) {
+        // A longer run is text and not a name. "Le" can be a whole surname.
+        let main = run.iter().filter(|word| !particle(word)).count();
+        if run.len() >= 2 && (1..=4).contains(&main) {
             names.push(run.join(" "));
         }
         run.clear();
@@ -139,11 +157,14 @@ fn listed(text: &str) -> Vec<String> {
             close(&mut run);
             over = false;
         }
+        let whole = run.len() >= 2 && run.last().is_some_and(|word| !small(word));
+        let ordinary =
+            small(bare) && !particle(bare) && (over || whole || TEXT.contains(&lower.as_str()));
         if NOT_NAMES.contains(&lower.as_str()) {
             over = !run.is_empty();
         } else if bare.contains(|letter: char| letter.is_ascii_digit()) {
             over = true;
-        } else if name_word(bare) && bare.starts_with(char::is_uppercase) && !word.ends_with(':') {
+        } else if name_word(bare) && !joins && !ordinary && !word.ends_with(':') {
             if !over {
                 run.push(bare);
             }
@@ -166,7 +187,7 @@ fn listed(text: &str) -> Vec<String> {
 }
 
 /// Other names that people-finder pages show next to words such as "Related to".
-// shortcut: capitals decide what a name is, so "New York" in such a list counts and "Maria de la Cruz" doesn't, use a list of places and particles if that bothers people
+/// A place such as "New York" in such a list is shown too: many places are also names of people.
 fn related(texts: &[&str], own_name: &str) -> Vec<String> {
     let own = Person::read(own_name, "").ok();
     let mut seen = HashSet::new();
@@ -190,7 +211,6 @@ fn related(texts: &[&str], own_name: &str) -> Vec<String> {
     names.retain(|name| {
         !own.as_ref().is_some_and(|own| own.named_in(name)) && seen.insert(name.to_lowercase())
     });
-    names.truncate(30);
     names
 }
 
@@ -247,8 +267,8 @@ impl Person {
                 ),
                 format!("\"{name}\" (\"dean's list\" OR \"honour roll\" OR \"honor roll\")"),
             ];
-            // shortcut: a school question of 200 bytes or more is not asked, shorten it if real names get that long
-            queries.extend(more.into_iter().filter(|query| query.len() < 200));
+            // The user wants every school question to stay under 200 characters.
+            queries.extend(more.into_iter().filter(|query| query.chars().count() < 200));
         }
         queries
     }
@@ -763,7 +783,7 @@ mod tests {
         long.school = format!("{}edu", "a.".repeat(48));
         let queries = long.queries();
         assert!(queries.len() > 2 && queries.len() <= 5);
-        assert!(queries[2..].iter().all(|query| query.len() < 200));
+        assert!(queries[2..].iter().all(|query| query.chars().count() < 200));
     }
 
     #[test]
@@ -805,7 +825,7 @@ mod tests {
             ),
             (
                 "Also known as Zoya R. Khan, Zoya Miller. Family Members: Tom A. Miller Jr. • Sam Lee",
-                &["Zoya Miller", "Sam Lee"],
+                &["Zoya Miller", "Tom A Miller Jr", "Sam Lee"],
             ),
             (
                 "Family members of Zoya Khan include Maria Khan (Age 60), Ahmed Khan Age 30 … View Profile",
@@ -820,11 +840,38 @@ mod tests {
                 "Related to Maria Khan lives in New York, New Jersey",
                 &["Maria Khan"],
             ),
-            // One word, four words, and small letters are no names.
+            // Small letters are names too. One word and five words are none.
             (
-                "Related to: Maria, One Two Three Four, Sam Lee, maria khan",
-                &["Sam Lee"],
+                "Related to: Maria, Ana Maria Ruiz Soto, One Two Three Four Five, Sam Lee, maria khan",
+                &["Ana Maria Ruiz Soto", "Sam Lee", "maria khan"],
             ),
+            (
+                "Related to: Maria de la Cruz, Ludwig van Beethoven, juan de la rosa and De La Cruz Ana",
+                &[
+                    "Maria de la Cruz",
+                    "Ludwig van Beethoven",
+                    "juan de la rosa",
+                    "De La Cruz Ana",
+                ],
+            ),
+            (
+                "relatives: maria khan, 61, sam lee lives in new york, new jersey",
+                &["maria khan", "sam lee"],
+            ),
+            (
+                "aka maria khan who went to school, ann lee",
+                &["maria khan"],
+            ),
+            (
+                "Related to Maria Khan moved to Boston, Ann Lee",
+                &["Maria Khan"],
+            ),
+            (
+                "Related to Maria de la Cruz moved to Boston",
+                &["Maria de la Cruz"],
+            ),
+            // Places can't be told from names.
+            ("Related to: Sam Lee, New York", &["Sam Lee", "New York"]),
             ("Related to People Search. View Profile", &[]),
             ("Unrelated to Maria Khan. Born in Osaka Maria Khan", &[]),
             ("Maria Khan and Zoya Khan went to school", &[]),
@@ -838,7 +885,7 @@ mod tests {
     }
 
     #[test]
-    fn related_names_are_listed_once_and_capped() {
+    fn related_names_are_listed_once_and_all_of_them() {
         let texts = ["Related to: Sam Lee, MARIA KHAN", "AKA Maria Khan, Ann Lee"];
         assert_eq!(
             related(&texts, "Zoya Khan"),
@@ -848,7 +895,7 @@ mod tests {
             .map(|n| format!("Sam L{}", "e".repeat(n)))
             .collect();
         let text = format!("Relatives: {}", many.join(", "));
-        assert_eq!(related(&[&text], "Zoya Khan"), many[..30]);
+        assert_eq!(related(&[&text], "Zoya Khan"), many);
     }
 
     #[test]

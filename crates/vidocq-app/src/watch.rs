@@ -8,11 +8,6 @@ use serde::{Deserialize, Serialize};
 use crate::{app_log, changes::Change, media};
 
 const FILE: &str = "watch.json";
-/// The file is written after every check and the whole feed is drawn at once, so it must stay
-/// small. Older changes are still in the saved searches under History.
-/// shortcut: "No changes." lines count too, so many quiet checks push out older changes; keep
-/// those lines only for the latest check when that bothers somebody.
-pub const FEED_MOST: usize = 200;
 
 pub const NO_CHANGES: &str = "No changes.";
 const NOTHING_BEFORE: &str = "First check. Changes show up from the next one.";
@@ -45,7 +40,7 @@ pub struct Line {
 #[serde(default)]
 pub struct Watch {
     pub items: Vec<Item>,
-    /// The oldest first.
+    /// Everything that was ever noticed, the oldest first.
     pub feed: Vec<Line>,
 }
 
@@ -112,8 +107,6 @@ impl Watch {
 
     pub fn append(&mut self, lines: Vec<Line>) {
         self.feed.extend(lines);
-        let extra = self.feed.len().saturating_sub(FEED_MOST);
-        self.feed.drain(..extra);
     }
 }
 
@@ -254,17 +247,14 @@ mod tests {
     }
 
     #[test]
-    fn the_feed_keeps_the_newest_lines() {
+    fn quiet_checks_never_push_out_a_change() {
         let mut watch = Watch::default();
-        let texts = |range: std::ops::Range<usize>| -> Vec<_> {
-            range.map(|number| change(&number.to_string())).collect()
-        };
-        watch.append(lines(AT, "fixture", Some(&texts(0..150))));
-        assert_eq!(watch.feed.len(), 150);
-        watch.append(lines(AT, "fixture", Some(&texts(150..250))));
-        assert_eq!(watch.feed.len(), 200);
-        assert_eq!(watch.feed[0].text, "50");
-        assert_eq!(watch.feed[199].text, "249");
+        watch.append(lines(AT, "fixture", Some(&[change("Bio changed")])));
+        for _ in 0..500 {
+            watch.append(lines(AT, "fixture", Some(&[])));
+        }
+        assert_eq!(watch.feed.len(), 501);
+        assert_eq!(watch.feed[0].text, "Bio changed");
     }
 
     #[test]

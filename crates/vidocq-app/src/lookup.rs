@@ -13,7 +13,7 @@ use crate::{
     history::{self, Kind, Lookup},
     library, name_page, people, phone_lookup, report,
     search_box::{self, Glance},
-    sources::Listing,
+    sources::{Listing, Owner},
     web::{self, Findings, Hit},
 };
 
@@ -40,7 +40,8 @@ pub trait Report: Clone + Default + Serialize + DeserializeOwned {
     /// Further sentences for a report page.
     fn remarks(&self) -> Vec<String>;
     /// The address this has in common with a saved lookup of the other kind.
-    fn shared_with(&self, other: &Lookup) -> Option<Shared>;
+    /// `note` is what the user wrote about this one.
+    fn shared_with(&self, note: &str, other: &Lookup) -> Option<Shared>;
 }
 
 /// "number" or "address", for sentences.
@@ -102,36 +103,72 @@ fn mentions(database: &Connection, report: &impl Report) -> Result<Vec<Mention>,
     Ok(found)
 }
 
-/// Where a phone lookup shows an address that was looked up too.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Where a phone lookup shows an address that was looked up too, or the other way round.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Shared {
-    /// Names and web pages that the address stands next to.
+    /// Names, web pages and notes that show it.
     seen: Vec<String>,
     /// Other towns have streets with the same name.
     town: bool,
 }
 
-/// shortcut: only names and web previews that were saved with the number are compared, not
-/// whole pages, read the pages if too many addresses are missed.
-pub fn shared(phone: &phone_lookup::Report, address: &address_lookup::Report) -> Option<Shared> {
-    let mut found = Shared {
-        seen: Vec::new(),
-        town: false,
-    };
+impl Shared {
+    fn add(&mut self, place: String, town: bool) {
+        if !self.seen.contains(&place) {
+            self.seen.push(place);
+        }
+        self.town |= town;
+    }
+}
+
+/// Compares everything that was saved with both. Whole web pages are never saved, only their
+/// titles, previews and links.
+pub fn shared(
+    phone: &phone_lookup::Report,
+    phone_note: &str,
+    address: &address_lookup::Report,
+    address_note: &str,
+) -> Option<Shared> {
+    let mut found = Shared::default();
+    let place = &address.place;
+    let named = |owner: &Owner| format!("{} on {}", owner.name, owner.source);
     for owner in &phone.listing.owners {
-        if address.place.shown_in(&owner.about) {
-            found
-                .seen
-                .push(format!("{} on {}", owner.name, owner.source));
-            found.town |= address.place.in_town(&owner.about);
+        let about = format!("{}, {}", owner.name, owner.about);
+        if place.shown_in(&owner.name) || place.shown_in(&owner.about) {
+            found.add(named(owner), place.in_town(&about));
         }
     }
-    // The other pages may be about something else than this number.
-    for hit in phone.listing.web.iter().filter(|hit| hit.exact) {
-        if address.shown_on(hit) {
-            found.seen.push(hit.title.clone());
-            found.town |= address.comes_first(hit);
+    if place.shown_in(phone_note) {
+        found.add("your note on the number".into(), place.in_town(phone_note));
+    }
+    // A damaged copy can be without its number.
+    let known = !phone.facts.number.is_empty();
+    // What was saved with the address is about that town already.
+    if known {
+        if phone.mentioned_in(&place.phone) {
+            found.add("the map, as the phone number there".into(), true);
         }
+        for owner in &address.listing.owners {
+            if phone.mentioned_in(&owner.name) || phone.mentioned_in(&owner.about) {
+                found.add(named(owner), true);
+            }
+        }
+        if phone.mentioned_in(address_note) {
+            found.add("your note on the address".into(), true);
+        }
+    }
+    let by_number = phone.listing.web.iter().filter(|hit| address.shown_on(hit));
+    let by_address = address.listing.web.iter();
+    let by_address = by_address.filter(|hit| known && phone.shown_on(hit));
+    let mut hits: Vec<_> = by_number.chain(by_address).collect();
+    hits.sort_by_key(|hit| !hit.exact);
+    for hit in hits {
+        let unsure = if hit.exact {
+            ""
+        } else {
+            " (maybe about something else)"
+        };
+        found.add(format!("{}{unsure}", hit.title), address.comes_first(hit));
     }
     (!found.seen.is_empty()).then_some(found)
 }
@@ -151,12 +188,13 @@ fn hints<R: Report>(database: &Connection, report: &R) -> Result<Vec<Hint>, Stri
         Kind::Phone => Kind::Address,
         Kind::Address => Kind::Phone,
     };
+    let note = saved(database, R::KIND, report.name())?.map_or_else(String::new, |own| own.note);
     let mut found: Vec<_> = history::lookups(database, other)
         .map_err(|error| error.to_string())?
         .into_iter()
         .filter_map(|lookup| {
             Some(Hint {
-                shared: report.shared_with(&lookup)?,
+                shared: report.shared_with(&note, &lookup)?,
                 lookup: lookup.id,
                 name: lookup.name,
                 created: lookup.created,
@@ -653,8 +691,9 @@ impl<R: Report> Card<R> {
         let (Some(database), Some(report)) = (database, &self.report) else {
             return None;
         };
-        // shortcut: every saved change, a typed note too, reads all lookups of the other kind
-        // again, keep the addresses in a table of their own if thousands make this slow.
+        // Nothing is left out here. Every saved change, a typed note too, reads all lookups of
+        // the other kind again, because any of them can hold a new match. That costs time
+        // only with thousands of lookups.
         let now = Some(database.total_changes());
         if self.hints_at != now {
             self.hints_at = now;
@@ -670,7 +709,7 @@ impl<R: Report> Card<R> {
         ui.add_space(6.0);
         ui.strong(match R::KIND {
             Kind::Phone => "From your saved addresses",
-            Kind::Address => "Phone lookups that mention this address",
+            Kind::Address => "From your saved phone numbers",
         });
         ui.weak("Maybe the same place. Leads, not proof.");
         for hint in &self.hints {
@@ -684,13 +723,7 @@ impl<R: Report> Card<R> {
                     open = Some(hint.lookup);
                 }
             });
-            let seen = &hint.shared.seen;
-            let more = match seen.len() {
-                0..=3 => String::new(),
-                count => format!(" and {} more", count - 3),
-            };
-            let first = seen[..seen.len().min(3)].join(" · ");
-            ui.label(format!("The address is shown with: {first}{more}"));
+            ui.label(format!("Shown in: {}", hint.shared.seen.join(" · ")));
             if !hint.shared.town {
                 ui.weak("The town is not confirmed. Other towns can have the same street.");
             }
@@ -1002,7 +1035,7 @@ mod tests {
     }
 
     #[test]
-    fn only_web_pages_that_show_the_number_give_an_address() {
+    fn web_pages_that_may_be_about_something_else_come_last_and_say_so() {
         let mut number = number_at("");
         number.listing.web = vec![Hit {
             title: "Fixture page".into(),
@@ -1013,9 +1046,75 @@ mod tests {
             place: address_lookup::Place::typed("70 Example Street, Sampletown"),
             ..Default::default()
         };
-        assert_eq!(shared(&number, &address), None);
-        number.listing.web[0].exact = true;
-        assert_eq!(shared(&number, &address).unwrap().seen, ["Fixture page"]);
+        let seen = |number: &_| shared(number, "", &address, "").unwrap().seen;
+        let unsure = "Fixture page (maybe about something else)";
+        assert_eq!(seen(&number), [unsure]);
+        let sure = Hit {
+            title: "Sure page".into(),
+            exact: true,
+            ..number.listing.web[0].clone()
+        };
+        number.listing.web.push(sure);
+        assert_eq!(seen(&number), ["Sure page", unsure]);
+    }
+
+    #[test]
+    fn notes_and_what_was_saved_with_the_address_are_compared_too() {
+        let folder = tempfile::tempdir().unwrap();
+        let database = history::open(&folder.path().join("history.sqlite")).unwrap();
+        let lookup = saved_address(&database, "70 Example Street, Sampletown", "Sampletown");
+        let (phone, number) = keep(&database, number_at("")).unwrap();
+        let mut address: address_lookup::Report = read(&lookup).unwrap();
+        assert!(hints(&database, &number).unwrap().is_empty());
+
+        let note = |kind, id, text| history::set_lookup_note(&database, kind, id, text).unwrap();
+        // Both pages show the same, whichever of the two has the note.
+        let both = |address: &address_lookup::Report| {
+            let there = hints(&database, &number).unwrap().remove(0).shared;
+            let back = hints(&database, address).unwrap().remove(0).shared;
+            assert_eq!(there, back);
+            there
+        };
+        note(Kind::Phone, phone.id, "lives at 70 Example St");
+        let found = both(&address);
+        assert_eq!(found.seen, ["your note on the number"]);
+        assert!(!found.town);
+        note(Kind::Phone, phone.id, "");
+        note(Kind::Address, lookup.id, "call 202-555-0100");
+        let found = both(&address);
+        assert_eq!(found.seen, ["your note on the address"]);
+        assert!(found.town);
+        note(Kind::Address, lookup.id, "");
+
+        address.place.phone = "+1 202 555 0100".into();
+        address.listing.owners = vec![Owner {
+            name: "Fixture Shop".into(),
+            about: "Phone (202) 555-0100".into(),
+            source: "Fixture register".into(),
+            ..Owner::default()
+        }];
+        address.listing.web = vec![Hit {
+            title: "Fixture list".into(),
+            text: "202.555.0100".into(),
+            exact: true,
+            ..Hit::default()
+        }];
+        // What a source says is only taken over when it answered.
+        address.listing.asked = [crate::sources::STREET_MAP, web::Engine::Bing.name()]
+            .map(str::to_owned)
+            .into();
+        let (_, address) = keep(&database, address).unwrap();
+        assert_eq!(
+            both(&address).seen,
+            [
+                "the map, as the phone number there",
+                "Fixture Shop on Fixture register",
+                "Fixture list"
+            ]
+        );
+        // A damaged copy without a number matches nothing.
+        let empty = phone_lookup::Report::default();
+        assert_eq!(shared(&empty, "", &address, "202 555 0100"), None);
     }
 
     #[test]

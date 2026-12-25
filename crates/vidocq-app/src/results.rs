@@ -1550,8 +1550,8 @@ pub fn saved(database: &Connection, id: i64) -> Result<Option<Saved>, String> {
     }
 }
 
-/// What an earlier run is compared with: its rows and checks. For a person it is each
-/// account's latest real answer, so one failed check doesn't hide a later change.
+/// What an earlier run is compared with: its rows and checks, with each account's latest real
+/// answer, so one failed check doesn't hide a later change.
 #[allow(clippy::type_complexity)]
 fn earlier(
     database: &Connection,
@@ -1563,7 +1563,7 @@ fn earlier(
         return Ok(None);
     };
     let Some(person) = person else {
-        return saved(database, previous);
+        return latest_answers(database, previous);
     };
     let searches = history::person_searches(database, person).map_err(|error| error.to_string())?;
     let mut runs = Vec::new();
@@ -1604,6 +1604,47 @@ fn earlier(
             .filter(|check| !settled.contains(&investigation::account_key(check)))
             .cloned(),
     );
+    Ok(Some((rows, checks)))
+}
+
+/// A saved search in which accounts without an answer have the one from the searches it repeats.
+#[allow(clippy::type_complexity)]
+fn latest_answers(
+    database: &Connection,
+    mut id: i64,
+) -> Result<Option<(Vec<Value>, Vec<Value>)>, String> {
+    let Some((mut rows, mut checks)) = saved(database, id)? else {
+        return Ok(None);
+    };
+    let answered = |checks: &[Value]| -> BTreeSet<_> {
+        let real = checks
+            .iter()
+            .filter(|check| !investigation::unanswered(check));
+        real.map(investigation::account_key).collect()
+    };
+    let settled = answered(&checks);
+    let mut waiting: BTreeSet<_> = checks.iter().map(investigation::account_key).collect();
+    waiting.retain(|key| !settled.contains(key));
+    while !waiting.is_empty() {
+        let place = history::place(database, id).map_err(|error| error.to_string())?;
+        // Always an older one, so this ends even in a damaged history.
+        let older = place.and_then(|place| place.previous);
+        let Some(older) = older.filter(|older| *older < id) else {
+            break;
+        };
+        let Some((old_rows, old_checks)) = saved(database, older)? else {
+            break;
+        };
+        let mut now = answered(&old_checks);
+        now.retain(|key| waiting.remove(key));
+        let of_row = |row: &Value| now.contains(&investigation::account_key(&row["profile"]));
+        let of_check = |check: &Value| now.contains(&investigation::account_key(check));
+        rows.retain(|row| !of_row(row));
+        checks.retain(|check| !of_check(check));
+        rows.extend(old_rows.into_iter().filter(of_row));
+        checks.extend(old_checks.into_iter().filter(of_check));
+        id = older;
+    }
     Ok(Some((rows, checks)))
 }
 
@@ -1830,20 +1871,23 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_check_does_not_hide_a_later_change_of_a_person() {
+    fn failed_checks_do_not_hide_a_later_change() {
         let temp = tempfile::tempdir().unwrap();
         let database = history::open(&temp.path().join("history.sqlite")).unwrap();
         let person = history::add_person(&database, "Fixture Person").unwrap();
-        let filed = Filed {
-            case: None,
-            person: Some(person),
-        };
+        for person in [Some(person), None] {
+            failed_checks_hide_nothing(&database, Filed { case: None, person });
+        }
+    }
+
+    fn failed_checks_hide_nothing(database: &Connection, filed: Filed) {
         let mut panel = ResultsPanel::default();
         let mut previous = None;
-        for outcome in ["match", "blocked", "not_found", "not_found"] {
+        let mut searches = Vec::new();
+        for outcome in ["match", "blocked", "blocked", "not_found", "not_found"] {
             panel
                 .show_new(
-                    Some(&database),
+                    Some(database),
                     "Fixture Person",
                     output(outcome),
                     previous,
@@ -1851,13 +1895,12 @@ mod tests {
                 )
                 .unwrap();
             previous = panel.record();
+            searches.extend(previous);
         }
-        let searches = history::person_searches(&database, person).unwrap();
         let kinds: Vec<_> = searches
             .iter()
-            .rev()
-            .map(|(id, _)| {
-                changes_in(&database, *id)
+            .map(|id| {
+                changes_in(database, *id)
                     .unwrap()
                     .map(|changes| changes.iter().map(|change| change.kind).collect::<Vec<_>>())
             })
@@ -1866,6 +1909,7 @@ mod tests {
             kinds,
             [
                 None,
+                Some(vec![Kind::Unknown]),
                 Some(vec![Kind::Unknown]),
                 Some(vec![Kind::Gone]),
                 Some(vec![])

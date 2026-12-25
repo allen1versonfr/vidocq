@@ -195,16 +195,18 @@ pub fn matches(root: &Path) -> Vec<Group> {
         entries.map(|entry| entry.path())
     };
     let mut same: Vec<Vec<Manifest>> = Vec::new();
-    // shortcut: only equal looks match and each picture is compared with all others,
-    // use picture::same_look when copies are missed and an index beyond some 10,000 pictures.
+    // Each picture is compared with all others, because looks that are only close have no order
+    // to search in. Beyond some 10,000 pictures that takes a while, but nothing is left out.
     for manifest in folders(root)
         .flat_map(|platform| folders(&platform))
         .filter_map(|account| saved(&account))
     {
         // One picture can tie two groups together: one by its file, the other by its look.
-        let (tied, mut rest): (Vec<_>, Vec<_>) = same
-            .into_iter()
-            .partition(|group| group.iter().any(|other| other.same_picture(&manifest)));
+        let (tied, mut rest): (Vec<_>, Vec<_>) = same.into_iter().partition(|group| {
+            group.iter().any(|other| {
+                other.same_picture(&manifest) || picture::same_look(&other.look, &manifest.look)
+            })
+        });
         rest.push(tied.into_iter().flatten().chain([manifest]).collect());
         same = rest;
     }
@@ -250,7 +252,11 @@ pub struct Loaded {
     pub ending: &'static str,
 }
 
-/// Returns false when the same picture is already there.
+fn pixels(bytes: &[u8]) -> u64 {
+    picture::decode(bytes).map_or(0, |one| u64::from(one.width()) * u64::from(one.height()))
+}
+
+/// Returns false when the same picture is already there, at least as large.
 fn store(root: &Path, wanted: &Wanted, loaded: &Loaded) -> Result<bool, String> {
     let folder = folder(root, &wanted.platform, &wanted.username);
     let manifest = Manifest {
@@ -263,8 +269,15 @@ fn store(root: &Path, wanted: &Wanted, loaded: &Loaded) -> Result<bool, String> 
         sha256: format!("{:x}", Sha256::digest(&loaded.bytes)),
         look: picture::look(&loaded.bytes).unwrap_or_default(),
     };
-    if saved(&folder).is_some_and(|old| old.same_picture(&manifest)) {
-        return Ok(false);
+    if let Some(old) = saved(&folder)
+        && old.same_picture(&manifest)
+    {
+        let larger = old.sha256 != manifest.sha256
+            && std::fs::read(folder.join(&old.file))
+                .is_ok_and(|bytes| pixels(&loaded.bytes) > pixels(&bytes));
+        if !larger {
+            return Ok(false);
+        }
     }
     std::fs::create_dir_all(&folder)
         .map_err(|error| format!("The folder could not be made ({error})"))?;
@@ -554,6 +567,38 @@ mod tests {
         std::fs::write(folder.join("profile.webp"), "damaged").unwrap();
         assert!(keep(&loaded(2, 200, ImageFormat::WebP)));
         assert!(!keep(&loaded(2, 200, ImageFormat::WebP)));
+    }
+
+    #[test]
+    fn a_larger_copy_replaces_a_small_one_but_not_the_other_way_round() {
+        let root = tempfile::tempdir().unwrap();
+        let keep = |picture: &Loaded| store(root.path(), &wanted_picture(), picture).unwrap();
+        let small = loaded(1, 180, ImageFormat::Png);
+        let large = loaded(1, 360, ImageFormat::Png);
+        assert_eq!(picture::look(&small.bytes), picture::look(&large.bytes));
+        assert!(keep(&small));
+        assert!(keep(&large));
+        assert!(!keep(&small));
+        let folder = folder(root.path(), "github", "fixture");
+        assert_eq!(
+            std::fs::read(folder.join("profile.png")).unwrap(),
+            large.bytes
+        );
+    }
+
+    #[test]
+    fn a_resized_copy_with_a_slightly_different_look_matches() {
+        let root = tempfile::tempdir().unwrap();
+        let look = picture::sample(1).0;
+        // One bit of the shape is different.
+        let last = u8::from_str_radix(&look[31..32], 16).unwrap() ^ 1;
+        let near = format!("{}{last:x}{}", &look[..31], &look[32..]);
+        assert_ne!(look, near);
+        keep(root.path(), "github", "one", "1", &look);
+        keep(root.path(), "gitlab", "two", "2", &near);
+        keep(root.path(), "reddit", "three", "3", &picture::sample(2).0);
+        let all = [("github", "one"), ("gitlab", "two")];
+        assert_eq!(matches(root.path()), [group(look.min(near).as_str(), &all)]);
     }
 
     #[test]

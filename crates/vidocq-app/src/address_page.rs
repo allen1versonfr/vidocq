@@ -89,9 +89,9 @@ impl lookup::Report for Report {
         remarks
     }
 
-    fn shared_with(&self, other: &Lookup) -> Option<Shared> {
+    fn shared_with(&self, note: &str, other: &Lookup) -> Option<Shared> {
         let phone: phone_lookup::Report = lookup::read(other).ok()?;
-        lookup::shared(&phone, self)
+        lookup::shared(&phone, &other.note, self, note)
     }
 }
 

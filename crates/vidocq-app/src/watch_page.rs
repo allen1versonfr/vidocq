@@ -6,7 +6,7 @@ use eframe::egui;
 
 use super::{
     clock,
-    watch::{Checked, Item, Round, Watch},
+    watch::{Checked, Item, Line, Round, Watch},
 };
 
 pub struct WatchPage {
@@ -20,6 +20,9 @@ pub struct WatchPage {
     /// What is wrong with the typed name, or with saving the list.
     problem: String,
 }
+
+/// Older checks are folded up, because everything that is open is drawn on every frame.
+const OPEN_CHECKS: usize = 20;
 
 /// How many names there are and when they were checked.
 fn headline(items: &[Item]) -> String {
@@ -216,19 +219,34 @@ impl WatchPage {
         if self.watch.feed.is_empty() {
             ui.label("Nothing here yet. Changes show up after a check.");
         }
-        for check in self.watch.feed.chunk_by(|a, b| a.at == b.at).rev() {
-            ui.group(|ui| {
-                ui.set_width(ui.available_width());
-                ui.weak(format!("Checked: {}", check[0].at));
-                for lines in check.chunk_by(|a, b| a.query == b.query) {
-                    ui.strong(&lines[0].query);
-                    for line in lines {
-                        ui.label(&line.text);
+        let checks: Vec<_> = self.watch.feed.chunk_by(|a, b| a.at == b.at).collect();
+        let (older, newest) = checks.split_at(checks.len().saturating_sub(OPEN_CHECKS));
+        for check in newest.iter().rev() {
+            show_check(ui, check);
+        }
+        if !older.is_empty() {
+            egui::CollapsingHeader::new(format!("Older checks ({})", older.len()))
+                .id_salt("older_checks")
+                .show(ui, |ui| {
+                    for check in older.iter().rev() {
+                        show_check(ui, check);
                     }
-                }
-            });
+                });
         }
     }
+}
+
+fn show_check(ui: &mut egui::Ui, check: &[Line]) {
+    ui.group(|ui| {
+        ui.set_width(ui.available_width());
+        ui.weak(format!("Checked: {}", check[0].at));
+        for lines in check.chunk_by(|a, b| a.query == b.query) {
+            ui.strong(&lines[0].query);
+            for line in lines {
+                ui.label(&line.text);
+            }
+        }
+    });
 }
 
 #[cfg(test)]
@@ -246,6 +264,10 @@ mod tests {
 
     /// Draws the page and returns every text with its place.
     fn draw(page: &mut WatchPage) -> Vec<(String, f32)> {
+        draw_in(page, 900.0)
+    }
+
+    fn draw_in(page: &mut WatchPage, height: f32) -> Vec<(String, f32)> {
         let ctx = egui::Context::default();
         let mut texts = Vec::new();
         // The first pass only measures.
@@ -253,7 +275,7 @@ mod tests {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(900.0, 900.0),
+                    egui::vec2(900.0, height),
                 )),
                 ..egui::RawInput::default()
             };
@@ -353,5 +375,19 @@ mod tests {
         place("Fictional problem");
         place(NO_CHANGES);
         assert!(place("Checked: 2026-01-02T03:04:05Z") < place("Checked: 2026-01-01T00:00:00Z"));
+    }
+
+    #[test]
+    fn older_checks_are_folded_up_and_not_lost() {
+        let mut page = WatchPage::new(None);
+        for number in 0..OPEN_CHECKS + 3 {
+            let at = format!("check {number}");
+            page.watch.append(lines(&at, "fixture", Some(&[])));
+        }
+        // Only what is in the window is drawn, so make it tall enough for all of them.
+        let texts = draw_in(&mut page, 9000.0);
+        let shown = |wanted: &str| texts.iter().any(|(text, _)| text == wanted);
+        assert!(shown("Older checks (3)"));
+        assert!(shown("Checked: check 3") && !shown("Checked: check 2"));
     }
 }

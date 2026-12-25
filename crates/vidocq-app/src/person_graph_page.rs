@@ -15,7 +15,6 @@ use crate::{
     results, sites,
 };
 
-const MOST: usize = 40;
 /// Between two rings, and at least between two accounts, before the picture is flattened.
 const GAP: f32 = 150.0;
 /// Windows are wide and labels are flat, so the rings are too. Labels still never overlap.
@@ -54,8 +53,6 @@ struct Graph {
     edges: Vec<Edge>,
     /// The nodes on each ring, from the middle outwards.
     rings: Vec<Vec<usize>>,
-    /// How many accounts there are, also those left out of the picture.
-    total: usize,
 }
 
 fn folded(account: &Value) -> (String, String) {
@@ -78,10 +75,7 @@ fn graph(rows: &[Value], members: &[Member]) -> Graph {
         .filter(|row| row["removed"] != true)
         .map(|row| (saved.contains(&folded(&row["profile"])), row))
         .collect();
-    let total = shown.len();
     shown.sort_by_key(|(in_person, _)| !in_person);
-    // shortcut: only 40 accounts are drawn, add zoom or a filter when people need more.
-    shown.truncate(MOST);
 
     let rows: Vec<Value> = shown.iter().map(|(_, row)| (*row).clone()).collect();
     let ties = leads::ties(&rows);
@@ -153,7 +147,6 @@ fn graph(rows: &[Value], members: &[Member]) -> Graph {
         nodes,
         edges,
         rings,
-        total,
     }
 }
 
@@ -250,13 +243,6 @@ impl View {
 
     fn show(&mut self, ui: &mut egui::Ui) -> Option<String> {
         ui.weak(format!("Accounts checked {}", self.checked));
-        if self.graph.total > self.graph.nodes.len() {
-            ui.label(format!(
-                "Showing {} of {} accounts.",
-                self.graph.nodes.len(),
-                self.graph.total
-            ));
-        }
         if self.graph.edges.is_empty() {
             ui.label(NO_LINKS);
         }
@@ -608,7 +594,6 @@ mod tests {
         assert_eq!(graph.edges.len(), 1);
         assert_eq!(graph.edges[0].why, "Same link as GitLab / two");
         assert_eq!(graph.nodes[0].clues, ["Same link as Lichess / three"]);
-        assert_eq!(graph.total, 3);
     }
 
     #[test]
@@ -628,15 +613,15 @@ mod tests {
     }
 
     #[test]
-    fn at_most_forty_accounts_are_drawn_and_the_persons_own_come_first() {
-        let rows: Vec<_> = (0..45)
+    fn every_account_is_drawn_and_the_persons_own_come_first() {
+        let rows: Vec<_> = (0..300)
             .map(|index| row("some forum", &format!("name{index}"), &[]))
             .collect();
-        let graph = graph(&rows, &[member("Some Forum", "name44")]);
-        assert_eq!((graph.nodes.len(), graph.total), (40, 45));
-        assert_eq!(graph.nodes[0].username, "name44");
+        let graph = graph(&rows, &[member("Some Forum", "name299")]);
+        assert_eq!(graph.nodes.len(), 300);
+        assert_eq!(graph.nodes[0].username, "name299");
         assert_eq!(graph.nodes[1].username, "name0");
-        assert_eq!(graph.nodes[39].username, "name38");
+        assert_eq!(graph.nodes[299].username, "name298");
 
         // Everybody has a place, and no two are too close for their labels.
         let mut places = graph.places((0.0, 0.0));
@@ -654,7 +639,6 @@ mod tests {
     fn no_accounts_give_an_empty_graph() {
         let graph = graph(&[], &[member("GitHub", "one")]);
         assert!(graph.nodes.is_empty() && graph.edges.is_empty() && graph.rings.is_empty());
-        assert_eq!(graph.total, 0);
     }
 
     #[test]

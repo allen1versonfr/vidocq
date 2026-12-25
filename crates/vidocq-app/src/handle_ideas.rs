@@ -85,6 +85,11 @@ fn tidy(name: &str, ideas: Vec<Idea>) -> Vec<Idea> {
 
 /// Likely usernames of somebody with this name, the most likely kinds first.
 pub fn ideas(name: &str) -> Vec<Idea> {
+    tidy(&words(name).join(" "), forms(name))
+}
+
+/// The same with doubles and names that are too short for a username.
+fn forms(name: &str) -> Vec<Idea> {
     let words = words(name);
     let [first, middle @ .., last] = words.as_slice() else {
         // One word is a username already.
@@ -122,12 +127,12 @@ pub fn ideas(name: &str) -> Vec<Idea> {
         );
         add(&[f, m, last], &["", "."], "both initials and last name");
     }
-    tidy(&words.join(" "), ideas)
+    ideas
 }
 
 /// Likely addresses of somebody with this name at a school, the most likely kinds first.
 /// `school_domain` is a plain domain such as "uic.edu"; anything else gives nothing.
-// shortcut: names under four letters ("bli" for Bo Li) are missing because `ideas` drops them, build the names here if short ones matter
+/// Addresses may be shorter than usernames, such as "bli" for Bo Li.
 pub fn email_ideas(name: &str, school_domain: &str) -> Vec<String> {
     let words = words(name);
     let [first, .., last] = words.as_slice() else {
@@ -141,8 +146,9 @@ pub fn email_ideas(name: &str, school_domain: &str) -> Vec<String> {
         first.clone(),
         last.clone(),
     ];
-    // Without doubles and at most `LIMIT` already.
-    let mut ideas = ideas(name);
+    let mut ideas = forms(name);
+    let mut seen = HashSet::new();
+    ideas.retain(|idea| seen.insert(idea.handle.clone()));
     ideas.sort_by_key(|idea| {
         let place = likely.iter().position(|handle| *handle == idea.handle);
         place.unwrap_or(likely.len())
@@ -343,6 +349,10 @@ mod tests {
         ]
         .map(|name| format!("{name}@uic.edu"));
         assert_eq!(email_ideas("Zoya Khan", "uic.edu"), expected);
+        let short = email_ideas("Bo Li", "uic.edu");
+        for address in ["bli@uic.edu", "bo@uic.edu", "li@uic.edu", "bol@uic.edu"] {
+            assert!(short.iter().any(|one| one == address), "{address}");
+        }
     }
 
     #[test]

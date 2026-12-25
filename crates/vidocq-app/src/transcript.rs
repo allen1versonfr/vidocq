@@ -104,26 +104,35 @@ pub struct Match {
 }
 
 fn search(lines: &[Line], pattern: &Regex) -> Vec<Match> {
+    // Captions break anywhere, also between a first and a last name, so search all lines as one.
+    let mut all = String::new();
+    // Where each line is in it.
+    let mut places = Vec::new();
+    for line in lines {
+        let start = all.len();
+        all.push_str(&line.text);
+        places.push(start..all.len());
+        all.push(' ');
+    }
+    let line_at = |at: usize| places.partition_point(|place| place.start <= at) - 1;
     let mut found = Vec::new();
-    for (index, line) in lines.iter().enumerate() {
-        // Captions break anywhere, also between a first and a last name.
-        // shortcut: words spread over three or more lines are missed, join all lines if needed.
-        let next = lines.get(index + 1).map_or("", |next| &next.text);
-        let both = format!("{} {next}", line.text);
-        let Some(words) = pattern.captures(&both).and_then(|found| found.get(1)) else {
-            continue;
-        };
-        if words.start() >= line.text.len() {
+    let mut last = None;
+    let mut from = 0;
+    while let Some(words) = pattern
+        .captures_at(&all, from)
+        .and_then(|found| found.get(1))
+    {
+        from = words.end();
+        let line = line_at(words.start());
+        // Each line is listed once.
+        if last.replace(line) == Some(line) {
             continue;
         }
-        let text = if words.end() > line.text.len() {
-            &both
-        } else {
-            &line.text
-        };
+        let start = places[line].start;
+        let text = &all[start..places[line_at(words.end() - 1)].end];
         found.push(Match {
-            seconds: line.seconds,
-            text: around(text, words.start()),
+            seconds: lines[line].seconds,
+            text: around(text, words.start() - start),
         });
     }
     found
@@ -402,6 +411,24 @@ mod tests {
         // Words of the second line alone belong to that line only.
         assert_eq!(find(&lines, "miller")[0].seconds, 3723);
         assert_eq!(find(&lines, "miller").len(), 1);
+    }
+
+    #[test]
+    fn words_can_be_split_over_many_lines() {
+        let lines = [
+            line(1, "it was Anna"),
+            line(2, "Maria"),
+            line(3, "Miller and Anna, Anna"),
+            line(4, "Anna"),
+        ];
+        let expected = Match {
+            seconds: 1,
+            text: "it was Anna Maria Miller and Anna, Anna".into(),
+        };
+        assert_eq!(find(&lines, "anna maria miller"), [expected]);
+        let seconds: Vec<_> = find(&lines, "anna").iter().map(|one| one.seconds).collect();
+        assert_eq!(seconds, [1, 3, 4]);
+        assert!(find(&[], "anna").is_empty());
     }
 
     #[test]
