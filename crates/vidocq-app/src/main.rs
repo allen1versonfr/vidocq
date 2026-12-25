@@ -40,6 +40,7 @@ mod leads;
 mod library;
 mod lookup;
 mod media;
+mod mentions_page;
 mod menu;
 mod name_page;
 mod native;
@@ -457,6 +458,7 @@ enum Page {
     Posts,
     Follows,
     Friends,
+    Mentions,
     Watch,
     Clips,
     VideoFrame,
@@ -550,6 +552,7 @@ struct App {
     posts: posts_page::PostsPage,
     follows: follows_page::FollowsPage,
     friends: friends_page::FriendsPage,
+    mentions: mentions_page::MentionsPage,
     watch: watch_page::WatchPage,
     clips: clips_page::ClipsPage,
     video_frame: video_frame_page::VideoFramePage,
@@ -630,6 +633,7 @@ impl App {
             posts: posts_page::PostsPage::new(logins.clone()),
             follows: follows_page::FollowsPage::new(logins),
             friends: friends_page::FriendsPage::default(),
+            mentions: mentions_page::MentionsPage::default(),
             watch: watch_page::WatchPage::new(data.clone()),
             clips: clips_page::ClipsPage::default(),
             video_frame: video_frame_page::VideoFramePage::default(),
@@ -1492,6 +1496,11 @@ impl App {
             Page::Follows => self.follows.show(ui, self.posts.busy()),
             Page::Friends => {
                 if let Some(name) = self.friends.show(ui) {
+                    self.search_for(ctx, name);
+                }
+            }
+            Page::Mentions => {
+                if let Some(name) = self.mentions.show(ui) {
                     self.search_for(ctx, name);
                 }
             }

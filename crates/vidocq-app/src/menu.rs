@@ -47,7 +47,7 @@ const EVERYDAY: [(&str, &[(Page, &str)]); 4] = [
 /// Pages few people need, with what each is for.
 type Extra = (Page, &'static str, &'static str);
 
-const MORE: [Extra; 9] = [
+const MORE: [Extra; 10] = [
     (
         Page::Watch,
         "Watch list",
@@ -62,6 +62,11 @@ const MORE: [Extra; 9] = [
         Page::Friends,
         "Friend edges",
         "Shows who follows each other, from the lists saved on the Following & followers page.",
+    ),
+    (
+        Page::Mentions,
+        "Mentions",
+        "Shows whom the saved posts of an Instagram or TikTok profile tag or mention.",
     ),
     (
         Page::Clips,

@@ -77,7 +77,8 @@ static LABELLED: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
-static MENTION: LazyLock<Regex> =
+/// "@name" in a text, but not the end of an email address.
+pub static MENTION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|[^\w@./-])@([A-Za-z0-9_][A-Za-z0-9_.]{1,29})").unwrap());
 static EMAIL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+").unwrap()

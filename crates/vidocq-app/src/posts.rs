@@ -5,18 +5,20 @@
 //! Private accounts are left out, even when the user may see them.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    clock,
+    clock, leads, media,
     photos::{self, File, Step, Summary},
+    sites,
     web::Window,
 };
 
@@ -82,10 +84,75 @@ struct Post {
     files: Vec<Vec<String>>,
 }
 
+/// The usernames that each post tags or mentions, by the post's ID.
+type Mentions = BTreeMap<String, BTreeSet<String>>;
+
+/// Whose posts are in a folder, and whom they name. It lies next to them.
+#[derive(Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct Manifest {
+    pub platform: String,
+    pub username: String,
+    /// Posts that name nobody are left out.
+    #[serde(default)]
+    mentions: Mentions,
+}
+
+impl Manifest {
+    /// Folders from before Vidocq saved mentions have no manifest, only their name.
+    pub fn load(folder: &Path) -> Result<Self, String> {
+        match std::fs::read(folder.join(media::MANIFEST)) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| {
+                "The list of mentions in this folder is damaged. Save the posts again to make a new one.".into()
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let name = folder.file_name().unwrap_or_default().to_string_lossy();
+                let (site, username) = name
+                    .split_once(" - ")
+                    .and_then(|(site, username)| Some((Site::find(site)?, username)))
+                    .ok_or("There are no saved posts of a profile here. Choose the folder with a name like \"Instagram - username\".")?;
+                Ok(Self {
+                    platform: site.name().to_lowercase(),
+                    username: username.to_owned(),
+                    ..Self::default()
+                })
+            }
+            Err(error) => Err(format!("The list of mentions could not be read ({error})")),
+        }
+    }
+
+    /// Adds to what earlier runs found, because a run can end before the older posts.
+    fn save(site: Site, profile: &str, mentions: Mentions, folder: &Path) -> Result<(), String> {
+        let mut manifest = Self::load(folder).unwrap_or_default();
+        manifest.platform = site.name().to_lowercase();
+        manifest.username = profile.to_lowercase();
+        for (post, names) in mentions {
+            manifest.mentions.entry(post).or_default().extend(names);
+        }
+        let text = serde_json::to_vec_pretty(&manifest).map_err(|error| error.to_string())?;
+        media::write(folder, media::MANIFEST, &text)
+            .map_err(|error| format!("The posts are saved, but not whom they mention. {error}"))
+    }
+
+    /// Every account with the number of posts that name it, the most named first.
+    pub fn accounts(&self) -> Vec<(String, usize)> {
+        let mut counts: BTreeMap<&String, usize> = BTreeMap::new();
+        for name in self.mentions.values().flatten() {
+            *counts.entry(name).or_default() += 1;
+        }
+        let mut accounts: Vec<_> = counts
+            .into_iter()
+            .map(|(name, count)| (name.clone(), count))
+            .collect();
+        accounts.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+        accounts
+    }
+}
+
 #[derive(Default)]
 struct Feed {
     posts: Vec<Post>,
     seen: HashSet<String>,
+    mentions: Mentions,
     private: bool,
     /// What the site said last about whether there are more posts.
     more: bool,
@@ -132,6 +199,35 @@ pub fn instagram_file(media: &Value) -> Vec<String> {
         .collect()
 }
 
+fn items(value: &Value) -> impl Iterator<Item = &Value> {
+    value.as_array().into_iter().flatten()
+}
+
+/// Whom an Instagram post tags, in the newer or the older format, and who made it together
+/// with the profile. Posts of others in the profile's own list are such shared ones.
+fn instagram_names<'a>(post: &'a Value, parts: &[&'a Value]) -> Vec<&'a str> {
+    let mut users = vec![&post["user"], &post["owner"]];
+    users.extend(items(&post["coauthor_producers"]));
+    for part in std::iter::once(&post).chain(parts) {
+        users.extend(items(&part["usertags"]["in"]).map(|tag| &tag["user"]));
+        let older = items(&part["edge_media_to_tagged_user"]["edges"]);
+        users.extend(older.map(|edge| &edge["node"]["user"]));
+    }
+    users
+        .into_iter()
+        .map(|user| text(user, "username"))
+        .collect()
+}
+
+/// Whom the caption of a TikTok post mentions, from its text and from the site's own list.
+fn tiktok_names(post: &Value) -> Vec<&str> {
+    let written = leads::MENTION
+        .captures_iter(text(post, "desc"))
+        .filter_map(|found| Some(found.get(1)?.as_str().trim_end_matches('.')));
+    let listed = items(&post["textExtra"]).map(|part| text(part, "userUniqueId"));
+    written.chain(listed).collect()
+}
+
 /// The JSON texts in one answer of the site. It may hold several, one after another.
 pub fn values(answer: &str) -> impl Iterator<Item = Value> {
     let answer = answer.trim_start();
@@ -150,6 +246,22 @@ impl Feed {
                 time,
                 files,
             });
+        }
+    }
+
+    /// Notes whom a post names, except the profile itself. Only for posts that were added.
+    fn credit(&mut self, site: Site, profile: &str, id: &str, names: Vec<&str>) {
+        let listed = sites::find(site.name()).expect("both sites are in the site list");
+        let names: BTreeSet<_> = names
+            .into_iter()
+            .filter(|name| listed.valid(name) && !name.eq_ignore_ascii_case(profile))
+            .map(str::to_lowercase)
+            .collect();
+        if !names.is_empty() && self.seen.contains(id) {
+            self.mentions
+                .entry(id.to_owned())
+                .or_default()
+                .extend(names);
         }
     }
 
@@ -205,6 +317,7 @@ impl Feed {
                 .or(older)
                 .filter(|parts| !parts.is_empty())
                 .unwrap_or_else(|| vec![value]);
+            let names = instagram_names(value, &parts);
             let time = [&value["taken_at"], &value["taken_at_timestamp"]]
                 .into_iter()
                 .map(number)
@@ -214,6 +327,7 @@ impl Feed {
                 time.unwrap_or(0),
                 parts.into_iter().map(instagram_file).collect(),
             );
+            self.credit(Site::Instagram, profile, id, names);
             return;
         }
         if ours && let Some(more) = value["page_info"]["has_next_page"].as_bool() {
@@ -281,7 +395,9 @@ impl Feed {
                 vec![all.filter(|url| !url.is_empty()).collect()]
             }
         };
-        self.add(text(value, "id"), number(&value["createTime"]), files);
+        let id = text(value, "id");
+        self.add(id, number(&value["createTime"]), files);
+        self.credit(Site::TikTok, profile, id, tiktok_names(value));
     }
 
     /// Every file with its name, the newest first.
@@ -448,6 +564,7 @@ fn collect(
         held_back: !stopped && feed.more,
         ..Summary::default()
     };
+    let mentions = std::mem::take(&mut feed.mentions);
     let files = feed.files();
     if files.is_empty() {
         return Ok(summary);
@@ -469,6 +586,9 @@ fn collect(
         folder,
         &summary,
     )?;
+    if summary.new + summary.already > 0 {
+        Manifest::save(site, profile, mentions, folder)?;
+    }
     Ok(summary)
 }
 
@@ -565,6 +685,121 @@ mod tests {
         assert_eq!(ids, ["1", "4"]);
         assert_eq!(feed.posts[0].files, [["https://x/v", "https://x/w"]]);
         assert_eq!(feed.posts[1].files.len(), 2);
+    }
+
+    fn mentions(site: Site, answer: &Value) -> Vec<(String, Vec<String>)> {
+        let found = feed(site, answer).mentions.into_iter();
+        found
+            .map(|(id, names)| (id, names.into_iter().collect()))
+            .collect()
+    }
+
+    #[test]
+    fn instagram_tags_and_shared_posts_are_read() {
+        let user = |name: &str| json!({"user": {"username": name}});
+        let post = |code: &str, owner: &str, mut rest: Value| {
+            rest["code"] = json!(code);
+            rest["display_url"] = json!("https://x/a");
+            rest["user"] = json!({"username": owner});
+            rest
+        };
+        let answer = json!({"user_timeline": [
+            post("new", "fixture", json!({
+                "usertags": {"in": [user("Zoe"), user("FIXTURE"), user(""), user("two words"), {}]},
+                "coauthor_producers": [{"username": "adam"}],
+                "carousel_media": [
+                    {"display_url": "https://x/1", "usertags": {"in": [user("zoe"), user("part.one")]}},
+                    {"display_url": "https://x/2", "usertags": null}]})),
+            post("old", "fixture", json!({
+                "edge_media_to_tagged_user": {"edges": [{"node": user("Older")}]}})),
+            post("shared", "Friend", json!({})),
+            post("plain", "fixture", json!({"usertags": "odd", "coauthor_producers": 1}))],
+            "suggested": [post("ad", "stranger", json!({"usertags": {"in": [user("nobody")]}}))]});
+        let of = |id: &str, names: &[&str]| {
+            (
+                id.to_owned(),
+                names.iter().map(|name| (*name).to_owned()).collect(),
+            )
+        };
+        assert_eq!(
+            mentions(Site::Instagram, &answer),
+            [
+                of("new", &["adam", "part.one", "zoe"]),
+                of("old", &["older"]),
+                of("shared", &["friend"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn tiktok_captions_are_read() {
+        let names = |caption: Value, extra: Value| {
+            let answer = json!({"id": "1", "createTime": 1, "author": {"uniqueId": "fixture"},
+                "video": {"playAddr": "https://x/v"}, "desc": caption, "textExtra": extra});
+            let found = mentions(Site::TikTok, &answer).pop();
+            found.map_or(Vec::new(), |(_, names)| names)
+        };
+        assert_eq!(
+            names(
+                json!(
+                    "@First with (@second_2), @third.one. @FIRST @Fixture kim@example.org \u{1f600}@fourth!"
+                ),
+                json!([{"userUniqueId": "Listed"}, {"userUniqueId": ""}, {"hashtagName": "tag"}, 5])
+            ),
+            ["first", "fourth", "listed", "second_2", "third.one"]
+        );
+        for odd in ["", "@", "@@", "@.", "@ name", "...@", "@é", "nothing"] {
+            assert!(names(json!(odd), json!([])).is_empty(), "{odd}");
+        }
+        assert!(names(Value::Null, Value::Null).is_empty());
+        assert!(names(json!(5), json!("odd")).is_empty());
+    }
+
+    #[test]
+    fn mentions_are_counted_by_post_and_kept_by_later_runs() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("Instagram - fixture");
+        std::fs::create_dir(&folder).unwrap();
+        let run = |posts: &[(&str, &[&str])]| {
+            let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+            let mentions = posts
+                .iter()
+                .map(|(id, list)| ((*id).to_owned(), names(list)));
+            Manifest::save(Site::Instagram, "Fixture", mentions.collect(), &folder).unwrap();
+            Manifest::load(&folder).unwrap()
+        };
+        run(&[("a", &["zoe", "adam"]), ("b", &["zoe"])]);
+        // The second run sees a post again, and stops before the older one.
+        let manifest = run(&[("b", &["zoe"]), ("c", &["bea"])]);
+        assert_eq!(
+            (manifest.platform.as_str(), manifest.username.as_str()),
+            ("instagram", "fixture")
+        );
+        let one = |name: &str, count| (name.to_owned(), count);
+        assert_eq!(
+            manifest.accounts(),
+            [one("zoe", 2), one("adam", 1), one("bea", 1)]
+        );
+    }
+
+    #[test]
+    fn folders_without_mentions_still_load() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("TikTok - fixture");
+        std::fs::create_dir(&folder).unwrap();
+        let expected = Manifest {
+            platform: "tiktok".into(),
+            username: "fixture".into(),
+            ..Manifest::default()
+        };
+        assert_eq!(Manifest::load(&folder).unwrap(), expected);
+        let file = folder.join(media::MANIFEST);
+        std::fs::write(&file, r#"{"platform": "tiktok", "username": "fixture"}"#).unwrap();
+        assert_eq!(Manifest::load(&folder).unwrap(), expected);
+        assert!(expected.accounts().is_empty());
+        std::fs::write(&file, "damaged").unwrap();
+        assert!(Manifest::load(&folder).unwrap_err().contains("damaged"));
+        assert!(Manifest::load(root.path()).is_err());
     }
 
     #[test]
