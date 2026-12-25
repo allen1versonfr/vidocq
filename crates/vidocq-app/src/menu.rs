@@ -47,7 +47,7 @@ const EVERYDAY: [(&str, &[(Page, &str)]); 4] = [
 /// Pages few people need, with what each is for.
 type Extra = (Page, &'static str, &'static str);
 
-const MORE: [Extra; 10] = [
+const MORE: [Extra; 11] = [
     (
         Page::Watch,
         "Watch list",
@@ -77,6 +77,11 @@ const MORE: [Extra; 10] = [
         Page::VideoFrame,
         "Frame from a video",
         "Saves the picture at one moment of a video on the web.",
+    ),
+    (
+        Page::Transcript,
+        "Transcript search",
+        "Finds the moments in a video where a name or other words are said.",
     ),
     (
         Page::ReverseImage,

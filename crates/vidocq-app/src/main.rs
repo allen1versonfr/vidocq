@@ -69,6 +69,8 @@ mod sites;
 mod sound;
 mod sources;
 mod supplied_evidence;
+mod transcript;
+mod transcript_page;
 mod updater;
 mod username_web;
 mod variants;
@@ -462,6 +464,7 @@ enum Page {
     Watch,
     Clips,
     VideoFrame,
+    Transcript,
     ReverseImage,
     Vsco,
     CleanSweep,
@@ -556,6 +559,7 @@ struct App {
     watch: watch_page::WatchPage,
     clips: clips_page::ClipsPage,
     video_frame: video_frame_page::VideoFramePage,
+    transcript: transcript_page::TranscriptPage,
     reverse_image: reverse_image_page::ReverseImagePage,
     car: car_page::CarPage,
     bitcoin: bitcoin_page::BitcoinPage,
@@ -637,6 +641,7 @@ impl App {
             watch: watch_page::WatchPage::new(data.clone()),
             clips: clips_page::ClipsPage::default(),
             video_frame: video_frame_page::VideoFramePage::default(),
+            transcript: transcript_page::TranscriptPage::default(),
             reverse_image: reverse_image_page::ReverseImagePage::default(),
             car: car_page::CarPage::default(),
             bitcoin: bitcoin_page::BitcoinPage::default(),
@@ -1332,6 +1337,7 @@ impl eframe::App for App {
         self.friends.poll(self.page == Page::Friends);
         self.clips.poll();
         self.video_frame.poll();
+        self.transcript.poll();
         self.reverse_image.poll(self.page == Page::ReverseImage);
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.add_space(9.0);
@@ -1400,6 +1406,7 @@ impl App {
             || self.follows.busy()
             || self.clips.busy()
             || self.video_frame.busy()
+            || self.transcript.busy()
             || self.reverse_image.busy()
             || self.cleansweep.busy()
     }
@@ -1512,6 +1519,7 @@ impl App {
             }
             Page::Clips => self.clips.show(ui),
             Page::VideoFrame => self.video_frame.show(ui),
+            Page::Transcript => self.transcript.show(ui, &self.names),
             Page::ReverseImage => self.reverse_image.show(ui),
             Page::Vsco => {
                 let database = self.db.as_ref();

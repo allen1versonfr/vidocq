@@ -40,10 +40,10 @@ const DOWNLOAD_LIMIT: Duration = Duration::from_secs(600);
 const PICTURE_LIMIT: Duration = Duration::from_secs(60);
 const FORMAT: &str = "bv*[height<=1080][ext=mp4]/bv*[height<=1080]/b";
 
-const STOPPED: &str = "You stopped it";
+pub(crate) const STOPPED: &str = "You stopped it";
 const UNSURE: &str = "Vidocq can't tell which part of the video the site sent, so it saved nothing";
 /// What comes after this can name the video.
-const SAYS: &str = " yt-dlp says: ";
+pub(crate) const SAYS: &str = " yt-dlp says: ";
 
 /// Where the programs can be when PATH doesn't name them, inside %LOCALAPPDATA%. A part that
 /// ends with * stands for every folder that starts like that.
@@ -208,62 +208,75 @@ fn find(name: &str, folders: &[PathBuf]) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-/// Looks for both programs, on PATH first. `data` is %LOCALAPPDATA%.
+/// PATH first, then the folder next to another program, then the known places. `data` is
+/// %LOCALAPPDATA%.
+fn folders(
+    path: &[PathBuf],
+    beside: Option<&Path>,
+    data: Option<&Path>,
+    places: &[&str],
+) -> Vec<PathBuf> {
+    let mut folders = path.to_vec();
+    folders.extend(beside.map(Path::to_owned));
+    if let Some(data) = data {
+        folders.extend(places.iter().flat_map(|place| expand(data, place)));
+    }
+    folders
+}
+
+fn missing(name: &str, places: &[&str], also: &str) -> String {
+    let places: Vec<_> = places
+        .iter()
+        .map(|place| format!(r"%LOCALAPPDATA%\{place}"))
+        .collect();
+    format!(
+        "{name} is missing on this computer. Vidocq looked in the folders of PATH{also}, {}",
+        places.join(" and ")
+    )
+}
+
+fn find_yt_dlp(path: &[PathBuf], data: Option<&Path>) -> Result<PathBuf, String> {
+    find("yt-dlp", &folders(path, None, data, &YT_DLP_PLACES))
+        .ok_or_else(|| missing("yt-dlp", &YT_DLP_PLACES, ""))
+}
+
 fn find_tools(path: &[PathBuf], data: Option<&Path>) -> Result<Tools, String> {
-    let folders = |places: &[&str], beside: Option<&Path>| {
-        let mut folders = path.to_vec();
-        folders.extend(beside.map(Path::to_owned));
-        if let Some(data) = data {
-            folders.extend(places.iter().flat_map(|place| expand(data, place)));
-        }
-        folders
-    };
-    let yt_dlp = find("yt-dlp", &folders(&YT_DLP_PLACES, None));
-    let beside = yt_dlp.as_deref().and_then(Path::parent);
-    let ffmpeg = find("ffmpeg", &folders(&FFMPEG_PLACES, beside));
-    let missing = |name: &str, places: &[&str], also: &str| {
-        let places: Vec<_> = places
-            .iter()
-            .map(|place| format!(r"%LOCALAPPDATA%\{place}"))
-            .collect();
-        format!(
-            "{name} is missing on this computer. Vidocq looked in the folders of PATH{also}, {}",
-            places.join(" and ")
-        )
-    };
+    let yt_dlp = find_yt_dlp(path, data);
+    let beside = yt_dlp.as_deref().ok().and_then(Path::parent);
+    let ffmpeg = find("ffmpeg", &folders(path, beside, data, &FFMPEG_PLACES)).ok_or_else(|| {
+        let also = beside.map_or("", |_| ", next to yt-dlp");
+        missing("ffmpeg", &FFMPEG_PLACES, also)
+    });
     match (yt_dlp, ffmpeg) {
-        (Some(yt_dlp), Some(ffmpeg)) => Ok(Tools { yt_dlp, ffmpeg }),
-        (yt_dlp, ffmpeg) => {
-            let mut problems = Vec::new();
-            if yt_dlp.is_none() {
-                problems.push(missing("yt-dlp", &YT_DLP_PLACES, ""));
-            }
-            if ffmpeg.is_none() {
-                let also = if yt_dlp.is_some() {
-                    ", next to yt-dlp"
-                } else {
-                    ""
-                };
-                problems.push(missing("ffmpeg", &FFMPEG_PLACES, also));
-            }
-            Err(problems.join(". "))
-        }
+        (Ok(yt_dlp), Ok(ffmpeg)) => Ok(Tools { yt_dlp, ffmpeg }),
+        (Err(first), Err(second)) => Err(format!("{first}. {second}")),
+        (Err(problem), _) | (_, Err(problem)) => Err(problem),
     }
 }
 
-fn tools() -> Result<Tools, String> {
-    let path: Vec<PathBuf> = std::env::var_os("PATH")
+/// The folders of PATH, and %LOCALAPPDATA%.
+fn places() -> (Vec<PathBuf>, Option<PathBuf>) {
+    let path = std::env::var_os("PATH")
         .map(|path| std::env::split_paths(&path).collect())
         .unwrap_or_default();
-    let data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    (path, std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
+}
+
+fn tools() -> Result<Tools, String> {
+    let (path, data) = places();
     find_tools(&path, data.as_deref())
 }
 
+pub(crate) fn yt_dlp() -> Result<PathBuf, String> {
+    let (path, data) = places();
+    find_yt_dlp(&path, data.as_deref())
+}
+
 /// What a program wrote, and whether it ended well.
-struct Output {
-    good: bool,
+pub(crate) struct Output {
+    pub(crate) good: bool,
     out: String,
-    err: String,
+    pub(crate) err: String,
 }
 
 type Collected = Arc<Mutex<Vec<u8>>>;
@@ -282,7 +295,7 @@ fn collect(mut from: impl Read + Send + 'static) -> (Collected, thread::JoinHand
 }
 
 /// Runs a program without a window. `check` sees what it wrote so far and can end it.
-fn run(
+pub(crate) fn run(
     command: &mut Command,
     limit: Duration,
     cancel: &AtomicBool,
@@ -350,7 +363,7 @@ fn info(out: &str) -> Option<Info> {
 }
 
 /// yt-dlp's own reason, without its advice on reporting bugs.
-fn reason(err: &str) -> String {
+pub(crate) fn reason(err: &str) -> String {
     let line = err
         .lines()
         .rev()
@@ -653,14 +666,14 @@ fn store(
 }
 
 /// Removes the downloads. Windows can hold on to a file for a moment after its program ended.
-fn clear(temp: &Path) {
+pub(crate) fn clear(temp: &Path) {
     for _ in 0..20 {
         if std::fs::remove_dir_all(temp).is_ok() || !temp.exists() {
             return;
         }
         thread::sleep(Duration::from_millis(100));
     }
-    app_log::note("Video frame: the temporary files could not be removed");
+    app_log::note("Video: the temporary files could not be removed");
 }
 
 /// Gets the picture at this moment and saves it in the folder.

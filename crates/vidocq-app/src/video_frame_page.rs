@@ -11,7 +11,7 @@ use super::{
 };
 
 /// The link to the video. It can be pasted without "https://".
-fn read(input: &str) -> Result<Url, String> {
+pub(crate) fn read(input: &str) -> Result<Url, String> {
     let input = input.trim();
     if input.is_empty() {
         return Err("Paste the link to the video first".into());
