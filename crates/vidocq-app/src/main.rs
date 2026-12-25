@@ -67,6 +67,8 @@ mod supplied_evidence;
 mod updater;
 mod username_web;
 mod variants;
+mod video_frame;
+mod video_frame_page;
 mod vsco_page;
 mod web;
 mod website_page;
@@ -449,6 +451,7 @@ enum Page {
     Posts,
     Follows,
     Clips,
+    VideoFrame,
     Vsco,
     CleanSweep,
     Email,
@@ -538,6 +541,7 @@ struct App {
     posts: posts_page::PostsPage,
     follows: follows_page::FollowsPage,
     clips: clips_page::ClipsPage,
+    video_frame: video_frame_page::VideoFramePage,
     car: car_page::CarPage,
     bitcoin: bitcoin_page::BitcoinPage,
     association: association::AssociationPanel,
@@ -614,6 +618,7 @@ impl App {
             posts: posts_page::PostsPage::new(logins.clone()),
             follows: follows_page::FollowsPage::new(logins),
             clips: clips_page::ClipsPage::default(),
+            video_frame: video_frame_page::VideoFramePage::default(),
             car: car_page::CarPage::default(),
             bitcoin: bitcoin_page::BitcoinPage::default(),
             association: association::AssociationPanel::default(),
@@ -1193,6 +1198,7 @@ impl eframe::App for App {
         self.updates.poll(ctx);
         self.follows.poll();
         self.clips.poll();
+        self.video_frame.poll();
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.add_space(9.0);
             ui.horizontal(|ui| {
@@ -1259,6 +1265,7 @@ impl App {
             || self.posts.busy()
             || self.follows.busy()
             || self.clips.busy()
+            || self.video_frame.busy()
             || self.cleansweep.busy()
     }
 
@@ -1351,6 +1358,7 @@ impl App {
             Page::Posts => self.posts.show(ui, self.follows.busy()),
             Page::Follows => self.follows.show(ui, self.posts.busy()),
             Page::Clips => self.clips.show(ui),
+            Page::VideoFrame => self.video_frame.show(ui),
             Page::Vsco => {
                 let database = self.db.as_ref();
                 if let Some(id) = self.vsco.show(ui, database, self.timeout, &mut self.status) {

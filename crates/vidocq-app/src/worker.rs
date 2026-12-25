@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Write},
     os::windows::process::CommandExt,
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -11,7 +11,20 @@ use std::{
     time::{Duration, Instant},
 };
 
-const HIDDEN: u32 = 0x08000000;
+/// Starts a program without a console window.
+pub const HIDDEN: u32 = 0x08000000;
+
+/// Ends a program and everything it started.
+pub fn kill_tree(child: &mut Child) {
+    let _ = Command::new("taskkill.exe")
+        .args(["/F", "/T", "/PID", &child.id().to_string()])
+        .creation_flags(HIDDEN)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = child.kill();
+    let _ = child.wait();
+}
 
 pub fn run(input: Value, cancel: &AtomicBool, limit: Duration) -> Result<Value, String> {
     run_streaming(input, cancel, limit, &|_, _| {})
@@ -80,14 +93,7 @@ pub fn run_streaming(
         let cancelled = cancel.load(Ordering::Relaxed);
         let timed_out = started.elapsed() >= limit;
         if cancelled || timed_out || status.is_err() {
-            let _ = Command::new("taskkill.exe")
-                .args(["/F", "/T", "/PID", &child.id().to_string()])
-                .creation_flags(HIDDEN)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-            let _ = child.kill();
-            let _ = child.wait();
+            kill_tree(&mut child);
             if cancelled {
                 return Err("Search cancelled.".into());
             }

@@ -226,17 +226,17 @@ struct Entry {
 }
 
 /// A saved list. A damaged one counts as none.
-fn read_list<T: DeserializeOwned>(folder: &Path, name: &str) -> Vec<T> {
+pub fn read_list<T: DeserializeOwned>(folder: &Path, name: &str) -> Vec<T> {
     let Ok(bytes) = std::fs::read(folder.join(name)) else {
         return Vec::new();
     };
     serde_json::from_slice(&bytes).unwrap_or_else(|_| {
-        app_log::note(format!("Clips: {name} from last time is damaged"));
+        app_log::note(format!("The list {name} from last time is damaged"));
         Vec::new()
     })
 }
 
-fn write_list<T: Serialize>(folder: &Path, name: &str, list: &[T]) -> Result<(), String> {
+pub fn write_list<T: Serialize>(folder: &Path, name: &str, list: &[T]) -> Result<(), String> {
     let text = serde_json::to_vec_pretty(list).map_err(|error| error.to_string())?;
     media::write(folder, name, &text)
 }
