@@ -10,11 +10,12 @@ use crate::cv::Points;
 use crate::decode;
 use crate::meta::Meta;
 use crate::pil::{zip, Filter, Img, Turn};
+use crate::scan::{Pile, Places};
 use crate::union::Union;
 use crate::{par_progress, Progress};
 use rayon::prelude::*;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const NEAR_PH_MAX: u32 = 10; // 64-bit DCT hash: at most this many bits apart
 const NEAR_DH_MAX: u32 = 40; // 256-bit gradient hash
@@ -68,6 +69,20 @@ pub fn label(how: &Hows) -> String {
         text(&Resaved).into()
     } else {
         parts.join(", ")
+    }
+}
+
+/// The pile a set belongs in: by what needs the closest look.
+fn pile(how: &Hows) -> Pile {
+    let any = |of: &[How]| of.iter().any(|h| how.contains(h));
+    if any(&[Edited, Borders]) {
+        Pile::Edited
+    } else if any(&[Cropped]) {
+        Pile::Cropped
+    } else if any(&[Rotated, Mirrored]) {
+        Pile::Turned
+    } else {
+        Pile::Resized
     }
 }
 
@@ -465,13 +480,14 @@ pub struct SimilarPhotos {
     pub files: Vec<usize>,
     pub diff: u8,
     pub how: String,
+    pub pile: Pile,
 }
 
 /// Groups of look-alike photos among `images` (indexes into `files` and `meta`). Also fills in what the pictures show
 /// (meta's picture_pixels and shown).
 pub fn find_similar(
     images: &[usize],
-    files: &[PathBuf],
+    files: &Places,
     names: &[String],
     meta: &mut [Meta],
     progress: Progress,
@@ -720,6 +736,7 @@ pub fn find_similar(
                 files,
                 diff,
                 how: label(&how),
+                pile: pile(&how),
             }
         })
         .collect()

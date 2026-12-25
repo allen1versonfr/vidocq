@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 pub const TRASH_NAME: &str = "_duplicates";
 pub const TMP_MARK: &str = ".cleansweep-tmp";
 
+#[derive(Clone)]
 pub struct Folder {
     pub path: PathBuf,
     /// (date of the oldest photo or video inside, creation time): smaller is older.
@@ -39,8 +40,73 @@ impl Kind {
     }
 }
 
+/// Sets are sorted into piles, so that like is decided with like.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pile {
+    /// Identical files of at least BIG bytes each.
+    Big,
+    SamePhotos,
+    SameVideos,
+    SameFiles,
+    Resized,
+    Turned,
+    Cropped,
+    Edited,
+    Videos,
+}
+
+pub const BIG: u64 = 100 << 20;
+
+impl Pile {
+    pub fn name(self) -> &'static str {
+        match self {
+            Pile::Big => "big",
+            Pile::SamePhotos => "same photos",
+            Pile::SameVideos => "same videos",
+            Pile::SameFiles => "same files",
+            Pile::Resized => "resized",
+            Pile::Turned => "turned",
+            Pile::Cropped => "cropped",
+            Pile::Edited => "edited",
+            Pile::Videos => "videos",
+        }
+    }
+    fn identical(m: &Meta) -> Pile {
+        match m.kind.as_str() {
+            _ if m.size >= BIG => Pile::Big,
+            "image" => Pile::SamePhotos,
+            "video" => Pile::SameVideos,
+            _ => Pile::SameFiles,
+        }
+    }
+}
+
+/// Where each file can be read. Copies may be removed while look-alikes are still being searched, and then an
+/// identical copy stands in.
+pub struct Places<'a> {
+    files: &'a [PathBuf],
+    copies: &'a [Option<Vec<usize>>],
+}
+
+impl std::ops::Index<usize> for Places<'_> {
+    type Output = PathBuf;
+    fn index(&self, f: usize) -> &PathBuf {
+        let own = &self.files[f];
+        match &self.copies[f] {
+            Some(copies) if !own.exists() => copies
+                .iter()
+                .map(|c| &self.files[*c])
+                .find(|p| p.exists())
+                .unwrap_or(own),
+            _ => own,
+        }
+    }
+}
+
+#[derive(Clone)]
 pub struct Group {
     pub kind: Kind,
+    pub pile: Pile,
     /// Each entry is one picture's identical copies, preferred first; the first entry is the suggested keeper.
     pub members: Vec<Vec<usize>>,
     pub pixel_diff: u8,
@@ -48,6 +114,7 @@ pub struct Group {
     pub note: String,
 }
 
+#[derive(Clone)]
 pub struct Scan {
     pub root: PathBuf,
     pub files: Vec<PathBuf>,
@@ -394,6 +461,20 @@ pub fn scan(
     progress: Progress,
     cache: Option<&Cache>,
 ) -> std::io::Result<Scan> {
+    scan_in_parts(root, all_files, similar, skip, progress, cache, &|_| {})
+}
+
+/// Like `scan`, and calls `so_far` once the identical files are known and once the look-alike photos are. Later sets
+/// are only ever added after those.
+pub fn scan_in_parts(
+    root: &Path,
+    all_files: bool,
+    similar: bool,
+    skip: &[PathBuf],
+    progress: Progress,
+    cache: Option<&Cache>,
+    so_far: &dyn Fn(&Scan),
+) -> std::io::Result<Scan> {
     let mut s = Scan {
         root: root.into(),
         files: vec![],
@@ -458,9 +539,11 @@ pub fn scan(
         for f in set {
             copies[f] = Some(ordered.clone());
         }
+        let pile = Pile::identical(&s.meta[ordered[0]]);
         let members = ordered.into_iter().map(|f| vec![f]).collect();
         s.groups.push(Group {
             kind: Kind::Exact,
+            pile,
             members,
             pixel_diff: 0,
             detail: String::new(),
@@ -470,6 +553,7 @@ pub fn scan(
     let same = |f: usize| copies[f].clone().unwrap_or_else(|| vec![f]);
 
     if similar {
+        so_far(&s);
         // One file per distinct picture or video: identical copies are already handled above.
         let distinct = |kind: &str| -> Vec<usize> {
             (0..s.files.len())
@@ -479,20 +563,26 @@ pub fn scan(
                 .collect()
         };
         let (images, clips) = (distinct("image"), distinct("video"));
-        let add = |s: &mut Scan, g: Vec<usize>, pixel_diff: u8, detail: String| {
+        let add = |s: &mut Scan, g: Vec<usize>, pixel_diff: u8, detail: String, pile: Pile| {
             let members = first(s.suggested(&g, Kind::Similar), &g)
                 .into_iter()
                 .map(same)
                 .collect();
             s.groups.push(Group {
                 kind: Kind::Similar,
+                pile,
                 members,
                 pixel_diff,
                 detail,
                 note: String::new(),
             });
         };
-        let found = photos::find_similar(&images, &s.files, &names, &mut s.meta, progress, cache);
+        let files = s.files.clone();
+        let places = Places {
+            files: &files,
+            copies: &copies,
+        };
+        let found = photos::find_similar(&images, &places, &names, &mut s.meta, progress, cache);
         for f in images {
             for c in same(f) {
                 s.meta[c].shown = s.meta[f].shown;
@@ -500,10 +590,11 @@ pub fn scan(
             }
         }
         for g in found {
-            add(&mut s, g.files, g.diff, g.how);
+            add(&mut s, g.files, g.diff, g.how, g.pile);
         }
-        if decode::video_available() {
-            let v = videos::find_same(&clips, &s.files, progress, cache);
+        if decode::video_available() && !clips.is_empty() {
+            so_far(&s);
+            let v = videos::find_same(&clips, &places, progress, cache);
             for (f, px) in v.picture {
                 same(f)
                     .into_iter()
@@ -517,7 +608,7 @@ pub fn scan(
                     .for_each(|c| s.meta[c].shown = Some(px));
             }
             for (g, detail) in v.groups {
-                add(&mut s, g, 0, detail);
+                add(&mut s, g, 0, detail, Pile::Videos);
             }
         }
     }

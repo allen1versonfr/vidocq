@@ -304,9 +304,13 @@ The VSCO page has a **Save all photos** button, and a VSCO match in the results 
 
 **CleanSweep** finds photos and videos that are in your folders more than once. It is a tool of its own: it has nothing to do with searches, History or cases, and everything happens on your computer.
 
-Choose the folder that holds your subfolders and press **Scan**. It finds identical files and, with **Look-alikes too**, also crops, smaller copies, rotated photos, watermarks and shortened videos. In **Review each set** you choose which copy stays. **Merge identical ones automatically** keeps the copy in the oldest subfolder and never touches look-alikes. The copy that stays gets the earliest date of all its copies.
+Choose the folder that holds your subfolders and press **Scan**. It finds identical files and, with **Look-alikes too**, also crops, smaller copies, rotated photos, watermarks and shortened videos. What it finds is sorted into piles: big identical files (100 MB or more), identical photos, identical videos, photos in another size or quality, turned ones, cropped ones, edited ones and look-alike videos. **Go through them** shows a pile set by set, and you choose which copy stays. Piles of identical files also have a button that removes all extra copies at once and keeps the one in the oldest subfolder. Look-alikes are never removed without a look. The copy that stays gets the earliest date of all its copies.
 
-**Dry run** is on when Vidocq starts, so nothing is removed until you switch it off. Extra copies go to the Recycle Bin. On a drive without one, or when a file is too big for it, they go to a `_duplicates` folder instead. A video that takes more than 2 minutes to read is only checked for identical copies, and CleanSweep says so. A file that changed after the scan is never removed.
+The identical piles appear as soon as they are known. You can work through them while Vidocq still looks for look-alikes; those piles are added when they are found. **Stop** ends the search and keeps the piles that are there.
+
+**Delete all…** in a set removes every file of it, the original too, after asking. For look-alikes that includes identical copies of each one.
+
+**Dry run** is on when Vidocq starts, so nothing is removed until you switch it off. Removed files go to the Recycle Bin. On a drive without one, or when a file is too big for it, they go to a `_duplicates` folder instead. A video that takes more than 2 minutes to read is only checked for identical copies, and CleanSweep says so. A file that changed after the scan is never removed.
 
 **Leave subfolders alone…** lists the subfolders. Ticked ones, with everything inside them, are not opened, compared or changed. The choice is remembered.
 

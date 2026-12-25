@@ -9,11 +9,12 @@ use crate::cropmatch::{self, Rect};
 use crate::cv::{resize_area_u8, Points};
 use crate::decode::Video;
 use crate::pil::Img;
+use crate::scan::Places;
 use crate::union::Union;
 use crate::{activity, par_progress, Progress};
 use rayon::prelude::*;
 use std::collections::{BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
@@ -491,7 +492,7 @@ pub struct SameVideos {
 
 pub fn find_same(
     videos: &[usize],
-    files: &[PathBuf],
+    files: &Places,
     progress: Progress,
     cache: Option<&Cache>,
 ) -> SameVideos {
