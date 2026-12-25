@@ -154,6 +154,30 @@ pub fn email_ideas(name: &str, school_domain: &str) -> Vec<String> {
         .collect()
 }
 
+/// Likely Venmo usernames of somebody with this name, the most likely ones first.
+pub fn venmo_ideas(name: &str) -> Vec<String> {
+    let words = words(name);
+    let [first, .., last] = words.as_slice() else {
+        return Vec::new();
+    };
+    let mut seen = HashSet::new();
+    [
+        format!("{first}-{last}"),
+        format!("{first}-{last}-1"),
+        format!("{first}-{last}-2"),
+        format!("{first}-{last}-3"),
+        format!("{first}{last}"),
+        format!("{first}{last}-1"),
+        format!("{}{last}", &first[..1]),
+        format!("{first}{}", &last[..1]),
+    ]
+    .into_iter()
+    .filter(|handle| {
+        handle.len() <= LONGEST && variants::usable(handle) && seen.insert(handle.clone())
+    })
+    .collect()
+}
+
 /// The words of the name that are in a username, such as "zoya" and "khan" in "zoyaurkhan".
 /// Shorter words than three letters are in too many usernames to mean anything.
 pub fn name_parts(name: &str, handle: &str) -> Vec<String> {
@@ -342,6 +366,34 @@ mod tests {
             ("", "uic.edu"),
         ] {
             assert!(email_ideas(name, school).is_empty(), "{name} {school}");
+        }
+    }
+
+    #[test]
+    fn venmo_names_start_with_the_dashed_one() {
+        let expected = [
+            "zoya-khan",
+            "zoya-khan-1",
+            "zoya-khan-2",
+            "zoya-khan-3",
+            "zoyakhan",
+            "zoyakhan-1",
+            "zkhan",
+            "zoyak",
+        ];
+        for name in ["Zoya Khan", " ZÓYA R. Khan Jr."] {
+            assert_eq!(venmo_ideas(name), expected, "{name}");
+        }
+        // "bli" and "bol" are too short.
+        assert_eq!(
+            venmo_ideas("Bo Li"),
+            ["bo-li", "bo-li-1", "bo-li-2", "bo-li-3", "boli", "boli-1"]
+        );
+        // Both the whole name and the first name with an initial.
+        let found = venmo_ideas("Khan K");
+        assert_eq!(found.iter().filter(|name| *name == "khank").count(), 1);
+        for name in ["", "Zoya", "Зоя Хан", "12345 67890"] {
+            assert!(venmo_ideas(name).is_empty(), "{name}");
         }
     }
 

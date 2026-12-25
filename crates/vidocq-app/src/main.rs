@@ -1484,11 +1484,14 @@ impl App {
             Page::Affiliations => {
                 egui::ScrollArea::vertical().show(ui, |ui| self.affiliations.show(ui));
             }
-            Page::Phone => {
-                if let Some(id) = self.phone.show(ui, self.db.as_ref(), &mut self.status) {
-                    self.open_search(id);
+            Page::Phone => match self.phone.show(ui, self.db.as_ref(), &mut self.status) {
+                Some(phone_page::Next::Open(id)) => self.open_search(id),
+                Some(phone_page::Next::Name(name)) => {
+                    self.name.open(ctx, &name);
+                    self.page = Page::Name;
                 }
-            }
+                None => {}
+            },
             Page::People => {
                 let busy = self.task.is_some();
                 match self

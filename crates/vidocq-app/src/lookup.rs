@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::{
     address_lookup,
     history::{self, Kind, Lookup},
-    library, people, phone_lookup, report,
+    library, name_page, people, phone_lookup, report,
     search_box::{self, Glance},
     sources::Listing,
     web::{self, Findings, Hit},
@@ -487,12 +487,18 @@ impl<R: Report> Card<R> {
     }
 
     /// Everybody connected to it. Returns whether there was anybody.
-    pub fn show_owners(&self, ui: &mut egui::Ui, open: &mut Option<i64>) -> bool {
+    /// With `search`, names of people have a button that puts them there.
+    pub fn show_owners(
+        &self,
+        ui: &mut egui::Ui,
+        open: &mut Option<i64>,
+        mut search: Option<&mut Option<String>>,
+    ) -> bool {
         const FIRST: usize = 12;
         let Some(report) = &self.report else {
             return false;
         };
-        let show = |ui: &mut egui::Ui, owner: &crate::sources::Owner| {
+        let mut show = |ui: &mut egui::Ui, owner: &crate::sources::Owner| {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(
                     super::good_color(ui),
@@ -502,6 +508,12 @@ impl<R: Report> Card<R> {
                     ui.label(&owner.about);
                 }
                 ui.hyperlink_to(format!("See it on {}", owner.source), &owner.url);
+                if let Some(search) = &mut search
+                    && name_page::like_a_person(&owner.name)
+                    && ui.button("Search this name").clicked()
+                {
+                    **search = Some(owner.name.clone());
+                }
             });
         };
         let owners = &report.listing().owners;

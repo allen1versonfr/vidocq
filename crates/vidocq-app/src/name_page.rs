@@ -42,6 +42,158 @@ fn read_school(text: &str) -> String {
     }
 }
 
+/// What people-finder sites write before the names of relatives and other names.
+const RELATED: [&str; 8] = [
+    "related to",
+    "related names",
+    "relatives",
+    "associated people",
+    "family members",
+    "also known as",
+    "aka",
+    "a.k.a.",
+];
+
+/// Words that are not part of a name, although these sites write many of them in capitals.
+const NOT_NAMES: [&str; 47] = [
+    "related",
+    "to",
+    "people",
+    "person",
+    "possible",
+    "relative",
+    "relatives",
+    "family",
+    "members",
+    "associated",
+    "associates",
+    "names",
+    "name",
+    "named",
+    "also",
+    "known",
+    "as",
+    "aka",
+    "of",
+    "is",
+    "are",
+    "the",
+    "with",
+    "view",
+    "see",
+    "show",
+    "more",
+    "full",
+    "profile",
+    "profiles",
+    "age",
+    "aged",
+    "born",
+    "lives",
+    "lived",
+    "address",
+    "addresses",
+    "phone",
+    "number",
+    "email",
+    "contact",
+    "public",
+    "records",
+    "background",
+    "report",
+    "search",
+    "results",
+];
+
+fn name_word(word: &str) -> bool {
+    word.starts_with(char::is_alphabetic)
+        && word
+            .chars()
+            .all(|letter| letter.is_alphabetic() || matches!(letter, '\'' | '’' | '-'))
+}
+
+/// Whether a name may be one of a person. Many shops look like that too.
+pub fn like_a_person(name: &str) -> bool {
+    name.split_whitespace().count() >= 2 && name.split_whitespace().all(name_word)
+}
+
+/// The names in a list such as "Maria Khan, 34, and Mary A. Smith. Lives in Boston".
+fn listed(text: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut run: Vec<&str> = Vec::new();
+    // Whether the name of this entry is over, and only an age or the like can follow.
+    let mut over = false;
+    let mut close = |run: &mut Vec<&str>| {
+        if matches!(run.len(), 2 | 3) {
+            names.push(run.join(" "));
+        }
+        run.clear();
+    };
+    for word in text.split_whitespace() {
+        let bare = word.trim_matches(|letter: char| !letter.is_alphanumeric());
+        let bare = bare.trim_end_matches("'s").trim_end_matches("’s");
+        let lower = bare.to_lowercase();
+        let joins = bare.is_empty()
+            || ["and", "or", "include", "includes", "including"].contains(&lower.as_str());
+        if joins || word.starts_with('(') {
+            close(&mut run);
+            over = false;
+        }
+        if NOT_NAMES.contains(&lower.as_str()) {
+            over = !run.is_empty();
+        } else if bare.contains(|letter: char| letter.is_ascii_digit()) {
+            over = true;
+        } else if name_word(bare) && bare.starts_with(char::is_uppercase) && !word.ends_with(':') {
+            if !over {
+                run.push(bare);
+            }
+        } else if !joins {
+            // Normal text again, such as "in New York".
+            break;
+        }
+        if word.ends_with([',', ';', '|', ')']) {
+            close(&mut run);
+            over = false;
+        } else if word.ends_with(['.', '…', '!', '?'])
+            && bare.chars().count() != 1
+            && !["jr", "sr"].contains(&lower.as_str())
+        {
+            break;
+        }
+    }
+    close(&mut run);
+    names
+}
+
+/// Other names that people-finder pages show next to words such as "Related to".
+// shortcut: capitals decide what a name is, so "New York" in such a list counts and "Maria de la Cruz" doesn't, use a list of places and particles if that bothers people
+fn related(texts: &[&str], own_name: &str) -> Vec<String> {
+    let own = Person::read(own_name, "").ok();
+    let mut seen = HashSet::new();
+    let mut names = Vec::new();
+    for text in texts {
+        // Only ASCII letters change, so places in it are places in the text.
+        let lower = text.to_ascii_lowercase();
+        let mut starts: Vec<usize> = RELATED
+            .iter()
+            .flat_map(|phrase| lower.match_indices(phrase))
+            .filter(|(start, phrase)| {
+                // Not the end of "Osaka" or "unrelated to".
+                !lower[..*start].ends_with(char::is_alphanumeric)
+                    && !lower[start + phrase.len()..].starts_with(char::is_alphanumeric)
+            })
+            .map(|(start, phrase)| start + phrase.len())
+            .collect();
+        starts.sort_unstable();
+        names.extend(starts.into_iter().flat_map(|start| listed(&text[start..])));
+    }
+    names.retain(|name| {
+        !own.as_ref().is_some_and(|own| own.named_in(name)) && seen.insert(name.to_lowercase())
+    });
+    names.truncate(30);
+    names
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Person {
     name: String,
@@ -320,12 +472,18 @@ impl NamePage {
         }
         let idea = show_ideas(ui, &self.name).map(Next::Search);
         let email = show_emails(ui, &self.name, &read_school(&self.school)).map(Next::Email);
+        let venmo = show_venmo(ui, &self.name).map(Next::Search);
+        let mut relative = None;
         let found = self
             .answer
             .as_ref()
-            .and_then(|answer| show_answer(ui, answer, self.search.is_some()))
+            .and_then(|answer| show_answer(ui, answer, self.search.is_some(), &mut relative))
             .map(Next::Suggest);
-        idea.or(email).or(found)
+        if let Some(name) = relative {
+            self.name = name;
+            self.start(ui.ctx());
+        }
+        idea.or(email).or(venmo).or(found)
     }
 
     fn show_progress(&mut self, ui: &mut egui::Ui) {
@@ -402,7 +560,63 @@ fn show_emails(ui: &mut egui::Ui, name: &str, school: &str) -> Option<String> {
     wanted
 }
 
-fn show_answer(ui: &mut egui::Ui, answer: &Answer, searching: bool) -> Option<String> {
+/// Venmo usernames that the person may have. Returns the one that was clicked.
+fn show_venmo(ui: &mut egui::Ui, name: &str) -> Option<String> {
+    // Not for an email address or half a name.
+    let person = Person::read(name, "").ok()?;
+    let ideas = handle_ideas::venmo_ideas(&person.name);
+    if ideas.is_empty() {
+        return None;
+    }
+    let mut wanted = None;
+    ui.add_space(6.0);
+    egui::CollapsingHeader::new(format!("Venmo guesses ({})", ideas.len()))
+        .id_salt("venmo_guesses")
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.label("Venmo usernames are often the first and last name with a dash, sometimes with a number. Click one to search for it.");
+            for idea in ideas {
+                if ui.link(&idea).clicked() {
+                    wanted = Some(idea);
+                }
+            }
+            ui.weak("Guesses. A Venmo profile found under one of these is a lead, not proof.");
+        });
+    wanted
+}
+
+/// Names that people finders list next to the person. Returns the one that was clicked.
+fn show_related(ui: &mut egui::Ui, answer: &Answer, searching: bool) -> Option<String> {
+    let texts: Vec<&str> = answer
+        .matches
+        .iter()
+        .filter(|found| found.finder)
+        .flat_map(|found| [found.hit.title.as_str(), found.hit.text.as_str()])
+        .collect();
+    let names = related(&texts, &answer.person.name);
+    if names.is_empty() {
+        return None;
+    }
+    let mut wanted = None;
+    ui.add_space(6.0);
+    ui.strong(format!("Family or related names ({})", names.len()));
+    ui.weak("Names that people-finder sites list next to this person. They can be wrong or out of date. Click one to search it.");
+    for name in names {
+        // Like the button, so a click doesn't cut off a search that is still running.
+        if ui.add_enabled(!searching, egui::Link::new(&name)).clicked() {
+            wanted = Some(name);
+        }
+    }
+    wanted
+}
+
+/// Returns a username to look at. `relative` gets a real name to search for.
+fn show_answer(
+    ui: &mut egui::Ui,
+    answer: &Answer,
+    searching: bool,
+    relative: &mut Option<String>,
+) -> Option<String> {
     let mut wanted = None;
     ui.separator();
     if !answer.matches.is_empty() {
@@ -466,6 +680,7 @@ fn show_answer(ui: &mut egui::Ui, answer: &Answer, searching: bool) -> Option<St
             });
         }
     }
+    *relative = show_related(ui, answer, searching);
     if !answer.others.is_empty() {
         let title = format!("Probably somebody else ({})", answer.others.len());
         ui.collapsing(title, |ui| {
@@ -571,6 +786,86 @@ mod tests {
         assert!(!sarah.named_in("Sarah Smith and Tom Miller"));
         assert!(sarah.detail_in("Lives in Denver, Colorado"));
         assert!(!person("Sarah Miller", "").detail_in("Denver"));
+    }
+
+    #[test]
+    fn related_names_are_read_from_people_finder_texts() {
+        for (text, expected) in [
+            (
+                "Zoya Khan, 34. Related to: Maria Khan, Ahmed Khan",
+                &["Maria Khan", "Ahmed Khan"][..],
+            ),
+            (
+                "POSSIBLE RELATIVES: Mary Ann Smith, 61, Sinéad O'Brien-Lee and Ahmed Khan. Lives in New York",
+                &["Mary Ann Smith", "Sinéad O'Brien-Lee", "Ahmed Khan"],
+            ),
+            (
+                "Zoya Khan AKA Zoya Miller - Address & Phone Number",
+                &["Zoya Miller"],
+            ),
+            (
+                "Also known as Zoya R. Khan, Zoya Miller. Family Members: Tom A. Miller Jr. • Sam Lee",
+                &["Zoya Miller", "Sam Lee"],
+            ),
+            (
+                "Family members of Zoya Khan include Maria Khan (Age 60), Ahmed Khan Age 30 … View Profile",
+                &["Maria Khan", "Ahmed Khan"],
+            ),
+            (
+                "Related names Maria Khan View Full Profile. Associated people: Sam Lee | Ann Lee",
+                &["Maria Khan", "Sam Lee", "Ann Lee"],
+            ),
+            ("Related to Maria Khan’s family", &["Maria Khan"]),
+            (
+                "Related to Maria Khan lives in New York, New Jersey",
+                &["Maria Khan"],
+            ),
+            // One word, four words, and small letters are no names.
+            (
+                "Related to: Maria, One Two Three Four, Sam Lee, maria khan",
+                &["Sam Lee"],
+            ),
+            ("Related to People Search. View Profile", &[]),
+            ("Unrelated to Maria Khan. Born in Osaka Maria Khan", &[]),
+            ("Maria Khan and Zoya Khan went to school", &[]),
+            ("İİİ related to: Maria Khan", &["Maria Khan"]),
+            ("Related to", &[]),
+            ("", &[]),
+        ] {
+            assert_eq!(related(&[text], "Zoya Khan"), expected, "{text}");
+        }
+        assert_eq!(related(&["AKA Sam Lee"], ""), ["Sam Lee"]);
+    }
+
+    #[test]
+    fn related_names_are_listed_once_and_capped() {
+        let texts = ["Related to: Sam Lee, MARIA KHAN", "AKA Maria Khan, Ann Lee"];
+        assert_eq!(
+            related(&texts, "Zoya Khan"),
+            ["Sam Lee", "MARIA KHAN", "Ann Lee"]
+        );
+        let many: Vec<_> = (1..=40)
+            .map(|n| format!("Sam L{}", "e".repeat(n)))
+            .collect();
+        let text = format!("Relatives: {}", many.join(", "));
+        assert_eq!(related(&[&text], "Zoya Khan"), many[..30]);
+    }
+
+    #[test]
+    fn owners_that_look_like_a_person_can_be_searched() {
+        for name in ["Maria Khan", "Sinéad O'Brien-Lee", "Ludwig van Beethoven"] {
+            assert!(like_a_person(name), "{name}");
+        }
+        for name in [
+            "",
+            "Maria",
+            "Rolls-Royce",
+            "Studio 54",
+            "Khan & Sons",
+            "Khan, Inc.",
+        ] {
+            assert!(!like_a_person(name), "{name}");
+        }
     }
 
     #[test]

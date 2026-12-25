@@ -112,6 +112,14 @@ pub fn country_menu(ui: &mut egui::Ui, region: &mut &'static str, find: &mut Str
         });
 }
 
+/// What the user wants to open from this page.
+pub enum Next {
+    /// A saved search.
+    Open(i64),
+    /// Look for this person on the "Real name" page.
+    Name(String),
+}
+
 pub struct PhonePage {
     input: String,
     region: &'static str,
@@ -222,14 +230,14 @@ impl PhonePage {
         };
     }
 
-    /// Returns a saved search the user wants to open.
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
         database: Option<&Connection>,
         status: &mut String,
-    ) -> Option<i64> {
+    ) -> Option<Next> {
         let mut open = None;
+        let mut name = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -256,7 +264,7 @@ impl PhonePage {
                     ui.colored_label(ui.visuals().error_fg_color, &self.card.problem);
                 }
                 if self.card.report.is_some() {
-                    self.show_report(ui, database, status, &mut open);
+                    self.show_report(ui, database, status, &mut open, &mut name);
                 } else {
                     ui.label("Looking it up sends the number to the search engines DuckDuckGo and Bing, Wikidata, OpenStreetMap and, for American numbers, the US government's list of unwanted calls. Nobody gets a call or a message.");
                 }
@@ -269,7 +277,7 @@ impl PhonePage {
                 }
                 self.show_compare(ui);
             });
-        open
+        open.map(Next::Open).or(name.map(Next::Name))
     }
 
     fn show_report(
@@ -278,6 +286,7 @@ impl PhonePage {
         database: Option<&Connection>,
         status: &mut String,
         open: &mut Option<i64>,
+        name: &mut Option<String>,
     ) {
         let Some(report) = self.card.report.clone() else {
             return;
@@ -295,7 +304,7 @@ impl PhonePage {
         ui.group(|ui| {
             ui.set_width(ui.available_width());
             ui.strong("Who has it");
-            let anybody = self.card.show_owners(ui, open);
+            let anybody = self.card.show_owners(ui, open, Some(name));
             if anybody {
                 ui.weak("Numbers change hands. Check that the page is up to date.");
             } else if !busy {

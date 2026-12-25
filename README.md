@@ -242,7 +242,7 @@ Open Phone number and type a number the way it is usually written. Spaces, dashe
 
 Looking a number up sends it to [Wikidata](https://www.wikidata.org/) and [OpenStreetMap](https://wiki.openstreetmap.org/wiki/Overpass_API), which list numbers of organizations, businesses and some public figures. For North American numbers it is also sent to the [FCC list of unwanted calls](https://opendata.fcc.gov/d/vakf-fz8e). A source that gives no answer is listed under "Couldn't check". The page also shows accounts in saved searches that contain the number. "Search Google for it" opens the browser only when clicked.
 
-The country, place, first phone company and kind of number come from data inside the app, see [crates/vidocq-app/data](crates/vidocq-app/data/README.md). They describe where the number started, not where its owner is now. No free public source names the owners of most private numbers, and Vidocq does not guess.
+The country, place, first phone company and kind of number come from data inside the app, see [crates/vidocq-app/data](crates/vidocq-app/data/README.md). They describe where the number started, not where its owner is now. No free public source names the owners of most private numbers, and Vidocq does not guess. When a source names somebody who may be a person, **Search this name** looks for them on the Real name page.
 
 Run the independent offline fixture with an unused report path.
 
@@ -275,6 +275,8 @@ With a **School website** such as `uic.edu`, up to three more questions look for
 **Handle ideas** on the same page lists usernames that the person may have, such as `sarahmiller`, `s.miller` and `miller_sarah`, as soon as a first and last name is typed. They are guesses from the name, and none of them is proof. Nothing is searched until you click one, which starts a normal username search for it. If another search is still running, the username is put into the search box instead. Only names in Latin letters give ideas; accents are left out. When the username of a profile in the list has a part of the name in it, Vidocq says which part.
 
 With a school website, **Email guesses** also lists addresses the person may have there, such as `sarah.miller@uic.edu`. None of them is proof; click one to check it on the Email page.
+
+**Venmo guesses** lists likely Venmo usernames such as `sarah-miller-1`, and **Family or related names** lists the names that people-finder sites show next to the person; click one to search for it. Both are leads, not proof.
 
 ## Email
 

@@ -362,7 +362,7 @@ impl AddressPage {
         ui.group(|ui| {
             ui.set_width(ui.available_width());
             ui.strong("Who is there");
-            let anybody = self.card.show_owners(ui, open);
+            let anybody = self.card.show_owners(ui, open, None);
             if anybody {
                 ui.weak("Businesses move. Check that the page is up to date.");
             } else if !busy {
