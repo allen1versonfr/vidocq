@@ -47,7 +47,12 @@ const EVERYDAY: [(&str, &[(Page, &str)]); 4] = [
 /// Pages few people need, with what each is for.
 type Extra = (Page, &'static str, &'static str);
 
-const MORE: [Extra; 8] = [
+const MORE: [Extra; 9] = [
+    (
+        Page::Watch,
+        "Watch list",
+        "Checks the usernames you keep an eye on again when you ask, and shows only what changed.",
+    ),
     (
         Page::Follows,
         "Following & followers",

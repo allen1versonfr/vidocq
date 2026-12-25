@@ -91,6 +91,8 @@ pub enum Action {
     Retry,
     /// Run the same search again and show what changed.
     Repeat,
+    /// Put this search on the watch list, or take it off.
+    Watch,
     Follow(Trail),
     /// Check this site and username in a browser window.
     Window(String, String),
@@ -579,6 +581,7 @@ impl ResultsPanel {
         ui: &mut egui::Ui,
         database: Option<&Connection>,
         busy: bool,
+        watched: bool,
         status: &mut String,
     ) -> Option<Action> {
         if std::mem::take(&mut self.stale) {
@@ -614,7 +617,7 @@ impl ResultsPanel {
             "\"Found\" means an account with that name exists. It does not prove who owns it.",
         );
         ui.horizontal_wrapped(|ui| {
-            action = self.show_buttons(ui, database, busy, status);
+            action = self.show_buttons(ui, database, busy, watched, status);
             self.show_save_pictures(ui, busy, status);
             self.show_save_old_pictures(ui, busy, status);
         });
@@ -699,6 +702,7 @@ impl ResultsPanel {
         ui: &mut egui::Ui,
         database: Option<&Connection>,
         busy: bool,
+        watched: bool,
         status: &mut String,
     ) -> Option<Action> {
         let mut action = None;
@@ -723,6 +727,21 @@ impl ResultsPanel {
             .on_hover_text("Runs the same search again and shows what is different now.");
         if button.clicked() {
             action = Some(Action::Repeat);
+        }
+        // A person has "Check everything now" on the People page instead.
+        if self.place.filed.person.is_none() && !self.checks.is_empty() {
+            let (label, hint) = if watched {
+                ("Watched", "Click to take this search off the watch list.")
+            } else {
+                (
+                    "Watch this search",
+                    "Adds it to the watch list under More tools, where you can check it again.",
+                )
+            };
+            let button = ui.selectable_label(watched, label).on_hover_text(hint);
+            if button.clicked() {
+                action = Some(Action::Watch);
+            }
         }
         ui.menu_button("Save as…", |ui| {
             for (label, kind) in [

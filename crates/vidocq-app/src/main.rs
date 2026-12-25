@@ -74,6 +74,8 @@ mod variants;
 mod video_frame;
 mod video_frame_page;
 mod vsco_page;
+mod watch;
+mod watch_page;
 mod web;
 mod website_page;
 mod worker;
@@ -455,6 +457,7 @@ enum Page {
     Posts,
     Follows,
     Friends,
+    Watch,
     Clips,
     VideoFrame,
     ReverseImage,
@@ -547,6 +550,7 @@ struct App {
     posts: posts_page::PostsPage,
     follows: follows_page::FollowsPage,
     friends: friends_page::FriendsPage,
+    watch: watch_page::WatchPage,
     clips: clips_page::ClipsPage,
     video_frame: video_frame_page::VideoFramePage,
     reverse_image: reverse_image_page::ReverseImagePage,
@@ -626,6 +630,7 @@ impl App {
             posts: posts_page::PostsPage::new(logins.clone()),
             follows: follows_page::FollowsPage::new(logins),
             friends: friends_page::FriendsPage::default(),
+            watch: watch_page::WatchPage::new(data.clone()),
             clips: clips_page::ClipsPage::default(),
             video_frame: video_frame_page::VideoFramePage::default(),
             reverse_image: reverse_image_page::ReverseImagePage::default(),
@@ -649,7 +654,10 @@ impl App {
             }
         };
         let accounts = !plan.usernames.is_empty();
-        if accounts && !self.search_accounts(ctx, &plan.usernames.join("\n")) {
+        if accounts
+            && let Err(problem) = self.search_accounts(ctx, &plan.usernames.join("\n"), true)
+        {
+            self.problem = problem;
             return;
         }
         for (what, text) in &plan.others {
@@ -734,30 +742,23 @@ impl App {
         ui.add_space(6.0);
     }
 
-    /// Asks the sites who uses these names. Says no when the settings don't allow it.
-    fn search_accounts(&mut self, ctx: &egui::Context, names: &str) -> bool {
-        let usernames = match read_names(names) {
-            Ok(usernames) => usernames,
-            Err(problem) => {
-                self.problem = problem;
-                return false;
-            }
-        };
+    /// Asks the sites who uses these names, and the web too when `web` is set. Says why not
+    /// when the settings don't allow it.
+    fn search_accounts(
+        &mut self,
+        ctx: &egui::Context,
+        names: &str,
+        web: bool,
+    ) -> Result<(), String> {
+        let usernames = read_names(names)?;
         let engines = self.engines();
         if engines
             .iter()
             .any(|&engine| self.platforms.selected(engine).is_empty())
         {
-            self.problem = "Tick at least one site under More options for usernames.".into();
-            return false;
+            return Err("Tick at least one site under More options for usernames.".into());
         }
-        let calibration = match self.calibration(&engines) {
-            Ok(calibration) => calibration,
-            Err(error) => {
-                self.problem = error;
-                return false;
-            }
-        };
+        let calibration = self.calibration(&engines)?;
         let jobs = engines
             .into_iter()
             .map(|engine| investigation::Job {
@@ -786,7 +787,9 @@ impl App {
         if let Err(error) = self.results.begin(self.db.as_ref()) {
             self.status = error;
         }
-        self.results.search_web(ctx, self.db.as_ref(), &usernames);
+        if web {
+            self.results.search_web(ctx, self.db.as_ref(), &usernames);
+        }
         self.launch(
             ctx,
             jobs,
@@ -797,7 +800,7 @@ impl App {
                 person: None,
             },
         );
-        true
+        Ok(())
     }
 
     fn engines(&self) -> Vec<Engine> {
@@ -818,6 +821,18 @@ impl App {
 
     /// Asks again: only what gave no answer, or everything in order to compare.
     fn ask_again(&mut self, ctx: &egui::Context, everything: bool) {
+        if let Err(problem) = self.try_again(ctx, everything, true) {
+            self.status = problem;
+        }
+    }
+
+    /// Says why when nothing was started. The web is only searched when `web` is set.
+    fn try_again(
+        &mut self,
+        ctx: &egui::Context,
+        everything: bool,
+        web: bool,
+    ) -> Result<(), String> {
         let build = if everything {
             investigation::repeat_jobs
         } else {
@@ -827,32 +842,97 @@ impl App {
             .iter()
             .map(|job| job.engine)
             .collect();
-        let calibration = match self.calibration(&engines) {
-            Ok(calibration) => calibration,
-            Err(error) => {
-                self.status = error;
-                return;
-            }
-        };
+        let calibration = self.calibration(&engines)?;
         let jobs = build(self.results.checks(), self.timeout, calibration.as_ref());
         if jobs.is_empty() {
-            self.status = "Vidocq no longer asks these sites, so there is nothing to check.".into();
-            return;
+            return Err("Vidocq no longer asks these sites, so there is nothing to check.".into());
         }
         let (record, filed) = (self.results.record(), self.results.filed());
         let query = self.results.query().to_owned();
         if !everything {
             self.launch(ctx, jobs, query, Target::Existing(record), filed);
-            return;
+            return Ok(());
         }
         if let Err(error) = self.results.begin(self.db.as_ref()) {
             self.status = error;
         }
-        if filed.person.is_none() {
+        if web && filed.person.is_none() {
             let usernames: Vec<_> = query.split(", ").map(str::to_owned).collect();
             self.results.search_web(ctx, self.db.as_ref(), &usernames);
         }
         self.launch(ctx, jobs, query, Target::Repeat(record), filed);
+        Ok(())
+    }
+
+    /// Puts the search on the Results page on the watch list, or takes it off.
+    fn toggle_watched(&mut self) {
+        let record = self.results.record();
+        let saved = self
+            .db
+            .as_ref()
+            .zip(record)
+            .and_then(|(database, id)| history::get(database, id).ok().flatten());
+        // SQLite writes "2026-01-02 03:04:05", also in UTC.
+        let made = saved.map(|saved| format!("{}Z", saved.created.replace(' ', "T")));
+        self.watch.toggle(watch::Item {
+            query: self.results.query().to_owned(),
+            record,
+            checked_at: made.unwrap_or_default(),
+            problem: String::new(),
+        });
+    }
+
+    /// Starts the next check of the watch list. What can't be checked says why, and the one
+    /// after it is started instead. `receive` comes back here when a check is done.
+    fn check_next_watched(&mut self, ctx: &egui::Context) {
+        while let Some(item) = self.watch.next() {
+            match self.check_watched(ctx, &item) {
+                Ok(()) => return,
+                Err(problem) => self.watch.finished(Err(problem)),
+            }
+        }
+        self.status = "The watch list is done. What changed is on the Watch list page.".into();
+    }
+
+    /// Searches for a watched item again to compare, or for the first time. The web is left
+    /// out: its pages are not compared, and every item would open a browser window.
+    /// shortcut: each check takes over the Results page, as any new search does; give the
+    /// watch list a `ResultsPanel` of its own when that gets in the way of reading.
+    fn check_watched(&mut self, ctx: &egui::Context, item: &watch::Item) -> Result<(), String> {
+        let database = self
+            .db
+            .as_ref()
+            .ok_or("Your history could not be opened, so there is nothing to compare with.")?;
+        let Some(id) = item.record else {
+            self.search_accounts(ctx, &item.query, false)?;
+            self.only_accounts();
+            return Ok(());
+        };
+        // The number of a deleted search can be given to another one later.
+        let saved = history::get(database, id).map_err(|error| error.to_string())?;
+        if !saved.is_some_and(|saved| watch::same(&saved.usernames, &item.query)) {
+            self.watch.forget_record(&item.query);
+            return Err("The last check is no longer in History, so there is nothing to compare with. The next check starts over.".into());
+        }
+        self.results.open(database, id)?;
+        self.only_accounts();
+        self.try_again(ctx, true, false)
+    }
+
+    /// What the search that was just saved says about a watched item.
+    /// shortcut: only the last two searches are compared, so an account that gave no answer
+    /// in one check is not called gone or changed in the next; use the latest real answers
+    /// like `results::earlier` does for a person when such changes get missed.
+    fn watched_result(&self) -> Result<watch::Checked, String> {
+        let database = self.db.as_ref();
+        let (database, record) = database
+            .zip(self.results.record())
+            .ok_or("The search could not be saved in History.")?;
+        Ok(watch::Checked {
+            record,
+            at: clock::now(),
+            changes: results::changes_in(database, record)?,
+        })
     }
 
     /// The Results page is about accounts alone again.
@@ -992,7 +1072,7 @@ impl App {
         self.status.clear();
     }
 
-    fn receive(&mut self) {
+    fn receive(&mut self, ctx: &egui::Context) {
         let Some(task) = &mut self.task else {
             return;
         };
@@ -1012,6 +1092,30 @@ impl App {
             }
         };
         let task = self.task.take().unwrap();
+        let stopped = task.cancel.load(Ordering::Relaxed);
+        let ended = self.finish(task, result);
+        if !self.watch.checking() {
+            return;
+        }
+        let checked = match ended {
+            Ok(()) => self.watched_result(),
+            Err(_) if stopped => Err("You stopped this check.".into()),
+            Err(problem) => Err(format!("This check didn't work. {problem}")),
+        };
+        self.watch.finished(checked);
+        if stopped {
+            self.watch.stop();
+        } else {
+            self.check_next_watched(ctx);
+        }
+    }
+
+    /// Shows and saves what a search found. Says why when it can't be relied on.
+    fn finish(
+        &mut self,
+        task: Task,
+        result: Result<investigation::Outcome, String>,
+    ) -> Result<(), String> {
         self.people.refresh();
         let _ = task.thread.join();
         match &result {
@@ -1029,7 +1133,7 @@ impl App {
         let outcome = match result {
             Ok(outcome) => outcome,
             Err(error) => {
-                self.status = error;
+                self.status.clone_from(&error);
                 if !matches!(task.target, Target::Existing(_)) {
                     // Keep what was already found, and list the rest as not checked.
                     match self.results.keep_partial(
@@ -1043,7 +1147,7 @@ impl App {
                         Err(error) => self.status.push_str(&format!(" · {error}")),
                     }
                 }
-                return;
+                return Err(error);
             }
         };
         let (timed_out, unfinished) = (outcome.output.timed_out, outcome.output.unfinished);
@@ -1068,12 +1172,17 @@ impl App {
                 " · Ran out of time, {unfinished} sites were not asked"
             ));
         }
-        if self.results.offline() {
+        let offline = self.results.offline();
+        if offline {
             self.status = OFFLINE.into();
         }
-        for problem in outcome.failures.into_iter().chain(shown.err()) {
+        for problem in outcome.failures.iter().chain(shown.as_ref().err()) {
             self.status.push_str(&format!(" · {problem}"));
         }
+        if offline {
+            return Err(OFFLINE.into());
+        }
+        shown
     }
 }
 
@@ -1199,7 +1308,7 @@ impl eframe::App for App {
             self.seen = Some(self.page);
             app_log::note(format!("Page: {}", menu::name(self.page)));
         }
-        self.receive();
+        self.receive(ctx);
         if let Err(error) = self.results.poll_web(self.db.as_ref()) {
             self.status = error;
         }
@@ -1300,12 +1409,14 @@ impl App {
                     return;
                 }
                 let busy = self.task.is_some();
+                let watched = self.watch.has(self.results.query());
                 match self
                     .results
-                    .show(ui, self.db.as_ref(), busy, &mut self.status)
+                    .show(ui, self.db.as_ref(), busy, watched, &mut self.status)
                 {
                     Some(results::Action::Retry) => self.ask_again(ctx, false),
                     Some(results::Action::Repeat) => self.ask_again(ctx, true),
+                    Some(results::Action::Watch) => self.toggle_watched(),
                     Some(results::Action::Follow(trail)) => match trail {
                         leads::Trail::Account(lead) => self.follow(ctx, lead),
                         leads::Trail::Name(name) => self.suggest(name),
@@ -1382,6 +1493,12 @@ impl App {
             Page::Friends => {
                 if let Some(name) = self.friends.show(ui) {
                     self.search_for(ctx, name);
+                }
+            }
+            Page::Watch => {
+                if self.watch.show(ui, self.task.is_some()) {
+                    self.watch.begin();
+                    self.check_next_watched(ctx);
                 }
             }
             Page::Clips => self.clips.show(ui),
