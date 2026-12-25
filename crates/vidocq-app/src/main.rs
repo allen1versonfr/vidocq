@@ -25,6 +25,8 @@ mod evaluation;
 mod export;
 mod fixture_feedback;
 mod fixture_runner;
+mod follows;
+mod follows_page;
 mod gallery;
 mod history;
 mod investigation;
@@ -441,6 +443,7 @@ enum Page {
     People,
     Address,
     Posts,
+    Follows,
     Vsco,
     CleanSweep,
     Email,
@@ -528,6 +531,7 @@ struct App {
     name: name_page::NamePage,
     photo: photo_page::PhotoPage,
     posts: posts_page::PostsPage,
+    follows: follows_page::FollowsPage,
     car: car_page::CarPage,
     bitcoin: bitcoin_page::BitcoinPage,
     association: association::AssociationPanel,
@@ -601,7 +605,8 @@ impl App {
             website: website_page::WebsitePage::default(),
             name: name_page::NamePage::default(),
             photo: photo_page::PhotoPage::default(),
-            posts: posts_page::PostsPage::new(logins),
+            posts: posts_page::PostsPage::new(logins.clone()),
+            follows: follows_page::FollowsPage::new(logins),
             car: car_page::CarPage::default(),
             bitcoin: bitcoin_page::BitcoinPage::default(),
             association: association::AssociationPanel::default(),
@@ -1179,6 +1184,7 @@ impl eframe::App for App {
             self.status = error;
         }
         self.updates.poll(ctx);
+        self.follows.poll();
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.add_space(9.0);
             ui.horizontal(|ui| {
@@ -1243,6 +1249,7 @@ impl App {
             || self.results.saving_pictures()
             || self.vsco.busy()
             || self.posts.busy()
+            || self.follows.busy()
             || self.cleansweep.busy()
     }
 
@@ -1279,6 +1286,10 @@ impl App {
                     Some(results::Action::OldPages(link)) => {
                         self.old_pages.start(ctx, &link);
                         self.page = Page::OldPages;
+                    }
+                    Some(results::Action::Follows(site, username)) => {
+                        self.follows.open(site, username);
+                        self.page = Page::Follows;
                     }
                     Some(results::Action::Built(person)) => self.people.go_to(Some(person)),
                     Some(results::Action::NewSearch) => self.page = Page::Search,
@@ -1324,7 +1335,8 @@ impl App {
                     self.open_search(id);
                 }
             }
-            Page::Posts => self.posts.show(ui),
+            Page::Posts => self.posts.show(ui, self.follows.busy()),
+            Page::Follows => self.follows.show(ui, self.posts.busy()),
             Page::Vsco => {
                 let database = self.db.as_ref();
                 if let Some(id) = self.vsco.show(ui, database, self.timeout, &mut self.status) {

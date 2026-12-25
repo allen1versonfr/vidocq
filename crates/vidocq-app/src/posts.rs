@@ -28,7 +28,7 @@ const QUIET: Duration = Duration::from_secs(15);
 /// Going slower than a person keeps the load on the site low.
 const PAUSE: Duration = Duration::from_millis(2_000);
 const LOGIN_TIME: Duration = Duration::from_secs(600);
-const PRIVATE: &str = "This account is private, and Vidocq only saves public ones";
+pub const PRIVATE: &str = "This account is private, and Vidocq only saves public ones";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Site {
@@ -37,6 +37,12 @@ pub enum Site {
 }
 
 impl Site {
+    pub fn find(name: &str) -> Option<Self> {
+        let both = [Self::Instagram, Self::TikTok];
+        both.into_iter()
+            .find(|site| site.name().eq_ignore_ascii_case(name))
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Instagram => "Instagram",
@@ -54,7 +60,8 @@ impl Site {
     /// Both sites set a cookie with this name once somebody is signed in.
     const SESSION: &str = "sessionid";
 
-    fn loads(self) -> &'static [&'static str] {
+    /// Parts of the addresses from which the page loads its data.
+    pub fn loads(self) -> &'static [&'static str] {
         match self {
             Self::Instagram => &["/graphql", "/api/v1/"],
             Self::TikTok => &["/api/post/item_list"],
@@ -304,8 +311,14 @@ impl Feed {
     }
 }
 
-/// Scrolls the page and whatever part of it scrolls by itself, and returns the data that
-/// came with the page.
+/// Whether an answer of the site says that this profile is private.
+pub fn is_private(site: Site, profile: &str, answer: &str) -> bool {
+    let mut feed = Feed::default();
+    feed.read(site, profile, answer);
+    feed.private
+}
+
+/// Scrolls the page and whatever part of it scrolls by itself.
 const SCROLL: &str = r#"(() => {
     window.scrollTo(0, document.documentElement.scrollHeight);
     for (const part of document.querySelectorAll("main, main *, #main-content-others_homepage"))
@@ -314,10 +327,12 @@ const SCROLL: &str = r#"(() => {
             part.scrollTo(0, part.scrollHeight);
 })()"#;
 
-const BUILT_IN: &str = r#"[...document.querySelectorAll('script[type="application/json"]')]
+/// The data that came with the page.
+pub const BUILT_IN: &str = r#"[...document.querySelectorAll('script[type="application/json"]')]
     .map(script => script.textContent)"#;
 
-fn sign_in(
+/// Waits until the user is signed in to the site.
+pub fn sign_in(
     window: &mut Window,
     site: Site,
     cancel: &AtomicBool,

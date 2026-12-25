@@ -298,6 +298,12 @@ Saves the posts of one profile: photos and videos, named by date, with a list of
 
 The login stays in a browser folder of its own on this computer (`%LOCALAPPDATA%\Vidocq\logins`) until **Log out of both** deletes it. Both sites forbid automatic saving and can lock or ban the account that is used. Private accounts are left out, even when the user may see them, and so are stories. The posts belong to the person who made them.
 
+## Following and followers
+
+**Following & followers** under More tools saves whom an Instagram or TikTok profile follows and who follows it. Choose the site, type the username and press **Get follows**. **Save follows** on a match in the results opens the page with the name filled in. It uses the same browser window and login as saving posts, so the same warning applies: both sites forbid automatic reading and can lock or ban the account that is used. Vidocq scrolls through both lists and saves the usernames and the time (UTC) to `%LOCALAPPDATA%\Vidocq\follows`, in a folder for each site. Run it again later to see who is new and who is gone; only the latest lists are kept. **Stop** saves nothing from that run.
+
+Private accounts are left out, even when the user may see them. Vidocq reads at most 2,000 names of each list, and doesn't call anybody gone from a list that was cut off there. When the site shows far fewer names than it counts, Vidocq says so and keeps the names from last time. Following somebody does not prove that two people know each other.
+
 ## Saving photos
 
 The VSCO page has a **Save all photos** button, and a VSCO match in the results has a **Save photos** button. Choose a folder and Vidocq opens the profile in a window, scrolls to the end and saves the photos that everyone can see, in the largest size the site hands out. Run it again later and only new photos are added. Photos that could not be saved are listed with the reason and a link to look at them, and **Try the missing ones again** gets only those. Vidocq also says so when VSCO stops giving its list before the end. "All photos.html" in the same folder shows them all, with where they came from, a SHA-256 fingerprint of each file and what the last run missed. Dates in file names are worked out from the site's photo numbers and can be wrong. Videos and journals are not saved, but links to the videos are listed. Vidocq does not sign in, use a key or get past private pages. The photos belong to the person who made them.

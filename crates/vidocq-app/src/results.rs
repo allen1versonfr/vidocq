@@ -17,7 +17,7 @@ use super::{
     history::{self, Filed},
     investigation,
     leads::{self, Sign, Ties, Trail},
-    library, media, people, photos, picture, sites,
+    library, media, people, photos, picture, posts, sites,
     username_web::UsernameWeb,
 };
 
@@ -92,6 +92,8 @@ pub enum Action {
     Window(String, String),
     /// Look for old copies of this profile.
     OldPages(String),
+    /// Have this profile ready on the page for followers.
+    Follows(posts::Site, String),
     /// This person was just made. Have them ready on the People page.
     Built(i64),
     /// Open the Search page.
@@ -1069,6 +1071,18 @@ impl ResultsPanel {
                         if button.clicked() {
                             let link = text(&self.rows[index]["profile"], "url").to_owned();
                             action = Some(Action::OldPages(link));
+                        }
+                        let profile = &self.rows[index]["profile"];
+                        if let Some(site) = posts::Site::find(text(profile, "platform"))
+                            && ui
+                                .small_button("Save follows")
+                                .on_hover_text(
+                                    "Opens the page that saves whom this profile follows and who follows it.",
+                                )
+                                .clicked()
+                        {
+                            let name = text(profile, "username").to_owned();
+                            action = Some(Action::Follows(site, name));
                         }
                     });
                     if let Some(lead) = show_leads(ui, leads, busy) {

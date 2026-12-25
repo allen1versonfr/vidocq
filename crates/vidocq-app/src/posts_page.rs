@@ -14,7 +14,7 @@ use super::{
 };
 
 /// The site and username in what was typed: a link, or a name on the chosen site.
-fn read(input: &str, chosen: Site) -> Result<(Site, String), String> {
+pub fn read(input: &str, chosen: Site) -> Result<(Site, String), String> {
     let input = input.trim();
     let is_link = input.contains('/');
     let (site, name) = if is_link {
@@ -111,16 +111,18 @@ impl PostsPage {
         self.saving = Some(Saving::new(run, "posts", owner));
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui) {
+    /// `taken` says that the page for followers uses the browser right now. Both share its
+    /// login, and it can't be open twice.
+    pub fn show(&mut self, ui: &mut egui::Ui, taken: bool) {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
-            .show(ui, |ui| self.contents(ui));
+            .show(ui, |ui| self.contents(ui, taken));
     }
 
-    fn contents(&mut self, ui: &mut egui::Ui) {
+    fn contents(&mut self, ui: &mut egui::Ui, taken: bool) {
         ui.heading("Save someone's Instagram or TikTok posts");
         ui.label("Pick the website, type the username, and choose a folder.");
-        let ready = self.saving.is_none();
+        let ready = self.saving.is_none() && !taken;
         ui.horizontal(|ui| {
             for site in [Site::Instagram, Site::TikTok] {
                 let name = egui::RichText::new(site.name()).size(17.0);
@@ -139,6 +141,9 @@ impl PostsPage {
         if ready && (ui.add_enabled(ready, button).clicked() || enter) {
             self.start(ui.ctx());
         }
+        if taken {
+            ui.label("Vidocq is still reading who follows whom. Wait until that is done.");
+        }
         if !self.problem.is_empty() {
             ui.colored_label(ui.visuals().error_fg_color, &self.problem);
         }
@@ -156,10 +161,10 @@ impl PostsPage {
         ui.label("2. Leave the window open. It scrolls by itself, which can take a long time for big profiles.");
         ui.label("3. Do it again later to get only the new posts.");
         ui.weak("Private accounts and stories are not saved. The posts belong to the person who made them, so ask before you share them.");
-        self.show_logout(ui);
+        self.show_logout(ui, taken);
     }
 
-    fn show_logout(&mut self, ui: &mut egui::Ui) {
+    fn show_logout(&mut self, ui: &mut egui::Ui, taken: bool) {
         let Some(logins) = self.logins.as_ref().filter(|folder| folder.exists()) else {
             return;
         };
@@ -168,7 +173,7 @@ impl PostsPage {
         let help =
             "Deletes the logins that this window remembers. Your normal browser stays as it is.";
         if ui
-            .add_enabled(self.saving.is_none(), button)
+            .add_enabled(self.saving.is_none() && !taken, button)
             .on_hover_text(help)
             .clicked()
         {

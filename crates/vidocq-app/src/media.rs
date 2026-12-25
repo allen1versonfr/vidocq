@@ -82,7 +82,7 @@ fn ending(bytes: &[u8]) -> Option<&'static str> {
 
 /// A folder name that Windows accepts and that can't lead out of its folder. A changed name
 /// gets a code, so two different names never share a folder.
-fn safe_name(name: &str) -> String {
+pub fn safe_name(name: &str) -> String {
     let clean: String = name
         .chars()
         .map(|c| match c {
@@ -175,7 +175,7 @@ fn saved(folder: &Path) -> Option<Manifest> {
 }
 
 /// A half-written file must never look like a saved one.
-fn write(folder: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+pub fn write(folder: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
     let part = folder.join(format!("{name}.part"));
     std::fs::write(&part, bytes)
         .and_then(|()| std::fs::rename(&part, folder.join(name)))
