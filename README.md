@@ -18,6 +18,7 @@ Each match shows what the profile says about itself, such as a picture, name, bi
 - **Same person as another account here?** shows a strong sign, a weak sign or no signs for each match, with the reasons. Only two accounts that link to each other count as strong, because that takes access to both. The same picture, website, name or bio, or a link in one direction, is weak: anyone can copy or link those. No sign is proof. Pictures are compared as images, resized copies included. Vidocq does not recognise faces.
 - **How these accounts connect** lists which account led to which.
 - **This profile mentions** offers what a profile names: accounts on supported sites (links, but also "ig: name" or @name in the bio), other @names, websites and email addresses. One click opens the right lookup. Nothing is followed automatically.
+- **Build person** makes one entry under People from all matches that are not hidden and the accounts they mention. It first shows how many there are, and checks nothing. Mentioned accounts can belong to somebody else, so look through the list afterwards.
 - **On the web** lists pages that show the username, such as forums and comments, found by the search engines. They are saved with the search.
 - **Labels and notes** save by themselves. **Hide** keeps a match out of the list, reports and exports without erasing it.
 - **Search again and compare** runs the same search again, keeps your notes and lists new, gone and changed accounts. An account is only called gone when the site says so, never because a check failed.

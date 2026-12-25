@@ -1277,6 +1277,7 @@ impl App {
                         self.old_pages.start(ctx, &link);
                         self.page = Page::OldPages;
                     }
+                    Some(results::Action::Built(person)) => self.people.go_to(Some(person)),
                     Some(results::Action::NewSearch) => self.page = Page::Search,
                     None => {}
                 }

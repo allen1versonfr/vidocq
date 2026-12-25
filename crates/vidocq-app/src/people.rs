@@ -12,7 +12,9 @@ use crate::{
     address_lookup,
     changes::Change,
     history::{self, Kind, Person},
-    investigation, library, lookup,
+    investigation,
+    leads::{self, Lead},
+    library, lookup,
     phone::{self, Facts},
     phone_lookup, phone_page, results, sites,
 };
@@ -63,6 +65,38 @@ impl Member {
         })
     }
 
+    /// An account that a profile mentions.
+    fn from_lead(lead: &Lead, checks: &[Value]) -> Self {
+        let username = sites::short_name(&lead.platform, &lead.username).to_owned();
+        let (platform, url, engine) = match sites::find(&lead.platform) {
+            Some(site) => (
+                site.name.clone(),
+                site.profile(&site.full_name(&username)),
+                "native",
+            ),
+            None => {
+                let key = investigation::account_key(
+                    &json!({"platform":lead.platform,"username":username}),
+                );
+                let engine = checks
+                    .iter()
+                    .find(|check| investigation::account_key(check) == key)
+                    .and_then(|check| check["engine"].as_str());
+                (
+                    lead.platform.clone(),
+                    String::new(),
+                    engine.unwrap_or("sherlock"),
+                )
+            }
+        };
+        Self::Account {
+            platform,
+            username,
+            url,
+            engine: engine.to_owned(),
+        }
+    }
+
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Name { name: a }, Self::Name { name: b }) => a.eq_ignore_ascii_case(b),
@@ -111,6 +145,39 @@ pub fn add(database: &Connection, person: i64, member: &Member) -> Result<bool, 
     all.push(member.clone());
     store(database, person.id, &all)?;
     Ok(true)
+}
+
+/// What a search offers for a new person: the accounts it found and those they mention.
+pub fn from_search(rows: &[Value], checks: &[Value]) -> (Vec<Member>, Vec<Member>) {
+    let found = rows
+        .iter()
+        .filter(|row| row["removed"] != true)
+        .filter_map(|row| Member::from_row(row, checks))
+        .collect();
+    let mentioned = leads::mentioned(rows, checks)
+        .iter()
+        .map(|lead| Member::from_lead(lead, checks))
+        .collect();
+    (found, mentioned)
+}
+
+/// Makes a person who has all of this, or nobody when something fails. Returns the person
+/// and how many things were added.
+pub fn build(
+    database: &Connection,
+    name: &str,
+    members: &[Member],
+) -> Result<(i64, usize), String> {
+    let transaction = database
+        .unchecked_transaction()
+        .map_err(|error| error.to_string())?;
+    let person = history::add_person(&transaction, name).map_err(|error| error.to_string())?;
+    let mut added = 0;
+    for member in members {
+        added += usize::from(add(&transaction, person, member)?);
+    }
+    transaction.commit().map_err(|error| error.to_string())?;
+    Ok((person, added))
 }
 
 fn store(database: &Connection, person: i64, members: &[Member]) -> Result<(), String> {
@@ -369,7 +436,8 @@ impl PeoplePanel {
             .inner
     }
 
-    fn go_to(&mut self, person: Option<i64>) {
+    /// Opens this person, or the list of all people.
+    pub fn go_to(&mut self, person: Option<i64>) {
         self.open = person;
         self.overview = None;
         self.confirm_delete = false;
@@ -762,5 +830,66 @@ mod tests {
             number: "+12025550101".into(),
         };
         assert!(with(&database, &other).is_empty());
+    }
+
+    #[test]
+    fn a_search_becomes_one_person_with_the_mentioned_accounts() {
+        let folder = tempfile::tempdir().unwrap();
+        let database = history::open(&folder.path().join("history.sqlite")).unwrap();
+        let row = |platform: &str, username: &str, bio: &str| {
+            json!({"profile":{"platform":platform,"username":username,
+                "url":format!("https://example.invalid/{username}"),"details":{"bio":bio}}})
+        };
+        let mut hidden = row("gitlab", "hidden", "snap: not_this");
+        hidden["removed"] = json!(true);
+        let rows = [
+            row("github", "fixture", "ig: kim.example and kim@example.org"),
+            // The same account in other capitals.
+            row(
+                "GitHub",
+                "Fixture",
+                "https://bsky.app/profile/kim.bsky.social",
+            ),
+            // No check says which engine can ask again.
+            row("some forum", "fixture", ""),
+            hidden,
+        ];
+        let (found, mentioned) = from_search(&rows, &[]);
+        assert_eq!((found.len(), mentioned.len()), (2, 2));
+        let all = [found, mentioned].concat();
+        let (id, added) = build(&database, "Fixture Person", &all).unwrap();
+        assert_eq!(added, 3);
+        let person = history::person(&database, id).unwrap().unwrap();
+        let members = members(&person).unwrap();
+        let names: Vec<_> = members.iter().map(Member::describe).collect();
+        assert_eq!(
+            names,
+            [
+                "fixture on GitHub",
+                "kim.example on Instagram",
+                "kim on Bluesky"
+            ]
+        );
+        let Member::Account { url, engine, .. } = &members[2] else {
+            panic!("not an account");
+        };
+        assert_eq!(url, "https://bsky.app/profile/kim.bsky.social");
+        assert_eq!(engine, "native");
+    }
+
+    #[test]
+    fn a_mention_on_an_unlisted_site_uses_the_engine_that_checked_it() {
+        let lead = Lead {
+            platform: "Some Forum".into(),
+            username: "alt".into(),
+            source: String::new(),
+        };
+        let engine = |checks: &[Value]| match Member::from_lead(&lead, checks) {
+            Member::Account { engine, .. } => engine,
+            _ => panic!("not an account"),
+        };
+        let check = json!({"engine":"supplemental_api","platform":"some forum","username":"alt"});
+        assert_eq!(engine(&[check]), "supplemental_api");
+        assert_eq!(engine(&[]), "sherlock");
     }
 }

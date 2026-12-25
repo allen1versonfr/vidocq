@@ -286,6 +286,27 @@ pub fn suggest(rows: &[Value], checks: &[Value]) -> Vec<Vec<Trail>> {
         .collect()
 }
 
+/// Every account the matches mention, without those of hidden matches.
+pub fn mentioned(rows: &[Value], checks: &[Value]) -> Vec<Lead> {
+    // `suggest` lists an account only under the first match that names it, so a hidden
+    // match must not be the one. The hidden account itself still counts as known.
+    let (hidden, shown): (Vec<Value>, Vec<Value>) =
+        rows.iter().cloned().partition(|row| row["removed"] == true);
+    let known: Vec<_> = checks
+        .iter()
+        .cloned()
+        .chain(hidden.into_iter().map(|mut row| row["profile"].take()))
+        .collect();
+    suggest(&shown, &known)
+        .into_iter()
+        .flatten()
+        .filter_map(|trail| match trail {
+            Trail::Account(lead) => Some(lead),
+            Trail::Name(_) | Trail::Website(_) | Trail::Email(_) => None,
+        })
+        .collect()
+}
+
 /// A comparable address, or nothing for the front page of a site everyone shares.
 fn page(url: &Url) -> Option<String> {
     let host = url.host_str()?;
@@ -659,6 +680,33 @@ mod tests {
         ] {
             assert!(trails("gitlab", nothing).is_empty(), "{nothing}");
         }
+    }
+
+    #[test]
+    fn only_accounts_that_visible_matches_mention_are_collected() {
+        let bio = "ig: shared.name, @someone, https://example.org, kim@example.org";
+        let mut rows = [
+            row(
+                "gitlab",
+                "hidden",
+                json!({"bio":format!("{bio} snap: only_hidden")}),
+            ),
+            row(
+                "lichess",
+                "shown",
+                json!({"bio":bio,"links":["https://gitlab.com/hidden"]}),
+            ),
+        ];
+        rows[0]["removed"] = json!(true);
+        let names = |rows: &[Value]| -> Vec<_> {
+            mentioned(rows, &[])
+                .into_iter()
+                .map(|lead| format!("{}/{}", lead.platform, lead.username))
+                .collect()
+        };
+        assert_eq!(names(&rows), ["Instagram/shared.name"]);
+        rows[1]["removed"] = json!(true);
+        assert!(names(&rows).is_empty());
     }
 
     #[test]

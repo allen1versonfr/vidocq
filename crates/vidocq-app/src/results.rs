@@ -81,7 +81,7 @@ fn matches_filter(row: &Value, filter: &str) -> bool {
     .any(|value| value.to_lowercase().contains(filter))
 }
 
-/// Something the reviewer asked for that needs the network.
+/// Something the reviewer asked for that needs the network or another page.
 pub enum Action {
     Retry,
     /// Run the same search again and show what changed.
@@ -91,6 +91,8 @@ pub enum Action {
     Window(String, String),
     /// Look for old copies of this profile.
     OldPages(String),
+    /// This person was just made. Have them ready on the People page.
+    Built(i64),
     /// Open the Search page.
     NewSearch,
 }
@@ -127,6 +129,8 @@ pub struct ResultsPanel {
     stale: bool,
     saving: Option<Saving>,
     saved: Option<SavedPhotos>,
+    /// Typed under "Build person".
+    person_name: String,
 }
 
 /// Photos of one profile that are being saved.
@@ -718,6 +722,55 @@ impl ResultsPanel {
                 Ok(()) => self.place.filed.case = case,
                 Err(error) => *status = error.to_string(),
             }
+        }
+        if !busy && self.rows.iter().any(|row| !removed(row)) {
+            action = self.show_build(ui, database, status).or(action);
+        }
+        action
+    }
+
+    /// Makes one person out of the matches and the accounts they mention.
+    fn show_build(
+        &mut self,
+        ui: &mut egui::Ui,
+        database: &Connection,
+        status: &mut String,
+    ) -> Option<Action> {
+        let mut action = None;
+        let menu = ui.menu_button("Build person", |ui| {
+            ui.set_min_width(280.0);
+            let (found, mentioned) = people::from_search(&self.rows, &self.checks);
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut self.person_name).hint_text("Name of the person"),
+            );
+            let enter = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            let noun = |count| if count == 1 { "account" } else { "accounts" };
+            ui.label(format!(
+                "{} found {}, {} mentioned {}",
+                found.len(),
+                noun(found.len()),
+                mentioned.len(),
+                noun(mentioned.len())
+            ));
+            ui.weak("Some can belong to somebody else. You can remove those under People.");
+            let name = self.person_name.trim();
+            let all = [found, mentioned].concat();
+            let ready = !name.is_empty() && !all.is_empty();
+            let button = ui.add_enabled(ready, egui::Button::new("Add this person"));
+            if button.clicked() || (enter && ready) {
+                ui.close_menu();
+                *status = match people::build(database, name, &all) {
+                    Ok((person, added)) => {
+                        action = Some(Action::Built(person));
+                        format!("Added {added} {} to person {name}.", noun(added))
+                    }
+                    Err(error) => error,
+                };
+            }
+        });
+        // Each time it opens, it starts with the searched name.
+        if menu.inner.is_none() {
+            self.person_name.clone_from(&self.query);
         }
         action
     }
