@@ -35,7 +35,8 @@ pub const MOST: usize = 100;
 /// A hundred clips take about 60 KB.
 const LARGEST_ANSWER: u64 = 4 * 1024 * 1024;
 const FOLDER: &str = "clips";
-const CLIPS: &str = "clips.json";
+/// The titles and other details of the clips.
+pub const CLIPS: &str = "clips.json";
 const MANIFEST: &str = "manifest.json";
 
 const QUESTION: &str = "query($login: String!, $first: Int!) { user(login: $login) { \

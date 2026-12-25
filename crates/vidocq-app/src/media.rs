@@ -18,7 +18,7 @@ use crate::{
 };
 
 const LARGEST: u64 = 10 * 1024 * 1024;
-const MANIFEST: &str = "manifest.json";
+pub const MANIFEST: &str = "manifest.json";
 
 /// Whether this is a size such as "400x400".
 fn is_size(text: &str) -> bool {

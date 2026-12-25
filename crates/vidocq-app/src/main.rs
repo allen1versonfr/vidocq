@@ -58,6 +58,8 @@ mod profile_details;
 mod reliability;
 mod report;
 mod results;
+mod reverse_image;
+mod reverse_image_page;
 mod search_box;
 mod site_check;
 mod sites;
@@ -452,6 +454,7 @@ enum Page {
     Follows,
     Clips,
     VideoFrame,
+    ReverseImage,
     Vsco,
     CleanSweep,
     Email,
@@ -542,6 +545,7 @@ struct App {
     follows: follows_page::FollowsPage,
     clips: clips_page::ClipsPage,
     video_frame: video_frame_page::VideoFramePage,
+    reverse_image: reverse_image_page::ReverseImagePage,
     car: car_page::CarPage,
     bitcoin: bitcoin_page::BitcoinPage,
     association: association::AssociationPanel,
@@ -619,6 +623,7 @@ impl App {
             follows: follows_page::FollowsPage::new(logins),
             clips: clips_page::ClipsPage::default(),
             video_frame: video_frame_page::VideoFramePage::default(),
+            reverse_image: reverse_image_page::ReverseImagePage::default(),
             car: car_page::CarPage::default(),
             bitcoin: bitcoin_page::BitcoinPage::default(),
             association: association::AssociationPanel::default(),
@@ -1199,6 +1204,7 @@ impl eframe::App for App {
         self.follows.poll();
         self.clips.poll();
         self.video_frame.poll();
+        self.reverse_image.poll(self.page == Page::ReverseImage);
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.add_space(9.0);
             ui.horizontal(|ui| {
@@ -1266,6 +1272,7 @@ impl App {
             || self.follows.busy()
             || self.clips.busy()
             || self.video_frame.busy()
+            || self.reverse_image.busy()
             || self.cleansweep.busy()
     }
 
@@ -1359,6 +1366,7 @@ impl App {
             Page::Follows => self.follows.show(ui, self.posts.busy()),
             Page::Clips => self.clips.show(ui),
             Page::VideoFrame => self.video_frame.show(ui),
+            Page::ReverseImage => self.reverse_image.show(ui),
             Page::Vsco => {
                 let database = self.db.as_ref();
                 if let Some(id) = self.vsco.show(ui, database, self.timeout, &mut self.status) {
