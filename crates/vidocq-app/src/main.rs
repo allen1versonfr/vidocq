@@ -54,6 +54,7 @@ mod phone_page;
 mod photo_page;
 mod photos;
 mod picture;
+mod picture_matches_page;
 mod platforms;
 mod posts;
 mod posts_page;
@@ -466,6 +467,7 @@ enum Page {
     VideoFrame,
     Transcript,
     ReverseImage,
+    PictureMatches,
     Vsco,
     CleanSweep,
     Email,
@@ -556,6 +558,7 @@ struct App {
     follows: follows_page::FollowsPage,
     friends: friends_page::FriendsPage,
     mentions: mentions_page::MentionsPage,
+    picture_matches: picture_matches_page::PictureMatchesPage,
     watch: watch_page::WatchPage,
     clips: clips_page::ClipsPage,
     video_frame: video_frame_page::VideoFramePage,
@@ -638,6 +641,7 @@ impl App {
             follows: follows_page::FollowsPage::new(logins),
             friends: friends_page::FriendsPage::default(),
             mentions: mentions_page::MentionsPage::default(),
+            picture_matches: picture_matches_page::PictureMatchesPage::default(),
             watch: watch_page::WatchPage::new(data.clone()),
             clips: clips_page::ClipsPage::default(),
             video_frame: video_frame_page::VideoFramePage::default(),
@@ -1521,6 +1525,11 @@ impl App {
             Page::VideoFrame => self.video_frame.show(ui),
             Page::Transcript => self.transcript.show(ui, &self.names),
             Page::ReverseImage => self.reverse_image.show(ui),
+            Page::PictureMatches => {
+                if let Some(name) = self.picture_matches.show(ui) {
+                    self.search_for(ctx, name);
+                }
+            }
             Page::Vsco => {
                 let database = self.db.as_ref();
                 if let Some(id) = self.vsco.show(ui, database, self.timeout, &mut self.status) {

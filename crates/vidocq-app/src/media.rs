@@ -179,6 +179,62 @@ pub fn current(root: &Path, platform: &str, username: &str) -> Option<(String, S
     saved(&folder(root, platform, username)).map(|manifest| (manifest.sha256, manifest.look))
 }
 
+/// Accounts that have the same saved profile picture.
+#[derive(Debug, PartialEq)]
+pub struct Group {
+    /// Platform and username.
+    pub accounts: Vec<(String, String)>,
+    /// Empty when only the files are the same.
+    pub look: String,
+}
+
+/// The saved profile pictures that more than one account has, the most used first.
+pub fn matches(root: &Path) -> Vec<Group> {
+    let folders = |folder: &Path| {
+        let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+        entries.map(|entry| entry.path())
+    };
+    let mut same: Vec<Vec<Manifest>> = Vec::new();
+    // shortcut: only equal looks match and each picture is compared with all others,
+    // use picture::same_look when copies are missed and an index beyond some 10,000 pictures.
+    for manifest in folders(root)
+        .flat_map(|platform| folders(&platform))
+        .filter_map(|account| saved(&account))
+    {
+        // One picture can tie two groups together: one by its file, the other by its look.
+        let (tied, mut rest): (Vec<_>, Vec<_>) = same
+            .into_iter()
+            .partition(|group| group.iter().any(|other| other.same_picture(&manifest)));
+        rest.push(tied.into_iter().flatten().chain([manifest]).collect());
+        same = rest;
+    }
+    let mut groups: Vec<Group> = same
+        .into_iter()
+        .map(|group| {
+            let looks = group.iter().map(|manifest| &manifest.look);
+            let look = looks.filter(|look| !look.is_empty()).min().cloned();
+            let mut accounts: Vec<_> = group
+                .into_iter()
+                .map(|manifest| (manifest.platform, manifest.username))
+                .collect();
+            accounts.sort();
+            accounts.dedup();
+            Group {
+                accounts,
+                look: look.unwrap_or_default(),
+            }
+        })
+        .filter(|group| group.accounts.len() > 1)
+        .collect();
+    groups.sort_by(|a, b| {
+        let order = b.accounts.len().cmp(&a.accounts.len());
+        order
+            .then_with(|| a.look.cmp(&b.look))
+            .then_with(|| a.accounts.cmp(&b.accounts))
+    });
+    groups
+}
+
 /// A half-written file must never look like a saved one.
 pub fn write(folder: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
     let part = folder.join(format!("{name}.part"));
@@ -515,6 +571,108 @@ mod tests {
         assert!(manifest("a", "").same_picture(&manifest("a", "")));
         assert!(!manifest("a", "").same_picture(&manifest("b", "")));
         assert!(manifest("a", "look").same_picture(&manifest("b", "look")));
+    }
+
+    /// Saves a made-up picture with this look.
+    fn keep(root: &Path, platform: &str, username: &str, bytes: &str, look: &str) -> PathBuf {
+        let folder = folder(root, platform, username);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("profile.png"), bytes).unwrap();
+        let manifest = Manifest {
+            platform: platform.into(),
+            username: username.into(),
+            profile_url: String::new(),
+            image_url: String::new(),
+            fetched_at: String::new(),
+            file: "profile.png".into(),
+            sha256: format!("{:x}", Sha256::digest(bytes)),
+            look: look.into(),
+        };
+        let text = serde_json::to_vec(&manifest).unwrap();
+        std::fs::write(folder.join(MANIFEST), text).unwrap();
+        folder
+    }
+
+    fn group(look: &str, accounts: &[(&str, &str)]) -> Group {
+        let owned =
+            |(platform, username): &(&str, &str)| (platform.to_string(), username.to_string());
+        Group {
+            accounts: accounts.iter().map(owned).collect(),
+            look: look.into(),
+        }
+    }
+
+    #[test]
+    fn accounts_match_by_look_or_by_file() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        assert_eq!(matches(&root.join("missing")), []);
+        keep(root, "github", "single", "single", "single look");
+        // Blank pictures have no look.
+        keep(root, "github", "blank", "blank 1", "");
+        keep(root, "gitlab", "blank", "blank 2", "");
+        assert_eq!(matches(root), []);
+
+        // The folder can't have this name, but the list must.
+        keep(root, "github", "a:b", "look 1", "look");
+        keep(root, "gitlab", "other", "look 2", "look");
+        assert_eq!(
+            matches(root),
+            [group("look", &[("github", "a:b"), ("gitlab", "other")])]
+        );
+        // The same file as one of them, and the same look as nobody.
+        keep(root, "reddit", "third", "look 2", "another look");
+        let all = [("github", "a:b"), ("gitlab", "other"), ("reddit", "third")];
+        assert_eq!(matches(root), [group("another look", &all)]);
+    }
+
+    #[test]
+    fn one_account_ties_two_groups_together() {
+        let root = tempfile::tempdir().unwrap();
+        // The folders are read in this order, so the last one meets two groups.
+        keep(root.path(), "a", "file", "same", "1");
+        keep(root.path(), "b", "look", "other", "2");
+        keep(root.path(), "c", "both", "same", "2");
+        let all = [("a", "file"), ("b", "look"), ("c", "both")];
+        assert_eq!(matches(root.path()), [group("1", &all)]);
+    }
+
+    #[test]
+    fn damaged_and_missing_pictures_do_not_match() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        keep(root, "github", "whole", "1", "look");
+        let folder = keep(root, "github", "damaged", "2", "look");
+        std::fs::write(folder.join(MANIFEST), "damaged").unwrap();
+        let folder = keep(root, "github", "missing", "3", "look");
+        std::fs::remove_file(folder.join("profile.png")).unwrap();
+        let folder = keep(root, "github", "changed", "4", "look");
+        std::fs::write(folder.join("profile.png"), "changed").unwrap();
+        assert_eq!(matches(root), []);
+    }
+
+    #[test]
+    fn the_largest_groups_come_first() {
+        let root = tempfile::tempdir().unwrap();
+        for (platform, username, look) in [
+            ("gitlab", "z", "b"),
+            ("github", "y", "b"),
+            ("github", "x", "b"),
+            ("github", "2", "c"),
+            ("github", "1", "c"),
+            ("github", "4", "a"),
+            ("github", "3", "a"),
+        ] {
+            keep(root.path(), platform, username, username, look);
+        }
+        assert_eq!(
+            matches(root.path()),
+            [
+                group("b", &[("github", "x"), ("github", "y"), ("gitlab", "z")]),
+                group("a", &[("github", "3"), ("github", "4")]),
+                group("c", &[("github", "1"), ("github", "2")]),
+            ]
+        );
     }
 
     #[test]
