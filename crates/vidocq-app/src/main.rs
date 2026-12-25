@@ -1536,6 +1536,10 @@ impl App {
             Page::Name => match self.name.show(ui) {
                 Some(name_page::Next::Suggest(name)) => self.suggest(name),
                 Some(name_page::Next::Search(name)) => self.search_for(ctx, name),
+                Some(name_page::Next::Email(address)) => {
+                    self.email.open(ctx, address);
+                    self.page = Page::Email;
+                }
                 None => {}
             },
             Page::OldPages => self.old_pages.show(ui),

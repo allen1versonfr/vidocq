@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use crate::variants;
+use crate::{email_page, variants};
 
 const LIMIT: usize = 40;
 const LONGEST: usize = 30;
@@ -123,6 +123,35 @@ pub fn ideas(name: &str) -> Vec<Idea> {
         add(&[f, m, last], &["", "."], "both initials and last name");
     }
     tidy(&words.join(" "), ideas)
+}
+
+/// Likely addresses of somebody with this name at a school, the most likely kinds first.
+/// `school_domain` is a plain domain such as "uic.edu"; anything else gives nothing.
+// shortcut: names under four letters ("bli" for Bo Li) are missing because `ideas` drops them, build the names here if short ones matter
+pub fn email_ideas(name: &str, school_domain: &str) -> Vec<String> {
+    let words = words(name);
+    let [first, .., last] = words.as_slice() else {
+        return Vec::new();
+    };
+    let likely = [
+        format!("{first}.{last}"),
+        format!("{first}{last}"),
+        format!("{first}_{last}"),
+        format!("{}{last}", &first[..1]),
+        first.clone(),
+        last.clone(),
+    ];
+    // Without doubles and at most `LIMIT` already.
+    let mut ideas = ideas(name);
+    ideas.sort_by_key(|idea| {
+        let place = likely.iter().position(|handle| *handle == idea.handle);
+        place.unwrap_or(likely.len())
+    });
+    ideas
+        .into_iter()
+        .map(|idea| format!("{}@{school_domain}", idea.handle))
+        .filter(|address| email_page::parts(address).is_some())
+        .collect()
 }
 
 /// The words of the name that are in a username, such as "zoya" and "khan" in "zoyaurkhan".
@@ -264,6 +293,56 @@ mod tests {
         assert_eq!(tidy("name", same), [idea("Sample", "one")]);
         let many: Vec<_> = (0..60).map(|n| idea(&format!("name{n}"), "")).collect();
         assert_eq!(tidy("", many.clone()), many[..40]);
+    }
+
+    #[test]
+    fn a_name_and_a_school_give_addresses_with_the_likely_ones_first() {
+        let expected = [
+            "zoya.khan",
+            "zoyakhan",
+            "zoya_khan",
+            "zkhan",
+            "zoya",
+            "khan",
+            "zoya-khan",
+            "khanzoya",
+            "khan.zoya",
+            "khan_zoya",
+            "khan-zoya",
+            "zoyak",
+            "z.khan",
+            "z_khan",
+            "z-khan",
+            "khan.z",
+            "khan_z",
+            "khan-z",
+        ]
+        .map(|name| format!("{name}@uic.edu"));
+        assert_eq!(email_ideas("Zoya Khan", "uic.edu"), expected);
+    }
+
+    #[test]
+    fn addresses_are_valid_and_listed_once() {
+        for name in ["Zoya Khan", "Khan Khan", "Zoya R. Khan Jr.", "J. O'Brien"] {
+            let found = email_ideas(name, "uic.edu");
+            assert!(!found.is_empty() && found.len() <= LIMIT, "{name}");
+            assert_eq!(found.iter().collect::<HashSet<_>>().len(), found.len());
+            for address in found {
+                let local = address.strip_suffix("@uic.edu").unwrap();
+                assert!(!local.starts_with('.') && !local.ends_with('.'));
+                assert!(!local.contains(".."), "{address}");
+            }
+        }
+        for (name, school) in [
+            ("Zoya Khan", ""),
+            ("Zoya Khan", "uic"),
+            ("Zoya Khan", "uic edu"),
+            ("Zoya", "uic.edu"),
+            ("Зоя Хан", "uic.edu"),
+            ("", "uic.edu"),
+        ] {
+            assert!(email_ideas(name, school).is_empty(), "{name} {school}");
+        }
     }
 
     #[test]

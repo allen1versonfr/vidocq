@@ -174,12 +174,14 @@ impl Answer {
     }
 }
 
-/// What the user wants to do with a username on this page.
+/// What the user wants to do with a username or an email address on this page.
 pub enum Next {
-    /// Put it into the search box.
+    /// Put the username into the search box.
     Suggest(String),
-    /// Search for it right away.
+    /// Search for the username right away.
     Search(String),
+    /// Check the address on the Email page.
+    Email(String),
 }
 
 #[derive(Default)]
@@ -317,12 +319,13 @@ impl NamePage {
             self.show_progress(ui);
         }
         let idea = show_ideas(ui, &self.name).map(Next::Search);
+        let email = show_emails(ui, &self.name, &read_school(&self.school)).map(Next::Email);
         let found = self
             .answer
             .as_ref()
             .and_then(|answer| show_answer(ui, answer, self.search.is_some()))
             .map(Next::Suggest);
-        idea.or(found)
+        idea.or(email).or(found)
     }
 
     fn show_progress(&mut self, ui: &mut egui::Ui) {
@@ -368,6 +371,32 @@ fn show_ideas(ui: &mut egui::Ui, name: &str) -> Option<String> {
                     }
                     ui.weak(idea.reason);
                 });
+            }
+        });
+    wanted
+}
+
+/// Addresses that the person may have at the school. Returns the one that was clicked.
+fn show_emails(ui: &mut egui::Ui, name: &str, school: &str) -> Option<String> {
+    // Not for an email address or half a name.
+    let person = Person::read(name, "").ok()?;
+    let emails = handle_ideas::email_ideas(&person.name, school);
+    if emails.is_empty() {
+        return None;
+    }
+    let mut wanted = None;
+    ui.add_space(6.0);
+    egui::CollapsingHeader::new(format!("Email guesses ({})", emails.len()))
+        .id_salt("email_guesses")
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.label(format!(
+                "Guesses at {school}. None of them is proof. Click one to check it on the Email page."
+            ));
+            for email in emails {
+                if ui.link(&email).clicked() {
+                    wanted = Some(email);
+                }
             }
         });
     wanted

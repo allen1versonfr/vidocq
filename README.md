@@ -274,6 +274,8 @@ With a **School website** such as `uic.edu`, up to three more questions look for
 
 **Handle ideas** on the same page lists usernames that the person may have, such as `sarahmiller`, `s.miller` and `miller_sarah`, as soon as a first and last name is typed. They are guesses from the name, and none of them is proof. Nothing is searched until you click one, which starts a normal username search for it. If another search is still running, the username is put into the search box instead. Only names in Latin letters give ideas; accents are left out. When the username of a profile in the list has a part of the name in it, Vidocq says which part.
 
+With a school website, **Email guesses** also lists addresses the person may have there, such as `sarah.miller@uic.edu`. None of them is proof; click one to check it on the Email page.
+
 ## Email
 
 Searches the web for pages that show the address, see Web search. Also tells whether it belongs to a website that gives out throwaway addresses, using a list inside the app, see [crates/vidocq-app/data](crates/vidocq-app/data/README.md). The web pages are not saved. An address that is not on the list can still be fake. A button searches for the part before the @ as a username.
