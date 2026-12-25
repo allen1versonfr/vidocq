@@ -38,6 +38,13 @@ pub enum Step {
     Found(usize),
     /// Photos done, out of all.
     Saved(usize, usize),
+    /// The story highlight that is being read, out of all, and which photo of it. The
+    /// photo is 0 while the highlight opens.
+    Highlight {
+        number: usize,
+        all: usize,
+        photo: usize,
+    },
     /// Photos that are tried a second time.
     Again(usize),
     Done(Result<Summary, String>),
@@ -51,6 +58,21 @@ pub struct Missed {
     /// Where it can be looked at.
     pub link: String,
     pub why: String,
+}
+
+/// A story highlight that could not be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unread {
+    pub title: String,
+    pub link: String,
+    pub why: String,
+}
+
+/// How reading story highlights went.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Highlights {
+    pub read: usize,
+    pub unread: Vec<Unread>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -67,11 +89,22 @@ pub struct Summary {
     pub stopped: bool,
     /// The site had more, but didn't show it.
     pub held_back: bool,
+    /// Only when the photos come from story highlights.
+    pub highlights: Option<Highlights>,
 }
 
 impl Summary {
     pub fn complete(&self) -> bool {
-        self.missed.is_empty() && self.unseen.is_none() && !self.held_back
+        self.missed.is_empty()
+            && self.unseen.is_none()
+            && !self.held_back
+            && self.unread().is_empty()
+    }
+
+    pub fn unread(&self) -> &[Unread] {
+        self.highlights
+            .as_ref()
+            .map_or(&[], |highlights| &highlights.unread)
     }
 
     /// `noun` is what was saved, such as "photos".
@@ -87,6 +120,9 @@ impl Summary {
             (new, 0) => format!("Saved {}.", photos(new, "")),
             (new, old) => format!("Saved {}. You already had {old}.", photos(new, "new ")),
         };
+        if let Some(highlights) = &self.highlights {
+            line = highlights.describe(&photos(self.new, ""), self.already);
+        }
         if !self.missed.is_empty() {
             line += &format!(" Missed {}.", photos(self.missed.len(), ""));
         }
@@ -97,6 +133,28 @@ impl Summary {
             line += " You stopped early, so there may be more.";
         } else if self.held_back {
             line += " The site stopped showing more. Try again tomorrow to get the rest.";
+        }
+        line
+    }
+}
+
+impl Highlights {
+    /// `saved` is what was saved, such as "3 photos".
+    fn describe(&self, saved: &str, already: usize) -> String {
+        let count = |count: usize| match count {
+            1 => "1 highlight".to_owned(),
+            _ => format!("{count} highlights"),
+        };
+        if self.read == 0 && self.unread.is_empty() {
+            return "No highlights were found on this profile.".into();
+        }
+        let mut line = format!("Saved {saved} from {}", count(self.read));
+        if !self.unread.is_empty() {
+            line += &format!("; {} couldn't be read", count(self.unread.len()));
+        }
+        line += ".";
+        if already > 0 {
+            line += &format!(" You already had {already}.");
         }
         line
     }
@@ -141,11 +199,20 @@ fn write_down(step: &Step) {
         Step::NeedsLogin => app_log::note("Saving: waiting for the login"),
         Step::Found(count) => app_log::note(format!("Saving: {count} found so far")),
         Step::Saved(..) => {}
+        Step::Highlight { number, all, photo } => {
+            if *photo == 0 {
+                app_log::note(format!("Saving: highlight {number} of {all}"));
+            }
+        }
         Step::Again(count) => app_log::note(format!("Saving: {count} once more")),
         Step::Done(Ok(summary)) => {
             app_log::note(format!("Saving done: {}", summary.describe("files")));
             for missed in summary.missed.iter().take(20) {
                 app_log::note(format!("Not saved: {}", missed.why));
+            }
+            // The log must not name anybody, so the titles are left out.
+            for unread in summary.unread().iter().take(20) {
+                app_log::note(format!("Highlight not read: {}", unread.why));
             }
         }
         Step::Done(Err(problem)) => app_log::note(format!("Saving ended: {problem}")),
@@ -785,6 +852,37 @@ mod tests {
     }
 
     #[test]
+    fn highlights_are_counted_in_the_result() {
+        let unread = Unread {
+            title: "Fixture".into(),
+            link: "https://www.instagram.com/stories/highlights/1/".into(),
+            why: "The site doesn't have it any more".into(),
+        };
+        let summary = |new, already, read, unread| Summary {
+            new,
+            already,
+            highlights: Some(Highlights { read, unread }),
+            ..Summary::default()
+        };
+        let whole = summary(12, 0, 3, Vec::new());
+        assert!(whole.complete());
+        assert_eq!(
+            whole.describe("photos"),
+            "Saved 12 photos from 3 highlights."
+        );
+        let part = summary(1, 4, 1, vec![unread.clone(), unread]);
+        assert!(!part.complete());
+        assert_eq!(
+            part.describe("photos"),
+            "Saved 1 photo from 1 highlight; 2 highlights couldn't be read. You already had 4."
+        );
+        assert_eq!(
+            summary(0, 0, 0, Vec::new()).describe("photos"),
+            "No highlights were found on this profile."
+        );
+    }
+
+    #[test]
     fn the_list_of_photos_names_what_is_missing() {
         assert_eq!(not_saved(&Summary::default()), "");
         let list = not_saved(&Summary {
@@ -1024,7 +1122,7 @@ mod tests {
                     }
                     Step::Saved(count, all) => println!("{at:.1} s: {count} of {all} done"),
                     Step::Again(count) => println!("{at:.1} s: {count} once more"),
-                    Step::NeedsLogin | Step::Done(_) => {}
+                    Step::NeedsLogin | Step::Highlight { .. } | Step::Done(_) => {}
                 }
             },
         )

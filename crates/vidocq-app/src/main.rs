@@ -28,6 +28,7 @@ mod fixture_runner;
 mod follows;
 mod follows_page;
 mod gallery;
+mod highlights;
 mod history;
 mod investigation;
 mod job;

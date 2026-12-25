@@ -476,7 +476,7 @@ impl Reader<'_> {
         }
         let place = self.window.eval("location.pathname")?;
         if place.as_str().is_some_and(|path| path.contains("/login")) {
-            return Err("The site wants you to log in again. Press \"Log out of both\" on the \"Instagram, TikTok\" page, then try again".into());
+            return Err(posts::LOGIN_AGAIN.into());
         }
         let built_in = self.window.eval(posts::BUILT_IN)?;
         for script in built_in.as_array().into_iter().flatten() {

@@ -1,4 +1,4 @@
-//! The "Instagram, TikTok" page: saves the posts of one profile.
+//! The "Instagram, TikTok" page: saves the posts or the story highlights of one profile.
 
 use std::path::PathBuf;
 
@@ -7,7 +7,7 @@ use reqwest::Url;
 use vidocq_core::normalize_username;
 
 use super::{
-    dialogs, photos,
+    dialogs, highlights, photos,
     posts::{self, Site},
     results::{self, SavedPhotos, Saving},
     sites,
@@ -47,6 +47,15 @@ pub fn read(input: &str, chosen: Site) -> Result<(Site, String), String> {
     Ok((site, name))
 }
 
+const NO_HIGHLIGHTS: &str = "TikTok doesn't show highlights, so only Instagram ones can be saved.";
+
+/// What to save of a profile.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum What {
+    Posts,
+    Highlights,
+}
+
 pub struct PostsPage {
     input: String,
     site: Site,
@@ -76,7 +85,7 @@ impl PostsPage {
         self.saving.is_some()
     }
 
-    fn start(&mut self, ctx: &egui::Context) {
+    fn start(&mut self, ctx: &egui::Context, what: What) {
         self.problem.clear();
         let (site, name) = match read(&self.input, self.site) {
             Ok(found) => found,
@@ -86,6 +95,10 @@ impl PostsPage {
             }
         };
         self.site = site;
+        if what == What::Highlights && site != Site::Instagram {
+            self.problem = NO_HIGHLIGHTS.into();
+            return;
+        }
         let Some(logins) = self.logins.clone() else {
             self.problem = "Vidocq has no folder on this computer to work in.".into();
             return;
@@ -103,12 +116,18 @@ impl PostsPage {
         let owner = name.clone();
         let run = photos::run(
             move || repaint.request_repaint(),
-            move |cancel, enough, tell| {
-                posts::save(site, &name, &page, &folder, &logins, cancel, enough, tell)
+            move |cancel, enough, tell| match what {
+                What::Posts => {
+                    posts::save(site, &name, &page, &folder, &logins, cancel, enough, tell)
+                }
+                What::Highlights => highlights::save(&name, &folder, &logins, cancel, enough, tell),
             },
         );
         self.saved.clear();
-        self.saving = Some(Saving::new(run, "posts", owner));
+        self.saving = Some(match what {
+            What::Posts => Saving::new(run, "posts", owner),
+            What::Highlights => Saving::new(run, "photos", owner).at_once(),
+        });
     }
 
     /// `taken` says that the page for followers uses the browser right now. Both share its
@@ -136,10 +155,30 @@ impl PostsPage {
                 .desired_width(420.0),
         );
         let enter = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-        let button = egui::Button::new(egui::RichText::new("Save all posts").size(17.0))
-            .min_size(egui::vec2(150.0, 36.0));
-        if ready && (ui.add_enabled(ready, button).clicked() || enter) {
-            self.start(ui.ctx());
+        if ready {
+            let button = |name: &str| {
+                egui::Button::new(egui::RichText::new(name).size(17.0))
+                    .min_size(egui::vec2(150.0, 36.0))
+            };
+            let has_highlights = self.site == Site::Instagram;
+            let mut what = enter.then_some(What::Posts);
+            ui.horizontal(|ui| {
+                if ui.add(button("Save all posts")).clicked() {
+                    what = Some(What::Posts);
+                }
+                let highlights = ui
+                    .add_enabled(has_highlights, button("Save highlights"))
+                    .on_hover_text("Saves the photos in the story highlights, the round pictures at the top of a profile. They often stay when the posts are deleted.");
+                if highlights.clicked() {
+                    what = Some(What::Highlights);
+                }
+            });
+            if !has_highlights {
+                ui.weak(NO_HIGHLIGHTS);
+            }
+            if let Some(what) = what {
+                self.start(ui.ctx(), what);
+            }
         }
         if taken {
             ui.label("Vidocq is still reading who follows whom. Wait until that is done.");
@@ -160,7 +199,8 @@ impl PostsPage {
         ui.label("1. A browser window opens. The first time, log in there with your own account. Vidocq never reads your password.");
         ui.label("2. Leave the window open. It scrolls by itself, which can take a long time for big profiles.");
         ui.label("3. Do it again later to get only the new posts.");
-        ui.weak("Private accounts and stories are not saved. The posts belong to the person who made them, so ask before you share them.");
+        ui.label("4. Save highlights makes a folder for each highlight. Instagram can show the owner that your account looked at it.");
+        ui.weak("Private accounts are not saved, and neither are stories that are not in a highlight. The posts belong to the person who made them, so ask before you share them.");
         self.show_logout(ui, taken);
     }
 

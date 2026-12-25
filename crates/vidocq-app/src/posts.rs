@@ -29,6 +29,7 @@ const QUIET: Duration = Duration::from_secs(15);
 const PAUSE: Duration = Duration::from_millis(2_000);
 const LOGIN_TIME: Duration = Duration::from_secs(600);
 pub const PRIVATE: &str = "This account is private, and Vidocq only saves public ones";
+pub const LOGIN_AGAIN: &str = "The site wants you to log in again. Press \"Log out of both\" on the \"Instagram, TikTok\" page, then try again";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Site {
@@ -87,11 +88,11 @@ struct Feed {
     more: bool,
 }
 
-fn text<'a>(value: &'a Value, key: &str) -> &'a str {
+pub fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or_default()
 }
 
-fn number(value: &Value) -> i64 {
+pub fn number(value: &Value) -> i64 {
     let written = || value.as_str()?.parse().ok();
     value.as_i64().or_else(written).unwrap_or(0)
 }
@@ -115,7 +116,7 @@ fn widest(versions: &Value) -> Option<String> {
 }
 
 /// The addresses of one Instagram picture or video, in the newer or the older format.
-fn instagram_file(media: &Value) -> Vec<String> {
+pub fn instagram_file(media: &Value) -> Vec<String> {
     let video = widest(&media["video_versions"]).unwrap_or_else(|| text(media, "video_url").into());
     if !video.is_empty() {
         return vec![video];
@@ -126,6 +127,15 @@ fn instagram_file(media: &Value) -> Vec<String> {
         .filter(|url| !url.is_empty())
         .into_iter()
         .collect()
+}
+
+/// The JSON texts in one answer of the site. It may hold several, one after another.
+pub fn values(answer: &str) -> impl Iterator<Item = Value> {
+    let answer = answer.trim_start();
+    let answer = answer.strip_prefix("for (;;);").unwrap_or(answer);
+    serde_json::Deserializer::from_str(answer)
+        .into_iter()
+        .map_while(Result::ok)
 }
 
 impl Feed {
@@ -140,14 +150,9 @@ impl Feed {
         }
     }
 
-    /// Reads one answer of the site. It may hold several JSON texts one after another.
+    /// Reads one answer of the site.
     fn read(&mut self, site: Site, profile: &str, answer: &str) {
-        let answer = answer.trim_start();
-        let answer = answer.strip_prefix("for (;;);").unwrap_or(answer);
-        for value in serde_json::Deserializer::from_str(answer).into_iter::<Value>() {
-            let Ok(value) = value else {
-                return;
-            };
+        for value in values(answer) {
             match site {
                 Site::Instagram => self.instagram(profile, &value, false),
                 Site::TikTok => self.tiktok(profile, &value),

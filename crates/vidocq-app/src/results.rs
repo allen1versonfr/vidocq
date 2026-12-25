@@ -150,6 +150,8 @@ pub struct Saving {
     looking: bool,
     /// What is saved, such as "photos".
     noun: &'static str,
+    /// Nothing is put in the folder before the end.
+    at_once: bool,
 }
 
 impl Saving {
@@ -162,6 +164,15 @@ impl Saving {
             line: "Opening the profile in a browser window…".into(),
             looking: true,
             noun,
+            at_once: false,
+        }
+    }
+
+    /// For work that saves nothing when it is stopped.
+    pub fn at_once(self) -> Self {
+        Self {
+            at_once: true,
+            ..self
         }
     }
 
@@ -232,6 +243,13 @@ impl SavedPhotos {
                     .max_height(220.0)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
+                        for unread in summary.unread() {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(&unread.title);
+                                ui.hyperlink_to("Look at it", &unread.link);
+                                ui.weak(&unread.why);
+                            });
+                        }
                         for missed in &summary.missed {
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(missed.date.as_deref().unwrap_or("Unknown date"));
@@ -1218,6 +1236,12 @@ pub fn show_saving(
                 current.looking = false;
                 current.line = format!("Saving {count} of {all}…");
             }
+            photos::Step::Highlight { number, all, photo } => {
+                current.line = match photo {
+                    0 => format!("Highlight {number}/{all}…"),
+                    _ => format!("Highlight {number}/{all}, photo {photo}…"),
+                };
+            }
             photos::Step::Again(count) => {
                 current.line = format!("Trying {count} missing {} again…", current.noun);
             }
@@ -1252,7 +1276,12 @@ pub fn show_saving(
             *saving = None;
         }
         None if stop => {
-            *status = "Stopped. Files that were already saved are still in the folder.".into();
+            *status = if current.at_once {
+                "Stopped. Nothing from this run was saved."
+            } else {
+                "Stopped. Files that were already saved are still in the folder."
+            }
+            .into();
             *saving = None;
         }
         None => {}
