@@ -10,6 +10,7 @@ use crate::{
     search_box::{self, Glance},
     sites,
     web::{self, Hit},
+    website_page,
 };
 
 /// Where people use their real name.
@@ -30,11 +31,24 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The domain of a school's website, or nothing when the text is not one.
+fn read_school(text: &str) -> String {
+    let domain = website_page::domain(text).unwrap_or_default();
+    let domain = domain.strip_prefix("www.").unwrap_or(&domain);
+    if domain.contains('.') && domain.len() <= 100 {
+        domain.to_owned()
+    } else {
+        String::new()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Person {
     name: String,
     /// A city, job or school.
     detail: String,
+    /// The domain of a school's website, or empty.
+    school: String,
 }
 
 impl Person {
@@ -55,7 +69,11 @@ impl Person {
         } else if name.len() > 100 || detail.len() > 100 {
             "That's too long. Type one name, and one thing you know about the person."
         } else {
-            return Ok(Self { name, detail });
+            return Ok(Self {
+                name,
+                detail,
+                school: String::new(),
+            });
         }
         .into())
     }
@@ -64,10 +82,27 @@ impl Person {
         let plain = format!("\"{}\" {}", self.name, self.detail);
         let plain = plain.trim_end();
         let sites = PROFILE_SITES.map(|site| format!("site:{site}"));
-        vec![
+        let mut queries = vec![
             plain.to_owned(),
             format!("{plain} ({})", sites.join(" OR ")),
-        ]
+        ];
+        if !self.school.is_empty() {
+            let (name, school) = (&self.name, &self.school);
+            let more = [
+                format!("\"{name}\" site:{school}"),
+                format!(
+                    "\"{name}\" site:{school} (\"dean's list\" OR \"honor roll\" OR transcript OR GPA)"
+                ),
+                format!("\"{name}\" (\"dean's list\" OR \"honour roll\" OR \"honor roll\")"),
+            ];
+            // shortcut: a school question of 200 bytes or more is not asked, shorten it if real names get that long
+            queries.extend(more.into_iter().filter(|query| query.len() < 200));
+        }
+        queries
+    }
+
+    fn on_school_site(&self, url: &str) -> bool {
+        !self.school.is_empty() && web::is_on_site(url, &self.school)
     }
 
     /// The whole name, also with one more name or letter in the middle.
@@ -151,6 +186,7 @@ pub enum Next {
 pub struct NamePage {
     name: String,
     detail: String,
+    school: String,
     problem: String,
     search: Option<web::Search>,
     needs_person: bool,
@@ -163,7 +199,8 @@ impl NamePage {
         self.answer = None;
         self.needs_person = false;
         match Person::read(&self.name, &self.detail) {
-            Ok(person) => {
+            Ok(mut person) => {
+                person.school = read_school(&self.school);
                 let repaint = ctx.clone();
                 let queries = person.queries();
                 self.search = Some(web::start(web::questions(&queries), move || {
@@ -182,6 +219,8 @@ impl NamePage {
     pub fn open(&mut self, ctx: &egui::Context, text: &str) {
         let (name, detail) = search_box::split_person(text);
         (self.name, self.detail) = (name.to_owned(), detail.to_owned());
+        // It was typed for somebody else.
+        self.school.clear();
         self.start(ctx);
     }
 
@@ -245,10 +284,18 @@ impl NamePage {
         ui.label("Vidocq searches the web for public profiles and pages with this name.");
         let mut enter = false;
         let boxes = [
-            (&mut self.name, "First and last name"),
-            (&mut self.detail, "City, job or school (if you know it)"),
+            ("", &mut self.name, "First and last name"),
+            ("", &mut self.detail, "City, job or school (if you know it)"),
+            (
+                "School website (optional)",
+                &mut self.school,
+                "e.g. uic.edu",
+            ),
         ];
-        for (text, hint) in boxes {
+        for (label, text, hint) in boxes {
+            if !label.is_empty() {
+                ui.label(label);
+            }
             let field = ui.add(
                 egui::TextEdit::singleline(text)
                     .hint_text(hint)
@@ -364,6 +411,9 @@ fn show_answer(ui: &mut egui::Ui, answer: &Answer, searching: bool) -> Option<St
                         format!("Also says \"{}\"", answer.person.detail),
                     );
                 }
+                if answer.person.on_school_site(&found.hit.url) {
+                    ui.weak("School website");
+                }
                 lookup::show_hit(ui, &found.hit);
                 if let Some((_, name)) = &found.account {
                     let parts = handle_ideas::name_parts(&answer.person.name, name);
@@ -391,6 +441,9 @@ fn show_answer(ui: &mut egui::Ui, answer: &Answer, searching: bool) -> Option<St
         let title = format!("Probably somebody else ({})", answer.others.len());
         ui.collapsing(title, |ui| {
             for hit in &answer.others {
+                if answer.person.on_school_site(&hit.url) {
+                    ui.weak("School website");
+                }
                 lookup::show_hit(ui, hit);
             }
         });
@@ -424,6 +477,60 @@ mod tests {
         assert_eq!(queries[0], "\"Sarah Miller\" Denver");
         assert!(queries[1].contains("site:linkedin.com OR "));
         assert_eq!(person("Sarah Miller", "").queries()[0], "\"Sarah Miller\"");
+    }
+
+    #[test]
+    fn a_school_is_read_as_a_plain_domain() {
+        for (text, domain) in [
+            ("https://www.uic.edu/students", "uic.edu"),
+            ("  HTTP://UIC.edu ", "uic.edu"),
+            ("cs.uic.edu/people?x=1", "cs.uic.edu"),
+            ("", ""),
+            ("uic", ""),
+            ("www.edu", ""),
+            ("University of Illinois", ""),
+            ("uic.edu OR site:x.com", ""),
+            ("\"uic\".edu", ""),
+        ] {
+            assert_eq!(read_school(text), domain, "{text}");
+        }
+        let longest = format!("{}edu.", "a.".repeat(48));
+        assert_eq!(read_school(&longest).len(), 99);
+        assert_eq!(read_school(&format!("aaa.{longest}")), "");
+    }
+
+    #[test]
+    fn a_school_adds_questions_after_the_usual_ones() {
+        let mut sarah = person("Sarah Miller", "Denver");
+        let usual = sarah.queries();
+        assert_eq!(usual.len(), 2);
+        sarah.school = "uic.edu".into();
+        let queries = sarah.queries();
+        assert_eq!(queries[..2], usual);
+        assert_eq!(
+            queries[2..],
+            [
+                "\"Sarah Miller\" site:uic.edu",
+                "\"Sarah Miller\" site:uic.edu (\"dean's list\" OR \"honor roll\" OR transcript OR GPA)",
+                "\"Sarah Miller\" (\"dean's list\" OR \"honour roll\" OR \"honor roll\")",
+            ]
+        );
+        let mut long = person(&format!("Sarah {}", "m".repeat(94)), "");
+        long.school = format!("{}edu", "a.".repeat(48));
+        let queries = long.queries();
+        assert!(queries.len() > 2 && queries.len() <= 5);
+        assert!(queries[2..].iter().all(|query| query.len() < 200));
+    }
+
+    #[test]
+    fn pages_of_the_school_are_recognized() {
+        let mut sarah = person("Sarah Miller", "");
+        assert!(!sarah.on_school_site("https://uic.edu/a"));
+        sarah.school = "uic.edu".into();
+        assert!(sarah.on_school_site("https://uic.edu/a"));
+        assert!(sarah.on_school_site("https://today.uic.edu/deans-list"));
+        assert!(!sarah.on_school_site("https://notuic.edu/a"));
+        assert!(!sarah.on_school_site("https://example.org/?from=uic.edu"));
     }
 
     #[test]

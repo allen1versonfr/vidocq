@@ -262,10 +262,18 @@ pub fn is_people_finder(url: &str) -> bool {
         return false;
     };
     let host = url.host_str().unwrap_or_default();
-    PEOPLE_FINDERS.iter().any(|site| {
-        host.strip_suffix(site)
-            .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
-    })
+    PEOPLE_FINDERS.iter().any(|site| belongs_to(host, site))
+}
+
+fn belongs_to(host: &str, site: &str) -> bool {
+    host.strip_suffix(site)
+        .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+}
+
+/// Whether the page is on this site or a part of it, such as news.example.edu.
+pub fn is_on_site(url: &str, site: &str) -> bool {
+    reqwest::Url::parse(url)
+        .is_ok_and(|url| url.host_str().is_some_and(|host| belongs_to(host, site)))
 }
 
 /// Edge comes with every Windows 10 and 11 computer. Chrome is the second choice.
