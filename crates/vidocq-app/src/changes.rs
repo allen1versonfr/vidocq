@@ -12,6 +12,8 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
     New,
+    /// The same account under another username.
+    Renamed,
     Gone,
     Changed,
     /// No conclusion: one of the two runs got no answer.
@@ -40,6 +42,43 @@ fn answers(checks: &[Value]) -> BTreeMap<(String, String), Vec<&Value>> {
         answers.entry(account_key(check)).or_default().push(check);
     }
     answers
+}
+
+fn answered(answers: Option<&Vec<&Value>>, outcome: &str) -> bool {
+    answers.is_some_and(|checks| checks.iter().any(|check| check["outcome"] == outcome))
+}
+
+/// Accounts that have another username now, as old and new account. Only the site's own
+/// account ID counts, never names, bios or pictures that look alike.
+fn renames(
+    before: &BTreeMap<(String, String), &Value>,
+    after: &BTreeMap<(String, String), &Value>,
+    new_answers: &BTreeMap<(String, String), Vec<&Value>>,
+) -> BTreeMap<(String, String), (String, String)> {
+    // Platform and account ID. Nothing for a row without an ID or one that the user hid.
+    let identity = |key: &(String, String), row: &Value| {
+        let id = text(&row["profile"]["details"], "account_id");
+        (!id.trim().is_empty() && row["removed"] != true).then(|| (key.0.clone(), id.to_owned()))
+    };
+    let mut appeared = BTreeMap::new();
+    for (key, row) in after {
+        if !before.contains_key(key)
+            && answered(new_answers.get(key), "match")
+            && let Some(identity) = identity(key, row)
+        {
+            appeared.entry(identity).or_insert(key);
+        }
+    }
+    before
+        .iter()
+        .filter(|(key, _)| {
+            !after.contains_key(*key) && answered(new_answers.get(*key), "not_found")
+        })
+        .filter_map(|(key, row)| {
+            let new = *appeared.get(&identity(key, row)?)?;
+            Some((key.clone(), new.clone()))
+        })
+        .collect()
 }
 
 fn links(details: &Value) -> BTreeSet<&str> {
@@ -102,9 +141,9 @@ pub fn compare(
 ) -> Vec<Change> {
     let (before, after) = (by_account(old_rows), by_account(rows));
     let (old_answers, new_answers) = (answers(old_checks), answers(checks));
-    let absent = |answers: Option<&Vec<&Value>>| {
-        answers.is_some_and(|checks| checks.iter().any(|check| check["outcome"] == "not_found"))
-    };
+    let absent = |answers| answered(answers, "not_found");
+    let renames = renames(&before, &after, &new_answers);
+    let renamed: BTreeSet<_> = renames.values().collect();
     let title = |row: &Value| {
         format!(
             "{} / {}",
@@ -116,7 +155,7 @@ pub fn compare(
     let hidden = |row: &Value| row["removed"] == true;
     let mut changes = Vec::new();
     for (key, row) in &after {
-        if hidden(row) {
+        if hidden(row) || renamed.contains(key) {
             continue;
         }
         let name = title(row);
@@ -146,6 +185,13 @@ pub fn compare(
             continue;
         }
         let name = title(row);
+        if let Some(new) = renames.get(key) {
+            changes.push(Change {
+                kind: Kind::Renamed,
+                text: format!("{name}: renamed to {} (same account ID)", title(after[new])),
+            });
+            continue;
+        }
         let answers = new_answers.get(key);
         changes.push(if absent(answers) {
             Change {
@@ -238,5 +284,107 @@ mod tests {
         };
         assert!(compare(&with(1), &[], &with(1), &[]).is_empty());
         assert_eq!(compare(&with(1), &[], &with(2), &[])[0].kind, Kind::Changed);
+    }
+
+    fn account(platform: &str, username: &str, id: &str) -> Value {
+        json!({"profile":{"platform":platform,"username":username,"details":{"account_id":id}}})
+    }
+
+    fn asked(username: &str, outcome: &str) -> Value {
+        json!({"platform":"GitHub","username":username,"outcome":outcome})
+    }
+
+    /// What is reported when "old" was found first and `rows` later.
+    fn after_old(old: Value, rows: &[Value], old_now: &str, new_now: &str) -> Vec<Change> {
+        compare(
+            &[old],
+            &[asked("old", "match"), asked("new", "not_found")],
+            rows,
+            &[asked("old", old_now), asked("new", new_now)],
+        )
+    }
+
+    fn kinds(changes: &[Change]) -> Vec<Kind> {
+        changes.iter().map(|change| change.kind).collect()
+    }
+
+    #[test]
+    fn the_same_account_id_under_a_new_name_is_one_rename() {
+        let (old, new) = (account("github", "old", "7"), account("GitHub", "new", "7"));
+        let rename = [Change {
+            kind: Kind::Renamed,
+            text: "GitHub / old: renamed to GitHub / new (same account ID)".into(),
+        }];
+        let rows = [new];
+        assert_eq!(after_old(old.clone(), &rows, "not_found", "match"), rename);
+        // The new name was not asked last time, or gave no answer.
+        for old_checks in [vec![], vec![asked("new", "blocked")]] {
+            let checks = [asked("old", "not_found"), asked("new", "match")];
+            assert_eq!(
+                compare(std::slice::from_ref(&old), &old_checks, &rows, &checks),
+                rename
+            );
+        }
+    }
+
+    #[test]
+    fn without_the_same_account_id_on_one_site_nothing_is_a_rename() {
+        let both = [Kind::New, Kind::Gone];
+        for (old, new) in [("", "7"), ("7", ""), ("", ""), (" ", " "), ("7", "8")] {
+            let rows = [account("github", "new", new)];
+            let changes = after_old(account("github", "old", old), &rows, "not_found", "match");
+            assert_eq!(kinds(&changes), both, "{old:?} {new:?}");
+        }
+        let bare = json!({"profile":{"platform":"github","username":"old"}});
+        let rows = [account("github", "new", "7")];
+        assert_eq!(kinds(&after_old(bare, &rows, "not_found", "match")), both);
+
+        // Another site can use the same number for somebody else.
+        let changes = compare(
+            &[account("github", "old", "7")],
+            &[json!({"platform":"GitLab","username":"new","outcome":"not_found"})],
+            &[account("gitlab", "new", "7")],
+            &[
+                asked("old", "not_found"),
+                json!({"platform":"GitLab","username":"new","outcome":"match"}),
+            ],
+        );
+        assert_eq!(kinds(&changes), both);
+
+        // Another ID under the same name is probably another account.
+        let rows = [account("github", "old", "8")];
+        let changes = after_old(account("github", "old", "7"), &rows, "match", "not_found");
+        assert_eq!(kinds(&changes), [Kind::Changed]);
+        assert!(changes[0].text.contains("Account ID changed"));
+    }
+
+    #[test]
+    fn a_failed_check_never_makes_a_rename() {
+        let old = account("github", "old", "7");
+        let rows = [account("github", "new", "7")];
+        for outcome in ["blocked", "network_error", "unfinished"] {
+            let changes = after_old(old.clone(), &rows, outcome, "match");
+            assert_eq!(kinds(&changes), [Kind::New, Kind::Unknown], "{outcome}");
+            let changes = after_old(old.clone(), &rows, "not_found", outcome);
+            assert_eq!(kinds(&changes), [Kind::New, Kind::Gone], "{outcome}");
+        }
+        // The old name still works, so there are two names now and no rename.
+        let rows = [old.clone(), rows[0].clone()];
+        let changes = after_old(old, &rows, "match", "match");
+        assert_eq!(kinds(&changes), [Kind::New]);
+    }
+
+    #[test]
+    fn hidden_accounts_are_left_out_of_renames() {
+        let (old, new) = (account("github", "old", "7"), account("github", "new", "7"));
+        let hide = |row: &Value| {
+            let mut row = row.clone();
+            row["removed"] = json!(true);
+            row
+        };
+        let seen = |old, new| kinds(&after_old(old, &[new], "not_found", "match"));
+        assert_eq!(seen(hide(&old), new.clone()), [Kind::New]);
+        assert_eq!(seen(old.clone(), hide(&new)), [Kind::Gone]);
+        assert!(seen(hide(&old), hide(&new)).is_empty());
     }
 }

@@ -1602,6 +1602,7 @@ pub fn show_change_list(ui: &mut egui::Ui, changes: &[Change]) {
     for change in changes {
         let (word, color) = match change.kind {
             Kind::New => ("New", super::good_color(ui)),
+            Kind::Renamed => ("Renamed", super::caution_color(ui)),
             Kind::Gone => ("Gone", ui.visuals().error_fg_color),
             Kind::Changed => ("Changed", super::caution_color(ui)),
             Kind::Unknown => ("Not sure", ui.visuals().weak_text_color()),
