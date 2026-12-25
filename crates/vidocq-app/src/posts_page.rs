@@ -1,4 +1,5 @@
-//! The "Instagram, TikTok" page: saves the posts or the story highlights of one profile.
+//! The "Instagram, TikTok" page: saves the posts or the story highlights of one profile, or
+//! the posts of others that tag it.
 
 use std::path::PathBuf;
 
@@ -48,12 +49,24 @@ pub fn read(input: &str, chosen: Site) -> Result<(Site, String), String> {
 }
 
 const NO_HIGHLIGHTS: &str = "TikTok doesn't show highlights, so only Instagram ones can be saved.";
+const NO_TAGGED: &str = "TikTok has no tagged list.";
 
 /// What to save of a profile.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum What {
     Posts,
+    /// Posts of others that tag the profile.
+    Tagged,
     Highlights,
+}
+
+/// The page that is opened to save posts.
+fn address(site: Site, name: &str, tagged: bool) -> String {
+    match site {
+        Site::Instagram if tagged => format!("https://www.instagram.com/{name}/tagged/"),
+        Site::Instagram => format!("https://www.instagram.com/{name}/"),
+        Site::TikTok => format!("https://www.tiktok.com/@{name}"),
+    }
 }
 
 pub struct PostsPage {
@@ -99,6 +112,11 @@ impl PostsPage {
             self.problem = NO_HIGHLIGHTS.into();
             return;
         }
+        let tagged = what == What::Tagged;
+        if tagged && site != Site::Instagram {
+            self.problem = NO_TAGGED.into();
+            return;
+        }
         let Some(logins) = self.logins.clone() else {
             self.problem = "Vidocq has no folder on this computer to work in.".into();
             return;
@@ -106,26 +124,24 @@ impl PostsPage {
         let Some(folder) = dialogs::folder() else {
             return;
         };
-        let title = format!("{} - {name}", site.name());
+        let title = posts::title(site, &name, tagged);
         let folder = folder.join(dialogs::folder_name(&title));
-        let page = match site {
-            Site::Instagram => format!("https://www.instagram.com/{name}/"),
-            Site::TikTok => format!("https://www.tiktok.com/@{name}"),
-        };
+        let page = address(site, &name, tagged);
         let repaint = ctx.clone();
         let owner = name.clone();
         let run = photos::run(
             move || repaint.request_repaint(),
             move |cancel, enough, tell| match what {
-                What::Posts => {
-                    posts::save(site, &name, &page, &folder, &logins, cancel, enough, tell)
-                }
+                What::Posts | What::Tagged => posts::save(
+                    site, &name, &page, tagged, &folder, &logins, cancel, enough, tell,
+                ),
                 What::Highlights => highlights::save(&name, &folder, &logins, cancel, enough, tell),
             },
         );
         self.saved.clear();
         self.saving = Some(match what {
             What::Posts => Saving::new(run, "posts", owner),
+            What::Tagged => Saving::new(run, "tagged posts", owner),
             What::Highlights => Saving::new(run, "photos", owner),
         });
     }
@@ -160,20 +176,27 @@ impl PostsPage {
                 egui::Button::new(egui::RichText::new(name).size(17.0))
                     .min_size(egui::vec2(150.0, 36.0))
             };
-            let has_highlights = self.site == Site::Instagram;
+            let instagram = self.site == Site::Instagram;
             let mut what = enter.then_some(What::Posts);
             ui.horizontal(|ui| {
                 if ui.add(button("Save all posts")).clicked() {
                     what = Some(What::Posts);
                 }
+                let tagged = ui
+                    .add_enabled(instagram, button("Save tagged posts"))
+                    .on_hover_text("Saves photos and videos that other people posted and tagged this person in.");
+                if tagged.clicked() {
+                    what = Some(What::Tagged);
+                }
                 let highlights = ui
-                    .add_enabled(has_highlights, button("Save highlights"))
+                    .add_enabled(instagram, button("Save highlights"))
                     .on_hover_text("Saves the photos in the story highlights, the round pictures at the top of a profile. They often stay when the posts are deleted.");
                 if highlights.clicked() {
                     what = Some(What::Highlights);
                 }
             });
-            if !has_highlights {
+            if !instagram {
+                ui.weak(NO_TAGGED);
                 ui.weak(NO_HIGHLIGHTS);
             }
             if let Some(what) = what {
@@ -200,7 +223,8 @@ impl PostsPage {
         ui.label("2. Leave the window open. It scrolls by itself, which can take a long time for big profiles.");
         ui.label("3. Do it again later to get only the new posts.");
         ui.label("4. Save highlights makes a folder for each highlight. Instagram can show the owner that your account looked at it.");
-        ui.weak("Posts of private accounts are not saved, and their highlights only when the site shows them to the account you log in with. Stories that are not in a highlight are not saved. The posts belong to the person who made them, so ask before you share them.");
+        ui.label("5. Save tagged posts makes a folder of its own, with a name that ends in \"tagged\". The file manifest.json in it says who posted what.");
+        ui.weak("Posts of private accounts are not saved, tagged ones neither, and their highlights only when the site shows them to the account you log in with. Stories that are not in a highlight are not saved. The posts belong to the person who made them, so ask before you share them.");
         self.show_logout(ui, taken);
     }
 
@@ -234,6 +258,20 @@ impl PostsPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tagged_posts_have_a_page_of_their_own() {
+        let page = |site, tagged| address(site, "nasa", tagged);
+        assert_eq!(
+            page(Site::Instagram, true),
+            "https://www.instagram.com/nasa/tagged/"
+        );
+        assert_eq!(
+            page(Site::Instagram, false),
+            "https://www.instagram.com/nasa/"
+        );
+        assert_eq!(page(Site::TikTok, false), "https://www.tiktok.com/@nasa");
+    }
 
     #[test]
     fn names_and_links_are_read() {

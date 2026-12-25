@@ -2,7 +2,8 @@
 //!
 //! The user signs in to the site in a browser window. Vidocq never sees the password. It
 //! scrolls through the profile like a visitor and reads what the page loads for itself.
-//! Private accounts are left out, even when the user may see them.
+//! Private accounts are left out, even when the user may see them. Posts of other people that
+//! tag an Instagram profile can be saved the same way.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -86,6 +87,14 @@ struct Post {
 
 /// The usernames that each post tags or mentions, by the post's ID.
 type Mentions = BTreeMap<String, BTreeSet<String>>;
+type Posters = BTreeMap<String, String>;
+
+/// The name of the folder and of the list in it. Usernames have no spaces, so the folder for
+/// tagged posts is never the one of another profile.
+pub fn title(site: Site, profile: &str, tagged: bool) -> String {
+    let end = if tagged { " tagged" } else { "" };
+    format!("{} - {profile}{end}", site.name())
+}
 
 /// Whose posts are in a folder, and whom they name. It lies next to them.
 #[derive(Debug, Default, PartialEq, Deserialize, Serialize)]
@@ -95,6 +104,9 @@ pub struct Manifest {
     /// Posts that name nobody are left out.
     #[serde(default)]
     mentions: Mentions,
+    /// Who made each post, by the post's ID. Only for posts of others that tag the profile.
+    #[serde(default)]
+    posters: Posters,
 }
 
 impl Manifest {
@@ -121,16 +133,24 @@ impl Manifest {
     }
 
     /// Adds to what earlier runs found, because a run can end before the older posts.
-    fn save(site: Site, profile: &str, mentions: Mentions, folder: &Path) -> Result<(), String> {
+    fn save(
+        site: Site,
+        profile: &str,
+        mentions: Mentions,
+        posters: Posters,
+        folder: &Path,
+    ) -> Result<(), String> {
         let mut manifest = Self::load(folder).unwrap_or_default();
         manifest.platform = site.name().to_lowercase();
         manifest.username = profile.to_lowercase();
         for (post, names) in mentions {
             manifest.mentions.entry(post).or_default().extend(names);
         }
+        manifest.posters.extend(posters);
         let text = serde_json::to_vec_pretty(&manifest).map_err(|error| error.to_string())?;
-        media::write(folder, media::MANIFEST, &text)
-            .map_err(|error| format!("The posts are saved, but not whom they mention. {error}"))
+        media::write(folder, media::MANIFEST, &text).map_err(|error| {
+            format!("The posts are saved, but not whom they mention or who posted them. {error}")
+        })
     }
 
     /// Every account with the number of posts that name it, the most named first.
@@ -153,6 +173,9 @@ struct Feed {
     posts: Vec<Post>,
     seen: HashSet<String>,
     mentions: Mentions,
+    /// Set to read posts of others that tag the profile, instead of its own.
+    tagged: bool,
+    posters: Posters,
     private: bool,
     /// What the site said last about whether there are more posts.
     more: bool,
@@ -275,8 +298,8 @@ impl Feed {
         }
     }
 
-    /// `ours` is set inside the list of the profile's own posts. Pages also hold
-    /// suggestions from other people.
+    /// `ours` is set inside the wanted list: the profile's own posts, or the ones that tag
+    /// it. Pages also hold suggestions from other people.
     fn instagram(&mut self, profile: &str, value: &Value, ours: bool) {
         let fields = match value {
             Value::Array(items) => {
@@ -305,7 +328,10 @@ impl Feed {
                 self.private |= owners.into_iter().any(is_profile);
                 return;
             }
-            if !ours && !owners.into_iter().any(is_profile) {
+            let own = owners.into_iter().any(is_profile);
+            let mut posters = owners.into_iter().map(|owner| text(owner, "username"));
+            let poster = posters.find(|name| !name.is_empty()).unwrap_or_default();
+            if self.tagged && (own || poster.is_empty()) || !self.tagged && !own && !ours {
                 return;
             }
             let older = value["edge_sidecar_to_children"]["edges"]
@@ -318,6 +344,11 @@ impl Feed {
                 .filter(|parts| !parts.is_empty())
                 .unwrap_or_else(|| vec![value]);
             let names = instagram_names(value, &parts);
+            // shortcut: a post whose data leaves out its tags or its poster is skipped, trust
+            // the tagged list itself if Instagram stops sending them there.
+            if self.tagged && !names.iter().any(|name| name.eq_ignore_ascii_case(profile)) {
+                return;
+            }
             let time = [&value["taken_at"], &value["taken_at_timestamp"]]
                 .into_iter()
                 .map(number)
@@ -327,15 +358,23 @@ impl Feed {
                 time.unwrap_or(0),
                 parts.into_iter().map(instagram_file).collect(),
             );
-            self.credit(Site::Instagram, profile, id, names);
+            if !self.tagged {
+                self.credit(Site::Instagram, profile, id, names);
+            } else if self.seen.contains(id) {
+                self.posters.insert(id.to_owned(), poster.to_lowercase());
+            }
             return;
         }
         if ours && let Some(more) = value["page_info"]["has_next_page"].as_bool() {
             self.more = more;
         }
         for (key, inner) in fields {
-            let ours =
-                ours || key.contains("user_timeline") || key.contains("owner_to_timeline_media");
+            let lists = if self.tagged {
+                ["usertags__", "user_to_photos_of_you"]
+            } else {
+                ["user_timeline", "owner_to_timeline_media"]
+            };
+            let ours = ours || lists.iter().any(|list| key.contains(list));
             self.instagram(profile, inner, ours);
         }
     }
@@ -482,11 +521,14 @@ pub fn sign_in(
     Err("Nobody logged in within 10 minutes".into())
 }
 
+/// `page` is the profile, or with `tagged` its list of posts from others.
+/// shortcut: `tagged` is only for Instagram, add TikTok if it ever shows such a list.
 #[allow(clippy::too_many_arguments)]
 pub fn save(
     site: Site,
     profile: &str,
     page: &str,
+    tagged: bool,
     folder: &Path,
     logins: &Path,
     cancel: &AtomicBool,
@@ -500,6 +542,7 @@ pub fn save(
         site,
         profile,
         page,
+        tagged,
         folder,
         cancel,
         enough,
@@ -513,6 +556,7 @@ fn collect(
     site: Site,
     profile: &str,
     page: &str,
+    tagged: bool,
     folder: &Path,
     cancel: &AtomicBool,
     enough: &AtomicBool,
@@ -528,7 +572,10 @@ fn collect(
         code if code >= 400 => return Err(format!("The site answered with error {code}")),
         _ => {}
     }
-    let mut feed = Feed::default();
+    let mut feed = Feed {
+        tagged,
+        ..Feed::default()
+    };
     let built_in = window.eval(BUILT_IN)?;
     for script in built_in.as_array().into_iter().flatten() {
         feed.read(site, profile, script.as_str().unwrap_or_default());
@@ -565,6 +612,7 @@ fn collect(
         ..Summary::default()
     };
     let mentions = std::mem::take(&mut feed.mentions);
+    let posters = std::mem::take(&mut feed.posters);
     let files = feed.files();
     if files.is_empty() {
         return Ok(summary);
@@ -580,14 +628,18 @@ fn collect(
         &mut summary,
     )?;
     photos::write_index(
-        &format!("{} - {profile}", site.name()),
+        &title(site, profile, tagged),
         page,
-        "The date in a name is the day of the post.",
+        if tagged {
+            "The date in a name is the day of the post. Other people made these posts: manifest.json says who, by the code after the date."
+        } else {
+            "The date in a name is the day of the post."
+        },
         folder,
         &summary,
     )?;
     if summary.new + summary.already > 0 {
-        Manifest::save(site, profile, mentions, folder)?;
+        Manifest::save(site, profile, mentions, posters, folder)?;
     }
     Ok(summary)
 }
@@ -765,7 +817,15 @@ mod tests {
             let mentions = posts
                 .iter()
                 .map(|(id, list)| ((*id).to_owned(), names(list)));
-            Manifest::save(Site::Instagram, "Fixture", mentions.collect(), &folder).unwrap();
+            let mentions = mentions.collect();
+            Manifest::save(
+                Site::Instagram,
+                "Fixture",
+                mentions,
+                Posters::new(),
+                &folder,
+            )
+            .unwrap();
             Manifest::load(&folder).unwrap()
         };
         run(&[("a", &["zoe", "adam"]), ("b", &["zoe"])]);
@@ -812,6 +872,92 @@ mod tests {
         assert!(!feed(Site::Instagram, &other).private);
     }
 
+    fn tagged_feed(answer: &Value) -> Feed {
+        let mut feed = Feed {
+            tagged: true,
+            ..Feed::default()
+        };
+        feed.read(Site::Instagram, "Fixture", &answer.to_string());
+        feed
+    }
+
+    #[test]
+    fn only_posts_of_others_that_tag_the_profile_are_kept() {
+        let post = |code: &str, owner: Value, tagged: &str| {
+            json!({"code": code, "display_url": "https://x/a", "user": owner,
+                "usertags": {"in": [{"user": {"username": tagged}}]}})
+        };
+        let by = |name: &str| json!({"username": name});
+        let answer = json!({"data": {
+            "xdt_api__v1__usertags__user_id__feed_connection": {
+                "edges": [
+                    {"node": post("kept", by("Friend"), "FIXTURE")},
+                    {"node": post("own", by("fixture"), "fixture")},
+                    {"node": post("else", by("friend"), "stranger")},
+                    {"node": post("closed", json!({"username": "shy", "is_private": true}), "fixture")},
+                    {"node": post("unknown", json!({"id": "1"}), "fixture")},
+                    {"node": {"code": "part", "display_url": "https://x/a", "user": by("zoe"),
+                        "carousel_media": [{"display_url": "https://x/1"},
+                            {"display_url": "https://x/2",
+                             "usertags": {"in": [{"user": by("fixture")}]}}]}},
+                    {"node": {"shortcode": "old", "display_url": "https://x/a", "owner": by("bea"),
+                        "edge_media_to_tagged_user": {"edges": [{"node": {"user": by("fixture")}}]}}}],
+                "page_info": {"has_next_page": false}},
+            "user_timeline": {"page_info": {"has_next_page": true}}}});
+        let tagged = tagged_feed(&answer);
+        assert!(!tagged.private && !tagged.more);
+        let ids: Vec<_> = tagged.posts.iter().map(|post| post.id.as_str()).collect();
+        assert_eq!(ids, ["kept", "part", "old"]);
+        let posters = [("kept", "friend"), ("old", "bea"), ("part", "zoe")];
+        assert_eq!(
+            tagged.posters,
+            posters.map(|(id, name)| (id.into(), name.into())).into()
+        );
+        assert!(tagged.mentions.is_empty());
+
+        // Saving the profile's own posts leaves the ones of others out, as before.
+        let own = feed(Site::Instagram, &answer);
+        let ids: Vec<_> = own.posts.iter().map(|post| post.id.as_str()).collect();
+        assert_eq!(ids, ["own"]);
+        assert!(own.posters.is_empty());
+
+        let private = json!({"user": {"username": "fixture", "is_private": true}});
+        assert!(tagged_feed(&private).private);
+    }
+
+    #[test]
+    fn posters_are_kept_in_a_folder_of_their_own() {
+        let titles = [false, true].map(|tagged| title(Site::Instagram, "fixture", tagged));
+        assert_eq!(
+            titles,
+            ["Instagram - fixture", "Instagram - fixture tagged"]
+        );
+        let root = tempfile::tempdir().unwrap();
+        // A manifest from before posters were saved.
+        let old = r#"{"platform": "instagram", "username": "fixture", "mentions": {"a": ["zoe"]}}"#;
+        std::fs::write(root.path().join(media::MANIFEST), old).unwrap();
+        assert!(Manifest::load(root.path()).unwrap().posters.is_empty());
+        for (id, name) in [("b", "friend"), ("c", "bea")] {
+            let posters = [(id.to_owned(), name.to_owned())].into();
+            Manifest::save(
+                Site::Instagram,
+                "fixture",
+                Mentions::new(),
+                posters,
+                root.path(),
+            )
+            .unwrap();
+        }
+        let manifest = Manifest::load(root.path()).unwrap();
+        assert_eq!(
+            manifest.posters,
+            [("b", "friend"), ("c", "bea")]
+                .map(|(id, name)| (id.into(), name.into()))
+                .into()
+        );
+        assert_eq!(manifest.accounts(), [("zoe".to_owned(), 1)]);
+    }
+
     #[test]
     fn several_texts_in_one_answer_are_read() {
         let mut feed = Feed::default();
@@ -833,6 +979,7 @@ mod tests {
             Site::TikTok,
             "tiktok",
             page,
+            false,
             folder.path(),
             &cancel,
             &enough,
