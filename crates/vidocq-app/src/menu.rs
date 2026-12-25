@@ -47,7 +47,7 @@ const EVERYDAY: [(&str, &[(Page, &str)]); 4] = [
 /// Pages few people need, with what each is for.
 type Extra = (Page, &'static str, &'static str);
 
-const MORE: [Extra; 13] = [
+const MORE: [Extra; 14] = [
     (
         Page::Watch,
         "Watch list",
@@ -67,6 +67,11 @@ const MORE: [Extra; 13] = [
         Page::PersonGraph,
         "Person graph",
         "Draws the accounts found for a saved person, with lines for what links them.",
+    ),
+    (
+        Page::BrokerReport,
+        "Import a report",
+        "Turns a report from a people-search site into leads that you can look up.",
     ),
     (
         Page::Mentions,

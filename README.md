@@ -380,6 +380,7 @@ CleanSweep keeps its choices and what it knows about files in `%LOCALAPPDATA%\Cl
 A person holds the usernames, single accounts and phone numbers that you say belong together. "Check everything now" looks for each username on all selected sites, looks at each saved account again and looks up each phone number, then shows what changed. An account is compared with its latest real answer, so one failed check does not hide a later change. Vidocq never adds an account to a person by itself.
 
 - **Person graph** under More tools draws the accounts from the latest check of a person, with a line and its reason where two of them are linked. Click an account for all its links and a button to search its username. It asks no website anything, and the lines are leads, not proof.
+- **Import a report** under More tools reads a report from a people-search site and lists its names, phones, emails, addresses and relatives as leads, each with the place in the report it came from. Paste the report as JSON or plain text, or give the link of a Google Doc that everyone with the link can open. Click a lead to look it up, or add a phone number or address to a person. The report is read on your computer and not saved. Until you click a lead, only a Google Doc link is sent, to Google.
 
 ## Addresses
 

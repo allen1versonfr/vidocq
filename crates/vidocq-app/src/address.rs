@@ -35,7 +35,7 @@ fn normalize_country(value: &str) -> String {
     }
 }
 
-fn valid_us_zip(postal: &str) -> bool {
+pub fn valid_us_zip(postal: &str) -> bool {
     let five_digits = |part: &str| part.len() == 5 && part.bytes().all(|b| b.is_ascii_digit());
     if let Some((first, last)) = postal.split_once('-') {
         five_digits(first) && last.len() == 4 && last.bytes().all(|b| b.is_ascii_digit())

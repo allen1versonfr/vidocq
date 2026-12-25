@@ -84,6 +84,15 @@ static EMAIL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+").unwrap()
 });
 
+/// Every email address in a text.
+pub fn emails(text: &str) -> impl Iterator<Item = &str> {
+    EMAIL
+        .find_iter(text)
+        // "@name@server" is an account on another network, and "ja**e@gmail.com" is half hidden.
+        .filter(|email| !text[..email.start()].ends_with(['@', '*', '•']))
+        .map(|email| email.as_str().trim_start_matches('.'))
+}
+
 /// Sites where a plain @name in a bio means an account on that same site.
 const OWN_NAMES: [&str; 7] = [
     "GitHub",
@@ -271,12 +280,7 @@ pub fn suggest(rows: &[Value], checks: &[Value]) -> Vec<Vec<Trail>> {
             }
             let field = text(&row["profile"]["details"], "email");
             for written in [field, bio(row)] {
-                for email in EMAIL.find_iter(written) {
-                    // "@name@server" is an account on another network.
-                    if written[..email.start()].ends_with('@') {
-                        continue;
-                    }
-                    let email = email.as_str().trim_start_matches('.');
+                for email in emails(written) {
                     if others.insert(email.to_lowercase()) {
                         trails.push(Trail::Email(email.to_owned()));
                     }
@@ -674,6 +678,7 @@ mod tests {
             "I love instagram models",
             "kim @gmail.com",
             "@kim@mastodon.example",
+            "k**m@example.org",
             "https://github.com/kim/project https://discord.gg/abc https://me.github.io",
             "https://cut.example/of…",
             "ratio 3/4, and/or",

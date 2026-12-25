@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
+    address::valid_us_zip,
     clock,
     sources::{
         self, Listing, Owner, STREET_MAP, UNREADABLE, WIKIDATA, ask_wikidata, bindings, fetch, text,
@@ -183,6 +184,84 @@ fn is_direction(word: &str) -> bool {
 pub fn is_street_word(word: &str) -> bool {
     STREET_WORDS.iter().any(|pair| is_either(word, *pair))
         || STREET_ENDS.iter().any(|end| word.eq_ignore_ascii_case(end))
+}
+
+/// How many words the street at the start takes, such as 4 for "1428 S Main St, Joplin".
+fn street_length(words: &[&str]) -> Option<usize> {
+    let number = words.first()?;
+    let number = number
+        .strip_suffix(|letter: char| letter.is_ascii_alphabetic())
+        .unwrap_or(number);
+    let is_number = |part: &str| {
+        (1..=6).contains(&part.len()) && part.bytes().all(|letter| letter.is_ascii_digit())
+    };
+    if !number.split('-').all(is_number) || number.split('-').count() > 2 {
+        return None;
+    }
+    let mut length = None;
+    for (index, word) in words.iter().enumerate().skip(1).take(6) {
+        let bare = word.trim_end_matches([',', '.']);
+        let ordinal =
+            bare.starts_with(|c: char| c.is_ascii_digit()) && bare.ends_with(char::is_alphabetic);
+        if !bare.starts_with(char::is_uppercase) && !ordinal {
+            break;
+        }
+        // "2 Court" is no street, "2 Broadway" is.
+        if (index > 1 && is_street_word(bare)) || bare.eq_ignore_ascii_case("broadway") {
+            length = Some(index + 1);
+        }
+        if word.ends_with(',') {
+            break;
+        }
+    }
+    length
+}
+
+/// Every address in a text that is written the American way, such as "1428 S Main St, Joplin,
+/// MO 64801". Others can't be told from normal text.
+pub fn written_in(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for part in text.split(['\n', '\t', ';', '|', '(', ')', '•', '·']) {
+        let words: Vec<_> = part.split_whitespace().collect();
+        let mut at = 0;
+        while at < words.len() {
+            let Some(street) = street_length(&words[at..]) else {
+                at += 1;
+                continue;
+            };
+            let mut end = at + street;
+            let mut state = false;
+            while end < words.len() && street_length(&words[end..]).is_none() {
+                let word = words[end].trim_end_matches([',', '.']);
+                let digit = word.contains(|letter: char| letter.is_ascii_digit());
+                let postal = valid_us_zip(word);
+                let belongs = if state {
+                    // Also the two halves of "M5V 2T6".
+                    postal || (digit && word.len() <= 4 && word.contains(char::is_alphabetic))
+                } else {
+                    postal
+                        || (digit && word.len() <= 6)
+                        || word.starts_with(char::is_uppercase)
+                        || word.starts_with('#')
+                        || ["apt", "unit", "suite", "ste"].contains(&word)
+                };
+                if !belongs || word.ends_with(':') {
+                    break;
+                }
+                state |= word.len() == 2
+                    && word.bytes().all(|letter| letter.is_ascii_uppercase())
+                    && !is_direction(word);
+                end += 1;
+                if postal {
+                    break;
+                }
+            }
+            let address = words[at..end].join(" ");
+            found.push(address.trim_end_matches([',', '.']).to_owned());
+            at = end;
+        }
+    }
+    found
 }
 
 /// "South Main Street" as "S Main St", or the other way round.
@@ -811,6 +890,33 @@ fn read_companies(answer: &Value, place: &Place) -> Result<(Vec<Owner>, bool), S
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn addresses_are_read_from_text() {
+        for (text, expected) in [
+            (
+                "Lives at 1428 S Main St, Apt 4, Joplin, MO 64801 since 2019",
+                &["1428 S Main St, Apt 4, Joplin, MO 64801"][..],
+            ),
+            (
+                "12 OAK ST NW, NEW YORK, NY 10001-1234, 14B 5th Ave., Sampletown, MO (2010)",
+                &[
+                    "12 OAK ST NW, NEW YORK, NY 10001-1234",
+                    "14B 5th Ave., Sampletown, MO",
+                ],
+            ),
+            (
+                "7 St James Ct, Toronto, ON M5V 2T6 Phone 202-555-0100",
+                &["7 St James Ct, Toronto, ON M5V 2T6"],
+            ),
+            ("2 Broadway, Sampletown", &["2 Broadway, Sampletown"]),
+            ("34 people live on Main Street", &[]),
+            ("2 Court Records, 10 years, Jane Lane", &[]),
+            ("", &[]),
+        ] {
+            assert_eq!(written_in(text), expected, "{text}");
+        }
+    }
 
     fn result(name: &str, id: u64, address: Value, tags: Value) -> Value {
         json!({"osm_type":"node","osm_id":id,"lat":"1.5","lon":"2.5","category":"shop",

@@ -1,6 +1,6 @@
 //! Reading phone numbers the way people write them, and what the number itself says.
 
-use std::{collections::HashMap, io::Read, sync::LazyLock};
+use std::{collections::HashMap, io::Read, net::Ipv4Addr, sync::LazyLock};
 
 use flate2::read::GzDecoder;
 use phonenumber::{Mode, PhoneNumber, Type, country::Id};
@@ -246,6 +246,50 @@ fn same_number(left: &str, right: &str) -> Result<bool, String> {
 static WRITTEN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\+?\(?\d[\d\s().\-/\u{2010}-\u{2015}]{5,}\d").unwrap());
 
+/// Dates and spans of years, whose digits can also be a possible phone number.
+static DATE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"\b(?:19|20)\d{2}(?:[-/.]\d{1,2}[-/.]\d{1,2}|\s*[-\u{2013}]\s*(?:19|20)\d{2}\b)|\b\d{1,2}[-/.]\d{1,2}[-/.](?:19|20)\d{2}\b",
+    )
+    .unwrap()
+});
+
+/// Every phone number in a text. Digits without spaces or dashes can be anything, so they
+/// count only when the text is `labelled` as a phone number.
+pub fn written_in(text: &str, region: &str, labelled: bool) -> Vec<Facts> {
+    let text = DATE.replace_all(text, ";");
+    let mut found = Vec::new();
+    for run in WRITTEN.find_iter(&text) {
+        // Two numbers, or a postal code and a number, can stand next to each other.
+        let parts: Vec<_> = run.as_str().split_whitespace().collect();
+        let mut at = 0;
+        while at < parts.len() {
+            // No number has more than 17 digits, so it can't have more parts either.
+            let longest = parts.len().min(at + 17);
+            let number = (at + 1..=longest).rev().find_map(|end| {
+                let written = parts[at..end].join(" ");
+                let groups = written
+                    .split(|letter: char| !letter.is_ascii_digit())
+                    .filter(|group| !group.is_empty())
+                    .count();
+                let sure = labelled || written.starts_with(['+', '(']) || groups >= 3;
+                if !sure || written.parse::<Ipv4Addr>().is_ok() {
+                    return None;
+                }
+                Some((end, facts(&written, region).ok()?))
+            });
+            at = match number {
+                Some((end, facts)) => {
+                    found.push(facts);
+                    end
+                }
+                None => at + 1,
+            };
+        }
+    }
+    found
+}
+
 impl Facts {
     /// Ways websites write this number, most common first.
     pub fn spellings(&self) -> Vec<String> {
@@ -480,6 +524,38 @@ mod tests {
         let london = facts("+44 20 7946 0958", "US").unwrap().queries();
         assert_eq!(london.len(), 3);
         assert_eq!(london[2], "\"02079460958\"");
+    }
+
+    #[test]
+    fn numbers_are_read_from_text_and_dates_are_not() {
+        let numbers = |text: &str, labelled| -> Vec<String> {
+            written_in(text, "US", labelled)
+                .into_iter()
+                .map(|facts| facts.number)
+                .collect()
+        };
+        assert_eq!(
+            numbers(
+                "Joplin, MO 64801-1234 (202) 555-0100 202-555-0101\n+44 20 7946 0958",
+                false
+            ),
+            ["+12025550100", "+12025550101", "+442079460958"]
+        );
+        // All of them would be possible numbers without a look at what they are.
+        for text in [
+            "2019-01-02 10:30",
+            "2019-01-02T10:30",
+            "born 05/12/1985, seen 2010 - 2015",
+            "216.58.21.102",
+            "-84.38798240",
+            "id 2025550100",
+        ] {
+            assert!(numbers(text, false).is_empty(), "{text}");
+        }
+        assert!(numbers("2019-01-02 10:30", true).is_empty());
+        assert_eq!(numbers("2025550100", true), ["+12025550100"]);
+        let long = "12 ".repeat(20_000);
+        assert!(numbers(&long, false).is_empty());
     }
 
     #[test]

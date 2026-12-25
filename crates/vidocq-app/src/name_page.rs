@@ -132,7 +132,7 @@ pub fn like_a_person(name: &str) -> bool {
 
 /// The names in a list such as "Maria Khan, 34, and Mary A. Smith. Lives in Boston". Names in
 /// small letters count too. Only the end of a name in capitals is seen by its capitals.
-fn listed(text: &str) -> Vec<String> {
+pub fn listed(text: &str) -> Vec<String> {
     let small = |word: &str| !word.starts_with(char::is_uppercase);
     let particle = |word: &str| PARTICLES.contains(&word.to_lowercase().as_str());
     let mut names = Vec::new();

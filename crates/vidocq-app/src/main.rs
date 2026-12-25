@@ -8,6 +8,8 @@ mod app_log;
 mod association;
 mod benchmark;
 mod bitcoin_page;
+mod broker_report;
+mod broker_report_page;
 mod car_page;
 mod changes;
 mod cleansweep_folders;
@@ -463,6 +465,7 @@ enum Page {
     Follows,
     Friends,
     PersonGraph,
+    BrokerReport,
     Mentions,
     Watch,
     Clips,
@@ -560,6 +563,7 @@ struct App {
     follows: follows_page::FollowsPage,
     friends: friends_page::FriendsPage,
     person_graph: person_graph_page::PersonGraphPage,
+    broker_report: broker_report_page::BrokerReportPage,
     mentions: mentions_page::MentionsPage,
     picture_matches: picture_matches_page::PictureMatchesPage,
     watch: watch_page::WatchPage,
@@ -644,6 +648,7 @@ impl App {
             follows: follows_page::FollowsPage::new(logins),
             friends: friends_page::FriendsPage::default(),
             person_graph: person_graph_page::PersonGraphPage::default(),
+            broker_report: broker_report_page::BrokerReportPage::default(),
             mentions: mentions_page::MentionsPage::default(),
             picture_matches: picture_matches_page::PictureMatchesPage::default(),
             watch: watch_page::WatchPage::new(data.clone()),
@@ -1523,6 +1528,17 @@ impl App {
             Page::PersonGraph => {
                 if let Some(name) = self.person_graph.show(ui, self.db.as_ref()) {
                     self.search_for(ctx, name);
+                }
+            }
+            Page::BrokerReport => {
+                let region = self.phone.region();
+                let database = self.db.as_ref();
+                if let Some((what, text)) =
+                    self.broker_report
+                        .show(ui, database, region, &mut self.status)
+                {
+                    self.look_up(ctx, what, text);
+                    self.page = page_of(what);
                 }
             }
             Page::Mentions => {
