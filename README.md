@@ -374,6 +374,8 @@ CleanSweep keeps its choices and what it knows about files in `%LOCALAPPDATA%\Cl
 
 A person holds the usernames, single accounts and phone numbers that you say belong together. "Check everything now" looks for each username on all selected sites, looks at each saved account again and looks up each phone number, then shows what changed. An account is compared with its latest real answer, so one failed check does not hide a later change. Vidocq never adds an account to a person by itself.
 
+- **Person graph** under More tools draws the accounts from the latest check of a person, with a line and its reason where two of them are linked. Click an account for all its links and a button to search its username. It asks no website anything, and the lines are leads, not proof.
+
 ## Addresses
 
 Open Address and type an address the way it is written on a letter. When it fits several places, choose the right one from the list. Units such as "Apt 4" are left out of the lookup, because maps only know buildings.

@@ -48,6 +48,7 @@ mod offline_sources;
 mod old_pages;
 mod old_pictures;
 mod people;
+mod person_graph_page;
 mod phone;
 mod phone_lookup;
 mod phone_page;
@@ -461,6 +462,7 @@ enum Page {
     Posts,
     Follows,
     Friends,
+    PersonGraph,
     Mentions,
     Watch,
     Clips,
@@ -557,6 +559,7 @@ struct App {
     posts: posts_page::PostsPage,
     follows: follows_page::FollowsPage,
     friends: friends_page::FriendsPage,
+    person_graph: person_graph_page::PersonGraphPage,
     mentions: mentions_page::MentionsPage,
     picture_matches: picture_matches_page::PictureMatchesPage,
     watch: watch_page::WatchPage,
@@ -640,6 +643,7 @@ impl App {
             posts: posts_page::PostsPage::new(logins.clone()),
             follows: follows_page::FollowsPage::new(logins),
             friends: friends_page::FriendsPage::default(),
+            person_graph: person_graph_page::PersonGraphPage::default(),
             mentions: mentions_page::MentionsPage::default(),
             picture_matches: picture_matches_page::PictureMatchesPage::default(),
             watch: watch_page::WatchPage::new(data.clone()),
@@ -1339,6 +1343,7 @@ impl eframe::App for App {
         self.updates.poll(ctx);
         self.follows.poll();
         self.friends.poll(self.page == Page::Friends);
+        self.person_graph.poll(self.page == Page::PersonGraph);
         self.clips.poll();
         self.video_frame.poll();
         self.transcript.poll();
@@ -1510,6 +1515,11 @@ impl App {
                     self.search_for(ctx, name);
                 }
             }
+            Page::PersonGraph => {
+                if let Some(name) = self.person_graph.show(ui, self.db.as_ref()) {
+                    self.search_for(ctx, name);
+                }
+            }
             Page::Mentions => {
                 if let Some(name) = self.mentions.show(ui) {
                     self.search_for(ctx, name);
@@ -1642,6 +1652,7 @@ impl App {
                 self.address.detach();
                 self.vsco.detach();
                 self.people.detach();
+                self.person_graph.detach();
                 self.case = None;
             }
             Some(library::Action::SearchIn(id)) => {
