@@ -310,6 +310,10 @@ The login stays in a browser folder of its own on this computer (`%LOCALAPPDATA%
 
 When the profile is private, Vidocq tries anyway and saves the lists only if the site shows them to the account you log in with. Vidocq reads at most 10,000 names of each list, and doesn't call anybody gone from a list that was cut off there. When the site shows far fewer names than it counts, Vidocq says so and keeps the names from last time. Following somebody does not prove that two people know each other.
 
+## Friend edges
+
+**Friend edges** under More tools shows the accounts that a profile follows and that follow it back. They are likely real-life friends, but this is not proof. It reads only the lists saved on the **Following & followers** page and asks no website anything. Choose one of the saved profiles; the newest is shown first. Click a name to start a normal username search for it. If another search is still running, the name is put into the search box instead. **One-way** lists the accounts that follow in only one direction. When a saved list is incomplete, Vidocq says so, because friends may be missing.
+
 ## Twitch clips
 
 **Twitch clips** under More tools lists the public clips of a Twitch channel and saves their thumbnails. Type the channel name and press **Get clips**. **Save clips** on a Twitch match in the results opens the page with the name filled in. No login is needed; the name is sent to gql.twitch.tv, which Twitch's own website uses too, so this can stop working when Twitch changes it. Vidocq gets the 500 most watched clips at most, 100 at a time, and says so when there are more. Twitch often refuses everything after the first 100 to visitors without a login; Vidocq then keeps the ones it got. The videos themselves are not saved, but every clip in the list has a link.

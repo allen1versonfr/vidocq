@@ -5,7 +5,7 @@
 //! read when the site shows them to the user.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -99,6 +99,26 @@ pub struct Follows {
     pub followers_partial: bool,
 }
 
+impl Follows {
+    /// Whether names may be missing from a list. One that was cut off at the limit isn't
+    /// marked as partial.
+    pub fn incomplete(&self) -> bool {
+        self.following_partial
+            || self.followers_partial
+            || self.following.len() >= MOST
+            || self.followers.len() >= MOST
+    }
+}
+
+/// Whose lists are saved, without the names in them.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct SavedProfile {
+    pub platform: String,
+    pub username: String,
+    /// UTC.
+    pub fetched_at: String,
+}
+
 /// What is different between two saved versions.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Changes {
@@ -189,6 +209,27 @@ pub fn compare(old: &Follows, new: &Follows) -> Changes {
         new_followers,
         lost_followers,
     }
+}
+
+/// Sorted, each once, and in small letters, because usernames ignore capitals.
+fn plain(names: &[String]) -> BTreeSet<String> {
+    names.iter().map(|name| name.to_lowercase()).collect()
+}
+
+/// The accounts that the profile follows and that follow it back.
+pub fn mutual(follows: &Follows) -> Vec<String> {
+    let (following, followers) = (plain(&follows.following), plain(&follows.followers));
+    following.intersection(&followers).cloned().collect()
+}
+
+/// The accounts that the profile follows without being followed back, and those that follow
+/// it without being followed back.
+pub fn one_way(follows: &Follows) -> (Vec<String>, Vec<String>) {
+    let (following, followers) = (plain(&follows.following), plain(&follows.followers));
+    (
+        following.difference(&followers).cloned().collect(),
+        followers.difference(&following).cloned().collect(),
+    )
 }
 
 /// The number in "1,234 followers" or "1.2M".
@@ -285,7 +326,8 @@ fn place(root: &Path, platform: &str, username: &str) -> (PathBuf, String) {
     (folder, format!("{name}.json"))
 }
 
-fn saved(root: &Path, platform: &str, username: &str) -> Option<Follows> {
+/// The lists that were saved last for this profile.
+pub fn saved(root: &Path, platform: &str, username: &str) -> Option<Follows> {
     let (folder, name) = place(root, platform, username);
     let bytes = std::fs::read(folder.join(name)).ok()?;
     let mut follows: Option<Follows> = serde_json::from_slice(&bytes).ok();
@@ -299,7 +341,35 @@ fn saved(root: &Path, platform: &str, username: &str) -> Option<Follows> {
     follows
 }
 
-fn save(root: &Path, follows: &Follows) -> Result<(), String> {
+/// Every profile whose lists are saved, the newest first. Damaged files are left out.
+pub fn list(root: &Path) -> Vec<SavedProfile> {
+    let files = |folder: &Path| std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let mut profiles: Vec<SavedProfile> = files(root)
+        .flat_map(|folder| files(&folder.path()))
+        .filter_map(|file| {
+            let path = file.path();
+            if path.extension().is_none_or(|ending| ending != "json") {
+                return None;
+            }
+            let bytes = std::fs::read(&path).ok()?;
+            let Ok(profile) = serde_json::from_slice::<SavedProfile>(&bytes) else {
+                app_log::note("Follows: a saved list is damaged");
+                return None;
+            };
+            // `saved` must find the same file again.
+            let (folder, name) = place(root, &profile.platform, &profile.username);
+            (Site::find(&profile.platform).is_some() && folder.join(name) == path)
+                .then_some(profile)
+        })
+        .collect();
+    profiles.sort_by(|a, b| {
+        let newest = b.fetched_at.cmp(&a.fetched_at);
+        newest.then_with(|| (&a.platform, &a.username).cmp(&(&b.platform, &b.username)))
+    });
+    profiles
+}
+
+pub fn save(root: &Path, follows: &Follows) -> Result<(), String> {
     let (folder, name) = place(root, &follows.platform, &follows.username);
     std::fs::create_dir_all(&folder)
         .map_err(|error| format!("The folder could not be made ({error})"))?;
@@ -829,6 +899,74 @@ mod tests {
             }
         );
         assert_eq!(compare(&old, &old), Changes::default());
+    }
+
+    #[test]
+    fn friends_are_the_names_in_both_lists() {
+        for one_list in [
+            follows(&[], &[]),
+            follows(&["a"], &[]),
+            follows(&[], &["a"]),
+        ] {
+            assert!(mutual(&one_list).is_empty());
+        }
+        let mixed = follows(
+            &["Zoe", "adam", "zoe", "Idol"],
+            &["fan", "ZOE", "Adam", "adam"],
+        );
+        assert_eq!(mutual(&mixed), ["adam", "zoe"]);
+        assert_eq!(one_way(&mixed), (names(&["idol"]), names(&["fan"])));
+        assert_eq!(one_way(&follows(&["a"], &[])), (names(&["a"]), names(&[])));
+    }
+
+    #[test]
+    fn incomplete_lists_still_show_friends() {
+        let whole = follows(&["a"], &["a"]);
+        assert!(!whole.incomplete());
+        for (following_partial, followers_partial) in [(true, false), (false, true), (true, true)] {
+            let partial = Follows {
+                following_partial,
+                followers_partial,
+                ..whole.clone()
+            };
+            assert!(partial.incomplete());
+            assert_eq!(mutual(&partial), ["a"]);
+        }
+        // Cut off at the limit.
+        let cut = Follows {
+            followers: many(MOST),
+            ..whole
+        };
+        assert!(cut.incomplete());
+    }
+
+    #[test]
+    fn saved_profiles_are_listed_newest_first() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(list(&root.path().join("missing")).is_empty());
+        for (platform, username, fetched_at) in [
+            ("instagram", "older", "2026-01-01T00:00:00Z"),
+            // Windows doesn't allow this name for a file.
+            ("tiktok", "con", "2026-02-01T00:00:00Z"),
+        ] {
+            let follows = Follows {
+                platform: platform.into(),
+                username: username.into(),
+                fetched_at: fetched_at.into(),
+                ..follows(&["a"], &["a"])
+            };
+            save(root.path(), &follows).unwrap();
+        }
+        let folder = root.path().join("instagram");
+        std::fs::write(folder.join("damaged.json"), "damaged").unwrap();
+        std::fs::copy(folder.join("older.json"), folder.join("copy.json")).unwrap();
+        std::fs::write(folder.join("notes.txt"), "{}").unwrap();
+        let found = list(root.path());
+        let usernames: Vec<_> = found.iter().map(|one| one.username.as_str()).collect();
+        assert_eq!(usernames, ["con", "older"]);
+        for one in found {
+            assert!(saved(root.path(), &one.platform, &one.username).is_some());
+        }
     }
 
     #[test]

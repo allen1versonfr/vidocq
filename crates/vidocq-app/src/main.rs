@@ -29,6 +29,7 @@ mod fixture_feedback;
 mod fixture_runner;
 mod follows;
 mod follows_page;
+mod friends_page;
 mod gallery;
 mod handle_ideas;
 mod highlights;
@@ -453,6 +454,7 @@ enum Page {
     Address,
     Posts,
     Follows,
+    Friends,
     Clips,
     VideoFrame,
     ReverseImage,
@@ -544,6 +546,7 @@ struct App {
     photo: photo_page::PhotoPage,
     posts: posts_page::PostsPage,
     follows: follows_page::FollowsPage,
+    friends: friends_page::FriendsPage,
     clips: clips_page::ClipsPage,
     video_frame: video_frame_page::VideoFramePage,
     reverse_image: reverse_image_page::ReverseImagePage,
@@ -622,6 +625,7 @@ impl App {
             photo: photo_page::PhotoPage::default(),
             posts: posts_page::PostsPage::new(logins.clone()),
             follows: follows_page::FollowsPage::new(logins),
+            friends: friends_page::FriendsPage::default(),
             clips: clips_page::ClipsPage::default(),
             video_frame: video_frame_page::VideoFramePage::default(),
             reverse_image: reverse_image_page::ReverseImagePage::default(),
@@ -679,6 +683,15 @@ impl App {
         self.names = username;
         self.what = Some(What::Username);
         self.page = Page::Search;
+    }
+
+    /// Searches for a username that was clicked on another page.
+    fn search_for(&mut self, ctx: &egui::Context, username: String) {
+        self.suggest(username);
+        // While another search runs, the name waits in the search box.
+        if self.task.is_none() {
+            self.start(ctx);
+        }
     }
 
     /// One line for everything that was looked up besides accounts.
@@ -1203,6 +1216,7 @@ impl eframe::App for App {
         }
         self.updates.poll(ctx);
         self.follows.poll();
+        self.friends.poll(self.page == Page::Friends);
         self.clips.poll();
         self.video_frame.poll();
         self.reverse_image.poll(self.page == Page::ReverseImage);
@@ -1365,6 +1379,11 @@ impl App {
             }
             Page::Posts => self.posts.show(ui, self.follows.busy()),
             Page::Follows => self.follows.show(ui, self.posts.busy()),
+            Page::Friends => {
+                if let Some(name) = self.friends.show(ui) {
+                    self.search_for(ctx, name);
+                }
+            }
             Page::Clips => self.clips.show(ui),
             Page::VideoFrame => self.video_frame.show(ui),
             Page::ReverseImage => self.reverse_image.show(ui),
@@ -1380,19 +1399,11 @@ impl App {
                     self.suggest(name);
                 }
             }
-            Page::Name => {
-                match self.name.show(ui) {
-                    Some(name_page::Next::Suggest(name)) => self.suggest(name),
-                    Some(name_page::Next::Search(name)) => {
-                        self.suggest(name);
-                        // While another search runs, the name waits in the search box.
-                        if self.task.is_none() {
-                            self.start(ctx);
-                        }
-                    }
-                    None => {}
-                }
-            }
+            Page::Name => match self.name.show(ui) {
+                Some(name_page::Next::Suggest(name)) => self.suggest(name),
+                Some(name_page::Next::Search(name)) => self.search_for(ctx, name),
+                None => {}
+            },
             Page::OldPages => self.old_pages.show(ui),
             Page::Website => {
                 if let Some(website_page::Next::OldPages(link)) = self.website.show(ui) {
