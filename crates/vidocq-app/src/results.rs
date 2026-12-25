@@ -17,7 +17,7 @@ use super::{
     history::{self, Filed},
     investigation,
     leads::{self, Sign, Ties, Trail},
-    library, media, people, photos, picture, posts, sites,
+    library, media, old_pictures, people, photos, picture, posts, sites,
     username_web::UsernameWeb,
 };
 
@@ -134,6 +134,8 @@ pub struct ResultsPanel {
     saved: Option<SavedPhotos>,
     /// Profile pictures that are being saved.
     downloading: Option<photos::Run>,
+    /// Earlier profile pictures that are being looked for in the archive.
+    digging: Option<old_pictures::Run>,
     /// Typed under "Build person".
     person_name: String,
 }
@@ -601,6 +603,7 @@ impl ResultsPanel {
         ui.horizontal_wrapped(|ui| {
             action = self.show_buttons(ui, database, busy, status);
             self.show_save_pictures(ui, busy, status);
+            self.show_save_old_pictures(ui, busy, status);
         });
         let hidden = self.rows.iter().filter(|row| removed(row)).count();
         if self.rows.len() > 4 || hidden > 0 || !self.filter.is_empty() {
@@ -749,10 +752,13 @@ impl ResultsPanel {
         if busy || self.rows.iter().all(removed) {
             return;
         }
-        let button = ui.button("Save pictures").on_hover_text(
-            "Saves the profile picture of every account that is not hidden, in the largest \
-             size the site shows to everyone. The pictures belong to the person who made them.",
-        );
+        // One at a time, because both tell how far they are in the same line.
+        let button = ui
+            .add_enabled(self.digging.is_none(), egui::Button::new("Save pictures"))
+            .on_hover_text(
+                "Saves the profile picture of every account that is not hidden, in the largest \
+                 size the site shows to everyone. The pictures belong to the person who made them.",
+            );
         if !button.clicked() {
             return;
         }
@@ -772,12 +778,66 @@ impl ResultsPanel {
         }));
     }
 
+    /// Saves earlier profile pictures of all matches that are not hidden.
+    fn show_save_old_pictures(&mut self, ui: &mut egui::Ui, busy: bool, status: &mut String) {
+        if self.digging.is_some() {
+            if ui.button("Stop saving old pictures").clicked() {
+                self.digging = None;
+                *status = "Stopped. Old pictures that were already saved are kept.".into();
+            }
+            return;
+        }
+        if busy || self.rows.iter().all(removed) {
+            return;
+        }
+        let ready = self.downloading.is_none() && self.rows.iter().any(old_pictures::has_link);
+        let button = ui
+            .add_enabled(ready, egui::Button::new("Save old pictures"))
+            .on_hover_text(
+                "Looks for earlier profile pictures in the copies that the Wayback Machine kept. \
+                 The links of all accounts that are not hidden are sent to web.archive.org. \
+                 This can take a few minutes for each account.",
+            );
+        if !button.clicked() {
+            return;
+        }
+        let Some(root) = media::root() else {
+            *status = "Vidocq has no folder on this computer to work in.".into();
+            return;
+        };
+        *status = "Asking the archive for old copies…".into();
+        let repaint = ui.ctx().clone();
+        let profiles = old_pictures::profiles(&self.rows);
+        self.digging = Some(old_pictures::start(profiles, root, move || {
+            repaint.request_repaint();
+        }));
+    }
+
     pub fn saving_pictures(&self) -> bool {
-        self.downloading.is_some()
+        self.downloading.is_some() || self.digging.is_some()
+    }
+
+    fn poll_old_pictures(&mut self, status: &mut String) {
+        while let Some(run) = &self.digging {
+            match run.steps.try_recv() {
+                Ok(step) => {
+                    *status = old_pictures::describe(&step);
+                    if matches!(step, old_pictures::Step::Done(_)) {
+                        self.digging = None;
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    *status = "Something went wrong. Try again.".into();
+                    self.digging = None;
+                }
+            }
+        }
     }
 
     /// Tells how far saving pictures is, on every page.
     pub fn poll_pictures(&mut self, status: &mut String) {
+        self.poll_old_pictures(status);
         while let Some(run) = &self.downloading {
             match run.steps.try_recv() {
                 Ok(photos::Step::Saved(count, all)) => {

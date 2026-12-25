@@ -27,10 +27,12 @@ const MONTHS: [&str; 12] = [
 
 /// One kept copy.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Copy {
+pub struct Copy {
     /// Year, month, day and time as fourteen digits.
-    time: String,
-    page: String,
+    pub time: String,
+    pub page: String,
+    /// The archive's fingerprint of the page. Empty when it wasn't asked for.
+    pub digest: String,
 }
 
 impl Copy {
@@ -45,7 +47,7 @@ impl Copy {
     }
 }
 
-fn read_link(input: &str) -> Result<Url, String> {
+pub fn read_link(input: &str) -> Result<Url, String> {
     let input = input.trim();
     let address = if input.contains("://") {
         input.to_owned()
@@ -90,7 +92,7 @@ fn addresses(url: &Url) -> Vec<String> {
     found
 }
 
-fn read_index(body: &[u8]) -> Option<Vec<Copy>> {
+pub fn read_index(body: &[u8]) -> Option<Vec<Copy>> {
     if body.trim_ascii().is_empty() {
         return Some(Vec::new());
     }
@@ -107,41 +109,47 @@ fn read_index(body: &[u8]) -> Option<Vec<Copy>> {
                 .then(|| Copy {
                     time: time.to_owned(),
                     page: page.to_owned(),
+                    digest: row.get(2).and_then(Value::as_str).unwrap_or("").to_owned(),
                 })
             })
             .collect(),
     )
 }
 
-fn ask(client: &Client, address: &str) -> Result<Vec<Copy>, String> {
+/// Why the archive could not be asked.
+pub fn unreachable(error: &reqwest::Error) -> String {
+    if error.is_timeout() {
+        "The archive took too long to answer. Try again in a minute."
+    } else {
+        "The archive could not be reached. Check your internet connection and try again."
+    }
+    .into()
+}
+
+/// What an answer other than 200 means.
+pub fn refusal(code: u16) -> String {
+    match code {
+        403 => "The archive doesn't show copies of this page.".into(),
+        429 => "The archive is busy. Wait a few minutes and try again.".into(),
+        code => format!("The archive has a problem right now (code {code}). Try again later."),
+    }
+}
+
+/// Asks for the copies of one address. The options say which ones and what to tell about them.
+pub fn ask(client: &Client, address: &str, options: &[(&str, &str)]) -> Result<Vec<Copy>, String> {
     let response = client
         .get(INDEX)
         .query(&[
             ("url", address),
             ("output", "json"),
-            ("fl", "timestamp,original"),
             ("filter", "statuscode:200"),
-            // One copy for each month.
-            ("collapse", "timestamp:6"),
-            ("limit", "600"),
         ])
+        .query(options)
         .send()
-        .map_err(|error| {
-            if error.is_timeout() {
-                "The archive took too long to answer. Try again in a minute."
-            } else {
-                "The archive could not be reached. Check your internet connection and try again."
-            }
-        })?;
-    match response.status().as_u16() {
-        200 => {}
-        403 => return Err("The archive doesn't show copies of this page.".into()),
-        429 => return Err("The archive is busy. Wait a few minutes and try again.".into()),
-        code => {
-            return Err(format!(
-                "The archive has a problem right now (code {code}). Try again later."
-            ));
-        }
+        .map_err(|error| unreachable(&error))?;
+    let code = response.status().as_u16();
+    if code != 200 {
+        return Err(refusal(code));
     }
     let mut body = Vec::new();
     response
@@ -153,7 +161,7 @@ fn ask(client: &Client, address: &str) -> Result<Vec<Copy>, String> {
 }
 
 /// Copies from newest to oldest, and what went wrong with some of the addresses.
-type Answer = Result<(Vec<Copy>, Option<String>), String>;
+pub type Answer = Result<(Vec<Copy>, Option<String>), String>;
 
 fn look_up(url: &Url) -> Answer {
     let client = Client::builder()
@@ -161,9 +169,22 @@ fn look_up(url: &Url) -> Answer {
         .timeout(Duration::from_secs(45))
         .build()
         .map_err(|error| error.to_string())?;
+    gather(url, |address| {
+        let options = [
+            ("fl", "timestamp,original"),
+            // One copy for each month.
+            ("collapse", "timestamp:6"),
+            ("limit", "600"),
+        ];
+        ask(&client, address, &options)
+    })
+}
+
+/// Puts together what the archive has for all addresses of a page.
+pub fn gather(url: &Url, ask: impl Fn(&str) -> Result<Vec<Copy>, String>) -> Answer {
     let (mut copies, mut problem, mut answered) = (Vec::new(), None, false);
     for address in addresses(url) {
-        match ask(&client, &address) {
+        match ask(&address) {
             Ok(found) => {
                 answered = true;
                 copies.extend(found);

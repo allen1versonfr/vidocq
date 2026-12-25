@@ -40,6 +40,7 @@ mod name_page;
 mod native;
 mod offline_sources;
 mod old_pages;
+mod old_pictures;
 mod people;
 mod phone;
 mod phone_lookup;

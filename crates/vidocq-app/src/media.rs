@@ -75,7 +75,7 @@ pub fn best_url(platform: &str, url: &Url) -> Url {
 }
 
 /// The file ending that fits the picture, or nothing when it can't be opened as one.
-fn ending(bytes: &[u8]) -> Option<&'static str> {
+pub fn ending(bytes: &[u8]) -> Option<&'static str> {
     picture::decode(bytes)?;
     photos::extension(bytes)
 }
@@ -108,7 +108,7 @@ pub fn safe_name(name: &str) -> String {
     format!("_{clean}-{}", &code[..8])
 }
 
-fn folder(root: &Path, platform: &str, username: &str) -> PathBuf {
+pub fn folder(root: &Path, platform: &str, username: &str) -> PathBuf {
     root.join(safe_name(platform))
         .join(safe_name(sites::short_name(platform, username)))
 }
@@ -172,6 +172,11 @@ fn saved(folder: &Path) -> Option<Manifest> {
     let manifest: Manifest = serde_json::from_slice(&text).ok()?;
     let bytes = std::fs::read(folder.join(&manifest.file)).ok()?;
     (format!("{:x}", Sha256::digest(bytes)) == manifest.sha256).then_some(manifest)
+}
+
+/// The SHA-256 and look fingerprints of the profile picture that is saved now.
+pub fn current(root: &Path, platform: &str, username: &str) -> Option<(String, String)> {
+    saved(&folder(root, platform, username)).map(|manifest| (manifest.sha256, manifest.look))
 }
 
 /// A half-written file must never look like a saved one.
