@@ -29,6 +29,9 @@ pub struct ProfileDetails {
     pub joined: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<Url>,
+    /// Links from other pages of the account, such as its panels and video descriptions.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub found_links: Vec<FoundLink>,
     /// Numbers the profile shows. None means that they were not read, which is not zero.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub followers: Option<u64>,
@@ -38,6 +41,13 @@ pub struct ProfileDetails {
     pub posts: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub likes: Option<u64>,
+}
+
+/// A link and the page that shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct FoundLink {
+    pub url: Url,
+    pub source: Url,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

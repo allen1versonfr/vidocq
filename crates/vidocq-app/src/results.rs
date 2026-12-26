@@ -1316,7 +1316,10 @@ fn show_leads(ui: &mut egui::Ui, leads: &[Trail], busy: bool) -> Option<Trail> {
                 let (label, help) = match lead {
                     Trail::Account(lead) => (
                         format!("Look up {} on {}", lead.username, lead.platform),
-                        "It can be another account of the same person, or somebody else.",
+                        &*format!(
+                            "Found on {}. It can be another account of the same person, or somebody else.",
+                            lead.source
+                        ),
                     ),
                     Trail::Name(name) => (
                         format!("Search for {name}"),
@@ -1376,6 +1379,29 @@ pub fn show_details(ui: &mut egui::Ui, details: &Value) {
             }
         });
     }
+    for (source, links) in found_links(details) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Links on");
+            ui.hyperlink_to(source, source);
+            ui.label(":");
+            for link in links {
+                ui.hyperlink_to(link, link);
+            }
+        });
+    }
+}
+
+/// The links from other pages of the account, under the page that shows them.
+pub fn found_links(details: &Value) -> Vec<(&str, Vec<&str>)> {
+    let mut pages: Vec<(&str, Vec<&str>)> = Vec::new();
+    for item in details["found_links"].as_array().into_iter().flatten() {
+        let (url, source) = (text(item, "url"), text(item, "source"));
+        match pages.iter_mut().find(|(page, _)| *page == source) {
+            Some((_, links)) => links.push(url),
+            None => pages.push((source, vec![url])),
+        }
+    }
+    pages
 }
 
 fn show_match(ui: &mut egui::Ui, row: &mut Value, sign: Option<&(Sign, Vec<String>)>) -> bool {

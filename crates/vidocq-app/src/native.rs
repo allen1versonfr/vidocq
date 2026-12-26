@@ -8,10 +8,10 @@ use std::{
 use reqwest::{Url, blocking::Client, header::HeaderMap, redirect::Policy};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use vidocq_core::{Picture, ProfileDetails, SearchRequest};
+use vidocq_core::{FoundLink, Picture, ProfileDetails, SearchRequest};
 
 use crate::{
-    clock, picture, profile_details,
+    clock, harvest, picture, profile_details,
     sites::{self, Kind, Send, Site},
     web::Window,
 };
@@ -527,6 +527,8 @@ struct Visitor<'a> {
     cancel: &'a AtomicBool,
     send: &'a dyn Fn(&str) -> Probe,
     fetch_picture: &'a dyn Fn(Url) -> Option<Picture>,
+    /// Links from the other pages of an account, given its name and ID.
+    harvest: &'a dyn Fn(&str, Option<&str>) -> Vec<FoundLink>,
     /// Set after the site keeps asking for a pause: no more requests before then.
     closed_until: Option<Instant>,
     /// Outcome of asking the site about a made-up username.
@@ -603,6 +605,11 @@ impl Visitor<'_> {
         }
         let profile = (probe.outcome == "match").then(|| {
             let picture = probe.picture.take().and_then(self.fetch_picture);
+            let id = probe.details.as_ref().and_then(|d| d.account_id.as_deref());
+            let found_links = (self.harvest)(username, id);
+            if !found_links.is_empty() {
+                probe.details.get_or_insert_default().found_links = found_links;
+            }
             json!({"platform":site.name,"username":username,"url":site.profile(username),
                 "details":probe.details,"picture":picture,"proof":probe.proof})
         });
@@ -898,12 +905,24 @@ pub(crate) fn fixture_report() -> Result<Value, String> {
     )
 }
 
+fn client(request: &SearchRequest) -> Result<Client, String> {
+    let timeout = u64::from(request.timeout_seconds).max(1);
+    Client::builder()
+        .user_agent(concat!("Vidocq/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(timeout.min(CONNECT_SECONDS)))
+        .timeout(Duration::from_secs(timeout.min(REQUEST_SECONDS)))
+        .redirect(Policy::none())
+        .build()
+        .map_err(|error| error.to_string())
+}
+
 /// Repeats checks in a browser window, for sites that only answer a real visitor.
 pub fn search_in_window(
     request: &SearchRequest,
     cancel: &AtomicBool,
     emit: Emit,
 ) -> Result<Value, String> {
+    let client = client(request)?;
     let (mut checks, mut profiles) = (Vec::new(), Vec::new());
     for name in &request.platforms {
         let site = sites::find(name)
@@ -925,6 +944,7 @@ pub fn search_in_window(
                     .ok()?;
                 picture::from_bytes(url, &bytes)
             },
+            harvest: &|username, id| harvest::collect(&client, site, username, id),
             closed_until: None,
             control: None,
         };
@@ -1048,14 +1068,7 @@ fn search_catalog(
         .into_iter()
         .filter(|site| request.platforms.is_empty() || requested(site))
         .collect();
-    let timeout = u64::from(request.timeout_seconds).max(1);
-    let client = Client::builder()
-        .user_agent(concat!("Vidocq/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(Duration::from_secs(timeout.min(CONNECT_SECONDS)))
-        .timeout(Duration::from_secs(timeout.min(REQUEST_SECONDS)))
-        .redirect(Policy::none())
-        .build()
-        .map_err(|error| error.to_string())?;
+    let client = client(request)?;
 
     // Each site gets its own thread, so a slow site never holds up the others.
     let results = thread::scope(|scope| {
@@ -1066,11 +1079,15 @@ fn search_catalog(
                 scope.spawn(move || {
                     let send = |username: &str| probe(client, site, username);
                     let fetch = |url| picture::fetch(client, url);
+                    let harvest = |username: &str, id: Option<&str>| {
+                        harvest::collect(client, site, username, id)
+                    };
                     let mut visitor = Visitor {
                         site,
                         cancel,
                         send: &send,
                         fetch_picture: &fetch,
+                        harvest: &harvest,
                         closed_until: None,
                         control: None,
                     };
@@ -1137,6 +1154,7 @@ mod tests {
             cancel: &cancel,
             send: &send,
             fetch_picture: &|_| None,
+            harvest: &|_, _| Vec::new(),
             closed_until: None,
             control: None,
         };
@@ -1209,6 +1227,7 @@ mod tests {
             cancel: &cancel,
             send: &send,
             fetch_picture: &|_| None,
+            harvest: &|_, _| Vec::new(),
             closed_until: None,
             control: None,
         };

@@ -253,6 +253,11 @@
     "kind": "youtube",
     "request": "https://www.youtube.com/@{}",
     "profile": "https://www.youtube.com/@{}",
+    "aliases": [
+      "https://www.youtube.com/{}",
+      "https://www.youtube.com/c/{}",
+      "https://www.youtube.com/user/{}"
+    ],
     "missing_status": [404],
     "body_limit_kb": 6144
   },

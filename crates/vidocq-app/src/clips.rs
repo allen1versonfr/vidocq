@@ -27,9 +27,9 @@ use crate::{
 };
 
 const PLATFORM: &str = "Twitch";
-const ADDRESS: &str = "https://gql.twitch.tv/gql";
+pub const ADDRESS: &str = "https://gql.twitch.tv/gql";
 /// The public name of Twitch's own website. It is the same for every visitor.
-const CLIENT_ID: &str = "kimne78kx3ncx6brgo4mv6wki5h1ko";
+pub const CLIENT_ID: &str = "kimne78kx3ncx6brgo4mv6wki5h1ko";
 /// The most clips that are listed for one channel.
 pub const MOST: usize = 500;
 /// The most clips that Twitch lists in one answer.

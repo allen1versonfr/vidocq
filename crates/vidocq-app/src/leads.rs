@@ -16,7 +16,7 @@ use crate::{investigation::account_key, picture, sites};
 pub struct Lead {
     pub platform: String,
     pub username: String,
-    /// The profile that names the account.
+    /// The profile or page that names the account.
     pub source: String,
 }
 
@@ -38,6 +38,32 @@ fn bio(row: &Value) -> &str {
     text(&row["profile"]["details"], "bio")
 }
 
+/// Links written out in a text.
+pub fn written(text: &str) -> Vec<Url> {
+    // Markdown puts the words right before the address: "[Twitter](https://...)".
+    text.replace("](", " ")
+        .split_whitespace()
+        .filter_map(|word| {
+            // A long bio is cut off, and half a link leads nowhere.
+            if word.ends_with('…') {
+                return None;
+            }
+            // An arrow or a word such as "IG:" can stand right before the link.
+            let start = word.find("https://").or_else(|| word.find("http://"));
+            let word = word[start.unwrap_or(0)..]
+                .trim_start_matches(|c: char| !c.is_alphanumeric())
+                .trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '>', '"', '\'']);
+            if start.is_some() {
+                Url::parse(word).ok()
+            } else {
+                // Without https only a known profile address is surely a link.
+                let url = Url::parse(&format!("https://{word}")).ok()?;
+                (word.contains('/') && sites::recognize(&url).is_some()).then_some(url)
+            }
+        })
+        .collect()
+}
+
 /// Links in the link fields, and those written out in the bio.
 fn links(row: &Value) -> Vec<Url> {
     let listed = row["profile"]["details"]["links"]
@@ -45,24 +71,8 @@ fn links(row: &Value) -> Vec<Url> {
         .into_iter()
         .flatten()
         .filter_map(|link| Url::parse(link.as_str()?).ok());
-    let written = bio(row).split_whitespace().filter_map(|word| {
-        // A long bio is cut off, and half a link leads nowhere.
-        if word.ends_with('…') {
-            return None;
-        }
-        let word = word
-            .trim_start_matches(['(', '[', '<', '"', '\''])
-            .trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '>', '"', '\'']);
-        if word.starts_with("https://") || word.starts_with("http://") {
-            Url::parse(word).ok()
-        } else {
-            // Without https only a known profile address is surely a link.
-            let url = Url::parse(&format!("https://{word}")).ok()?;
-            (word.contains('/') && sites::recognize(&url).is_some()).then_some(url)
-        }
-    });
     let mut all: Vec<Url> = Vec::new();
-    for url in listed.chain(written) {
+    for url in listed.chain(written(bio(row))) {
         if !all.contains(&url) {
             all.push(url);
         }
@@ -244,29 +254,37 @@ pub fn suggest(rows: &[Value], checks: &[Value]) -> Vec<Vec<Trail>> {
     rows.iter()
         .map(|row| {
             let mut trails = Vec::new();
-            let mut lead = |site: &sites::Site, username: String| {
+            let mut lead = |site: &sites::Site, username: String, source: &str| {
                 let key = account(site, &username);
                 (!known.contains(&key) && accounts.insert(key)).then(|| {
                     Trail::Account(Lead {
                         platform: site.name.clone(),
                         username,
-                        source: text(&row["profile"], "url").to_owned(),
+                        source: source.to_owned(),
                     })
                 })
             };
+            let profile = text(&row["profile"], "url");
             let links = links(row);
             for (site, username) in links.iter().filter_map(sites::recognize) {
-                trails.extend(lead(site, username));
+                trails.extend(lead(site, username, profile));
             }
             for (site, name) in mentions(row) {
                 match site {
-                    Some(site) => trails.extend(lead(site, name)),
+                    Some(site) => trails.extend(lead(site, name, profile)),
                     None if names.contains(&name.to_lowercase()) => {}
                     None => {
                         if others.insert(format!("@{}", name.to_lowercase())) {
                             trails.push(Trail::Name(name));
                         }
                     }
+                }
+            }
+            let found = row["profile"]["details"]["found_links"].as_array();
+            for item in found.into_iter().flatten() {
+                let url = Url::parse(text(item, "url")).ok();
+                if let Some((site, username)) = url.as_ref().and_then(sites::recognize) {
+                    trails.extend(lead(site, username, text(item, "source")));
                 }
             }
             for website in links
@@ -586,6 +604,32 @@ mod tests {
             ]
         );
         assert!(leads[1].is_empty());
+    }
+
+    #[test]
+    fn harvested_links_are_suggested_with_the_page_that_shows_them() {
+        let page = "https://www.twitch.tv/fixture/about";
+        let link = |url: &str| json!({"url":url,"source":page});
+        let rows = [row(
+            "twitch",
+            "fixture",
+            json!({"found_links":[
+                link("https://www.twitch.tv/Fixture"),
+                link("https://www.youtube.com/fixture2"),
+                link("https://www.youtube.com/@Fixture2"),
+                link("https://x.com/known"),
+                link("https://www.youtube.com/playlist?list=1"),
+                link("https://discord.gg/abc")]}),
+        )];
+        let checks = [json!({"platform":"X","username":"Known","outcome":"match"})];
+        assert_eq!(
+            suggest(&rows, &checks)[0],
+            [Trail::Account(Lead {
+                platform: "YouTube".into(),
+                username: "fixture2".into(),
+                source: page.into(),
+            })]
+        );
     }
 
     #[test]

@@ -475,7 +475,7 @@ fn address_key(url: &Url, with_query: bool) -> Option<String> {
 }
 
 /// Page names that look like usernames in an address but are not accounts.
-const RESERVED: [&str; 43] = [
+const RESERVED: [&str; 46] = [
     "about",
     "account",
     "addstickers",
@@ -504,10 +504,13 @@ const RESERVED: [&str; 43] = [
     "notifications",
     "orgs",
     "p",
+    "playlist",
     "pricing",
     "privacy",
     "proxy",
+    "redirect",
     "reel",
+    "results",
     "search",
     "settings",
     "share",
@@ -526,6 +529,10 @@ pub fn recognize(url: &Url) -> Option<(&'static Site, String)> {
     SITES.iter().find_map(|site| {
         site.account_in(url)
             .filter(|name| !RESERVED.contains(&name.to_ascii_lowercase().as_str()))
+            // The ID of a YouTube channel can't be looked up as a handle.
+            .filter(|name| {
+                site.kind != Kind::Youtube || name.len() != 24 || !name.starts_with("UC")
+            })
             .map(|name| (site, name))
     })
 }
@@ -670,6 +677,12 @@ mod tests {
             name("https://mastodon.social/@fixture"),
             Some(("Mastodon (mastodon.social)", "fixture".into()))
         );
+        for youtube in ["@fixture", "fixture", "c/fixture", "user/fixture"] {
+            assert_eq!(
+                name(&format!("https://www.youtube.com/{youtube}")),
+                Some(("YouTube", "fixture".into()))
+            );
+        }
         for other in [
             "https://github.com/fixture/repository",
             "https://github.com/sponsors",
@@ -678,6 +691,8 @@ mod tests {
             "https://news.ycombinator.com/item?id=1",
             "https://www.mssg.me/",
             "https://boosty.to/pricing",
+            "https://www.youtube.com/UCabcdefghijklmnopqrstuv",
+            "https://www.youtube.com/playlist?list=1",
         ] {
             assert_eq!(name(other), None, "{other}");
         }

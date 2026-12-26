@@ -34,6 +34,7 @@ mod follows_page;
 mod friends_page;
 mod gallery;
 mod handle_ideas;
+mod harvest;
 mod highlights;
 mod history;
 mod investigation;

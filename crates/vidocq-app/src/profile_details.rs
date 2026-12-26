@@ -10,7 +10,6 @@ use crate::{
 };
 
 const TEXT_LIMIT: usize = 500;
-const LINK_LIMIT: usize = 10;
 /// No profile has more of anything. A larger number is an ID or a mistake.
 const COUNT_LIMIT: u64 = 10_000_000_000;
 /// The numbers of a profile and what they are called on screen.
@@ -62,7 +61,7 @@ fn count(value: &Value) -> Option<u64> {
 }
 
 /// Only web links are kept, because the results page makes them clickable.
-fn link(value: &str) -> Option<Url> {
+pub fn link(value: &str) -> Option<Url> {
     let value = value.trim();
     if value.is_empty() || value.len() > 2_000 || value.contains(char::is_whitespace) {
         return None;
@@ -93,16 +92,21 @@ fn account_link(prefix: &str, value: &Value) -> Option<Url> {
     .flatten()
 }
 
+/// The text of a piece of markup, at full length.
+pub fn plain_text(html: &str) -> String {
+    let fragment = scraper::Html::parse_fragment(html);
+    fragment.root_element().text().collect()
+}
+
 fn plain(html: &str) -> Option<String> {
     // Only block tags separate words; inline tags can split one word or address.
     let spaced = html.replace("<p", " <p").replace("<br", " <br");
-    let fragment = scraper::Html::parse_fragment(&spaced);
-    let plain_text = fragment.root_element().text().collect::<String>();
+    let shown = plain_text(&spaced);
     // Wattpad escapes its markup twice.
-    if plain_text.contains("</") && plain_text.len() < html.len() {
-        return plain(&plain_text);
+    if shown.contains("</") && shown.len() < html.len() {
+        return plain(&shown);
     }
-    text(&plain_text)
+    text(&shown)
 }
 
 fn html_links(html: &str) -> Vec<Url> {
@@ -135,7 +139,7 @@ fn joined_unix(value: &Value, per_second: i64) -> Option<String> {
 fn finish(mut details: ProfileDetails) -> Option<ProfileDetails> {
     let mut unique = Vec::new();
     for url in details.links {
-        if !unique.contains(&url) && unique.len() < LINK_LIMIT {
+        if !unique.contains(&url) {
             unique.push(url);
         }
     }
@@ -264,6 +268,7 @@ pub fn from_json(site: &Site, body: &Value) -> Option<ProfileDetails> {
             JoinedFormat::UnixMs => joined_unix(at(&paths.joined), 1_000),
         },
         links,
+        found_links: Vec::new(),
         followers: count(at(&paths.counts.followers)),
         following: count(at(&paths.counts.following)),
         posts: count(at(&paths.counts.posts)),
@@ -364,6 +369,11 @@ pub fn from_html(platform: &str, html: &str) -> Option<ProfileDetails> {
             .then(|| property("og:description"))
             .flatten()
             .and_then(|value| text(&value)),
+        links: if matches!(platform, "Bio Site" | "Bio Link") {
+            html_links(html)
+        } else {
+            Vec::new()
+        },
         ..Default::default()
     })
 }
@@ -531,5 +541,16 @@ mod tests {
         .unwrap();
         assert_eq!(details.bio.as_deref(), Some("Hello"));
         assert_eq!(details.links.len(), 1);
+        let anchors: String = (0..12)
+            .map(|n| format!(r#"<a href="https://x.com/fixture{n}">X</a>"#))
+            .collect();
+        let details = from_html(
+            "Bio Site",
+            &format!(
+                r##"<a href="#main">Skip</a><a href="mailto:a@example.org">Mail</a>{anchors}"##
+            ),
+        )
+        .unwrap();
+        assert_eq!(details.links.len(), 12);
     }
 }

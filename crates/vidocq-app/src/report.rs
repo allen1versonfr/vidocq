@@ -261,6 +261,14 @@ fn push_match(out: &mut String, row: &Value, sign: leads::Sign, clues: &[String]
     if !links.is_empty() {
         *out += &format!("<br><b>Links:</b> {}", links.join(", "));
     }
+    for (source, links) in results::found_links(details) {
+        let links: Vec<_> = links.into_iter().map(anchor).collect();
+        *out += &format!(
+            "<br><b>Links on</b> {}: {}",
+            anchor(source),
+            links.join(", ")
+        );
+    }
     if !clues.is_empty() {
         *out += &format!(
             "<br><b>Same person as another account here?</b> {} (a hint, not proof): {}",
@@ -314,7 +322,8 @@ mod tests {
         let row = |username: &str, removed: bool| {
             json!({"profile":{"platform":"github","username":username,
                 "url":format!("https://github.com/{username}"),
-                "details":{"bio":"<script>alert(1)</script>","links":["https://example.org/?a=1&b=2"]},
+                "details":{"bio":"<script>alert(1)</script>","links":["https://example.org/?a=1&b=2"],
+                    "found_links":[{"url":"https://x.com/fixture","source":"https://github.com/fixture/page"}]},
                 "picture":{"small":"\"><script>"}},
                 "review":{"label":"likely","note":"same <b>hat</b>"},"removed":removed,
                 "evidence":[{"engine":"native","checked_at":"2025-01-02T03:04:05Z",
@@ -388,6 +397,8 @@ mod tests {
             "Washington D.C.",
             "&lt;script&gt;Forum",
             "Less certain page",
+            "https://github.com/fixture/page",
+            "https://x.com/fixture",
         ] {
             assert!(page.contains(expected), "{expected}");
         }
