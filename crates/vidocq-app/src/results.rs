@@ -18,7 +18,7 @@ use super::{
     dialogs, export,
     history::{self, Filed},
     investigation,
-    leads::{self, Sign, Ties, Trail},
+    leads::{self, Sign, Ties, Trail, Trust},
     library, media, old_pictures, people, photos, picture, posts,
     profile_details::COUNTS,
     sites,
@@ -137,6 +137,7 @@ pub struct ResultsPanel {
     /// Per row, refreshed when rows or checks change.
     leads: Vec<Vec<Trail>>,
     ties: Ties,
+    trust: Vec<Trust>,
     stale: bool,
     saving: Option<Saving>,
     saved: Option<SavedPhotos>,
@@ -559,14 +560,20 @@ impl ResultsPanel {
             Ok(path) => path,
             Err(error) => return Some(error),
         };
-        let rows: Vec<_> = self
+        let mut rows: Vec<_> = self
             .rows
             .iter()
             .filter(|row| !removed(row))
             .cloned()
             .collect();
         let written = match kind {
-            "json" => export::write(&path, &rows, false),
+            "json" => {
+                let trust = leads::trust(&rows);
+                for (row, trust) in rows.iter_mut().zip(trust) {
+                    row["trust"] = json!(trust.label());
+                }
+                export::write(&path, &rows, false)
+            }
             "csv" => export::write(&path, &rows, true),
             _ => export::write_checks(&path, &self.checks),
         };
@@ -587,6 +594,7 @@ impl ResultsPanel {
         if std::mem::take(&mut self.stale) {
             self.leads = leads::suggest(&self.rows, &self.checks);
             self.ties = leads::ties(&self.rows);
+            self.trust = leads::trust(&self.rows);
         }
         show_saving(ui, &mut self.saving, &mut self.saved, status);
         let mut action = None;
@@ -1137,7 +1145,12 @@ impl ResultsPanel {
                             ui.image((picture.id(), egui::vec2(56.0, 56.0)));
                         }
                         ui.vertical(|ui| {
-                            edited |= show_match(ui, &mut self.rows[index], sign.as_ref());
+                            let trust = self.trust.get(index).copied().unwrap_or_default();
+                            let row = &mut self.rows[index];
+                            let hidden = removed(row);
+                            edited |= show_match(ui, row, trust, sign.as_ref());
+                            // Hidden matches confirm nothing.
+                            self.stale |= removed(row) != hidden;
                             if let Some(database) = database
                                 && let Some(message) = show_proof(ui, database, &self.rows[index])
                             {
@@ -1404,7 +1417,12 @@ pub fn found_links(details: &Value) -> Vec<(&str, Vec<&str>)> {
     pages
 }
 
-fn show_match(ui: &mut egui::Ui, row: &mut Value, sign: Option<&(Sign, Vec<String>)>) -> bool {
+fn show_match(
+    ui: &mut egui::Ui,
+    row: &mut Value,
+    trust: Trust,
+    sign: Option<&(Sign, Vec<String>)>,
+) -> bool {
     let mut edited = false;
     let profile = &row["profile"];
     let details = &profile["details"];
@@ -1431,6 +1449,11 @@ fn show_match(ui: &mut egui::Ui, row: &mut Value, sign: Option<&(Sign, Vec<Strin
             ui.ctx().copy_text(url.clone());
         }
     });
+    let color = match trust {
+        Trust::Confirmed => super::good_color(ui),
+        Trust::Found => ui.visuals().weak_text_color(),
+    };
+    ui.colored_label(color, trust.label());
     show_details(ui, details);
     if let Some((sign, clues)) = sign {
         ui.horizontal_wrapped(|ui| {

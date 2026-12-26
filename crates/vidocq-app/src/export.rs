@@ -2,6 +2,8 @@ use std::{io::Write, path::Path};
 
 use serde_json::Value;
 
+use crate::leads;
+
 fn csv_cell(value: &str) -> String {
     let dangerous = value.trim_start().starts_with(['=', '+', '-', '@'])
         || value.starts_with(['\t', '\r', '\n']);
@@ -13,9 +15,9 @@ fn csv(rows: &[Value]) -> String {
     let mut output = String::from(
         "platform,username,url,identity_status,discovery_method,sources,derived_from,\
          display_name,bio,location,email,joined,account_id,links,followers,following,posts,likes,\
-         review_label,review_note,disputed_by,evidence,found_links\r\n",
+         review_label,review_note,disputed_by,evidence,found_links,trust\r\n",
     );
-    for row in rows {
+    for (row, trust) in rows.iter().zip(leads::trust(rows)) {
         let profile = &row["profile"];
         let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
         let details = &profile["details"];
@@ -59,6 +61,7 @@ fn csv(rows: &[Value]) -> String {
             list(&row["disputed_by"]),
             row["evidence"].to_string(),
             details["found_links"].to_string(),
+            trust.label().to_owned(),
         ];
         push_line(&mut output, &fields);
     }
@@ -171,7 +174,7 @@ mod tests {
         let data = csv(&rows);
         let mut lines = data.lines();
         let columns = lines.next().unwrap().split(',').count();
-        assert_eq!(columns, 23);
+        assert_eq!(columns, 24);
         let row = lines.next().unwrap();
         assert!(row.contains("\"'=cmd\""));
         assert!(
@@ -179,6 +182,9 @@ mod tests {
         );
         assert!(row.contains("\"likely\",\"same photo\""));
         assert!(row.contains("2025-01-02T03:04:05Z"));
+        assert!(row.ends_with(",\"Found by username\""));
+        let linked = [json!({"discovery_method":"linked_profile"})];
+        assert!(csv(&linked).contains("\"Confirmed by a link from another account\""));
         let checks = checks_csv(&[json!({"platform":"Example","username":"fixture",
             "outcome":"blocked","http_status":403,"engine":"native"})]);
         assert!(checks.contains("\"Example\",\"fixture\",\"blocked\",\"403\",\"native\""));

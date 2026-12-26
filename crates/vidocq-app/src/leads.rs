@@ -349,6 +349,56 @@ fn page(url: &Url) -> Option<String> {
     })
 }
 
+/// How a match was reached.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Trust {
+    #[default]
+    Found,
+    /// Another matched account links to it or names it.
+    Confirmed,
+}
+
+impl Trust {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Found => "Found by username",
+            Self::Confirmed => "Confirmed by a link from another account",
+        }
+    }
+}
+
+/// The trust in each match. Hidden matches confirm nothing.
+pub fn trust(rows: &[Value]) -> Vec<Trust> {
+    let mut named = BTreeSet::new();
+    for row in rows.iter().filter(|row| row["removed"] != true) {
+        let own = folded(&row["profile"]);
+        let found = row["profile"]["details"]["found_links"].as_array();
+        let found = found
+            .into_iter()
+            .flatten()
+            .filter_map(|item| Url::parse(text(item, "url")).ok());
+        let linked = links(row)
+            .into_iter()
+            .chain(found)
+            .filter_map(|url| linked_account(&url));
+        let mentioned = mentions(row)
+            .into_iter()
+            .filter_map(|(site, name)| Some(account(site?, &name)));
+        named.extend(linked.chain(mentioned).filter(|key| *key != own));
+    }
+    rows.iter()
+        .map(|row| {
+            if row["discovery_method"] == "linked_profile"
+                || named.contains(&folded(&row["profile"]))
+            {
+                Trust::Confirmed
+            } else {
+                Trust::Found
+            }
+        })
+        .collect()
+}
+
 /// How much points to a match belonging to the same person as another one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Sign {
@@ -757,6 +807,34 @@ mod tests {
         assert_eq!(names(&rows), ["Instagram/shared.name"]);
         rows[1]["removed"] = json!(true);
         assert!(names(&rows).is_empty());
+    }
+
+    #[test]
+    fn accounts_that_another_match_points_to_are_confirmed() {
+        let mut rows = [
+            row(
+                "twitch",
+                "fixture",
+                json!({"bio":"ig: named","links":["https://github.com/Listed","https://www.twitch.tv/fixture"],
+                    "found_links":[{"url":"https://x.com/harvested","source":"https://www.twitch.tv/fixture/about"}]}),
+            ),
+            row("instagram", "named", Value::Null),
+            row("github", "listed", Value::Null),
+            row("x", "harvested", Value::Null),
+            row("gitlab", "fixture", Value::Null),
+            row("gitlab", "followed", Value::Null),
+        ];
+        // Found by username and linked: the link wins.
+        rows[2]["discovery_method"] = json!("exact_handle");
+        rows[4]["discovery_method"] = json!("exact_handle");
+        rows[5]["discovery_method"] = json!("linked_profile");
+        use Trust::{Confirmed, Found};
+        assert_eq!(
+            trust(&rows),
+            [Found, Confirmed, Confirmed, Confirmed, Found, Confirmed]
+        );
+        rows[0]["removed"] = json!(true);
+        assert_eq!(trust(&rows), [Found, Found, Found, Found, Found, Confirmed]);
     }
 
     #[test]

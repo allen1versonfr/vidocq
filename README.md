@@ -15,6 +15,7 @@ Everything is saved by itself under **History**, only on this computer (`%LOCALA
 Each match shows what the profile says about itself, such as a picture, name, bio, location, join date and links, plus when it was found (UTC). The account holder writes these, so they are leads, not proof.
 
 - **Couldn't check** lists every site that gave no usable answer and why. This is different from "not there": an account may still exist. **Try these again** repeats only the checks that could give a different answer.
+- **Confirmed by a link from another account** means that another match that is not hidden links to this account or names it, or that you opened it from such a link; it can still be a friend or a sponsor. **Found by username** means that only the name led to it, so it can be a stranger with the same one.
 - **Same person as another account here?** shows a strong sign, a weak sign or no signs for each match, with the reasons. Only two accounts that link to each other count as strong, because that takes access to both. The same picture, website, name or bio, or a link in one direction, is weak: anyone can copy or link those. No sign is proof. Pictures are compared as images, resized copies included. Vidocq does not recognise faces.
 - **How these accounts connect** lists which account led to which.
 - **This profile mentions** offers what a profile names: accounts on supported sites (links, but also "ig: name" or @name in the bio), other @names, websites and email addresses. One click opens the right lookup. Nothing is followed automatically.

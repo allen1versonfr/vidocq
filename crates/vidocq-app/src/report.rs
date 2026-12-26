@@ -100,6 +100,7 @@ fn push_section(out: &mut String, section: &Section) {
         .cloned()
         .collect();
     let ties = leads::ties(&rows);
+    let trust = leads::trust(&rows);
     let failed: Vec<_> = section
         .checks
         .iter()
@@ -126,7 +127,7 @@ fn push_section(out: &mut String, section: &Section) {
         *out += "</ul>";
     }
     for (index, row) in rows.iter().enumerate() {
-        push_match(out, row, ties.sign(index), &ties.clues(index));
+        push_match(out, row, trust[index], ties.sign(index), &ties.clues(index));
     }
     if !section.web.hits.is_empty() {
         *out += "<h3>On the web</h3><p class=\"soft\">Pages found for the username. It can be \
@@ -228,7 +229,13 @@ fn push_lookup(out: &mut String, lookup: &LookupSection) {
     }
 }
 
-fn push_match(out: &mut String, row: &Value, sign: leads::Sign, clues: &[String]) {
+fn push_match(
+    out: &mut String,
+    row: &Value,
+    trust: leads::Trust,
+    sign: leads::Sign,
+    clues: &[String],
+) {
     let (profile, details) = (&row["profile"], &row["profile"]["details"]);
     *out += "<div class=\"card\">";
     let small = text(&profile["picture"], "small");
@@ -240,9 +247,10 @@ fn push_match(out: &mut String, row: &Value, sign: leads::Sign, clues: &[String]
         *out += &format!("<img alt=\"Profile picture\" src=\"data:image/jpeg;base64,{small}\">");
     }
     *out += &format!(
-        "<h3>{} / {}</h3>{}",
+        "<h3>{} / {}</h3><b>{}</b><br>{}",
         escape(sites::title(text(profile, "platform"))),
         escape(text(profile, "username")),
+        trust.label(),
         anchor(text(profile, "url"))
     );
     let bio = ("Bio", text(details, "bio").to_owned());
@@ -329,6 +337,8 @@ mod tests {
                 "evidence":[{"engine":"native","checked_at":"2025-01-02T03:04:05Z",
                     "proof":{"sha256":"abc123"}}]})
         };
+        let mut linked = row("linked", false);
+        linked["discovery_method"] = json!("linked_profile");
         let page = page(
             "Report",
             "line one\nline <two>",
@@ -336,7 +346,7 @@ mod tests {
             &[Section {
                 title: "fixture".into(),
                 created: "2025-01-02".into(),
-                rows: vec![row("shown", false), row("hidden", true)],
+                rows: vec![row("shown", false), row("hidden", true), linked],
                 checks: vec![
                     json!({"platform":"GitLab","username":"shown","outcome":"blocked"}),
                     json!({"platform":"Scratch","username":"shown","outcome":"not_found"}),
@@ -386,7 +396,9 @@ mod tests {
             "same &lt;b&gt;hat",
             "Probably them",
             "abc123",
-            "1 found",
+            "2 found",
+            "Found by username",
+            "Confirmed by a link from another account",
             "1 couldn't",
             "1 not there",
             "a &amp; b",
