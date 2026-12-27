@@ -69,6 +69,7 @@ mod report;
 mod results;
 mod reverse_image;
 mod reverse_image_page;
+mod roots;
 mod search_box;
 mod seeds;
 mod site_check;

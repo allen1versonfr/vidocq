@@ -625,12 +625,16 @@ impl PeoplePanel {
             );
         }
         ui.separator();
-        if let Some(member) = self.alts.show(ui, database, &person, &members, busy) {
-            *status = match add(database, person.id, &member) {
-                Ok(true) => format!("Added {} to {}.", member.describe(), person.name),
-                Ok(false) => format!("{} already has this.", person.name),
-                Err(error) => error,
-            };
+        match self.alts.show(ui, database, &person, &members, busy) {
+            Some(alts::Next::Add(member)) => {
+                *status = match add(database, person.id, &member) {
+                    Ok(true) => format!("Added {} to {}.", member.describe(), person.name),
+                    Ok(false) => format!("{} already has this.", person.name),
+                    Err(error) => error,
+                };
+            }
+            Some(alts::Next::Check(all)) => action = Some(Action::Check(person.clone(), all)),
+            None => {}
         }
         self.show_latest(ui, database, &person, &members, status, &mut action);
         ui.add_space(10.0);

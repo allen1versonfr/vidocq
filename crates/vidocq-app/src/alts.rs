@@ -19,7 +19,7 @@ use crate::{
     people::Member,
     picture,
     posts::Manifest,
-    results, sites, variants,
+    results, roots, sites, variants,
 };
 
 /// An account in a form that can be compared, see `leads::folded`.
@@ -201,6 +201,11 @@ impl Names {
             } else {
                 for word in words(handle).intersection(&words(main)) {
                     found.add(8, format!("Shares the word \"{word}\" with {main}"));
+                }
+                for root in roots::roots(main) {
+                    if whole.contains(&root) && !COMMON.contains(&root.as_str()) {
+                        found.add(8, format!("Shares the word \"{root}\" with {main}"));
+                    }
                 }
             }
         }
@@ -485,6 +490,73 @@ pub fn rank(evidence: &Evidence) -> Vec<Candidate> {
     candidates
 }
 
+pub enum Next {
+    /// The user wants to add this account.
+    Add(Member),
+    /// Check these, which are the person's own and the names to try. Nothing is saved to them.
+    Check(Vec<Member>),
+}
+
+/// Web searches and usernames made from the root of the person's usernames.
+fn show_ideas(ui: &mut egui::Ui, members: &[Member], checking: bool) -> Option<Next> {
+    let mut handles = Vec::new();
+    let mut places = BTreeSet::new();
+    for member in members {
+        match member {
+            Member::Name { name } => handles.push(name.clone()),
+            Member::Account {
+                platform,
+                username,
+                engine,
+                lead: false,
+                ..
+            } => {
+                handles.push(username.clone());
+                places.insert((platform.clone(), engine.clone()));
+            }
+            _ => {}
+        }
+    }
+    let names = roots::names(&handles);
+    if names.is_empty() {
+        return None;
+    }
+    if places.is_empty() {
+        places.insert(("Instagram".into(), "native".into()));
+    }
+    let mut next = None;
+    ui.collapsing("More names to try", |ui| {
+        ui.label("Search the web yourself:");
+        for (query, url) in roots::searches(&handles) {
+            ui.horizontal_wrapped(|ui| {
+                ui.hyperlink_to(&query, url);
+                if ui.small_button("Copy").clicked() {
+                    ui.ctx().copy_text(query.clone());
+                }
+            });
+        }
+        let sites: Vec<_> = places.iter().map(|(site, _)| sites::title(site)).collect();
+        ui.label(format!("Or check these on {}:", sites.join(", ")));
+        ui.weak(names.join(", "));
+        let button = ui.add_enabled(!checking, egui::Button::new("Check these names"));
+        if button.clicked() {
+            let mut all = members.to_vec();
+            for (platform, engine) in &places {
+                all.extend(names.iter().map(|username| Member::Account {
+                    platform: platform.clone(),
+                    username: username.clone(),
+                    url: String::new(),
+                    engine: engine.clone(),
+                    lead: true,
+                }));
+            }
+            next = Some(Next::Check(all));
+        }
+        ui.weak("Then press \"Find alt accounts\" to see what was found.");
+    });
+    next
+}
+
 /// The search for one person and what it found.
 #[derive(Default)]
 pub struct AltsPanel {
@@ -537,7 +609,6 @@ impl AltsPanel {
         });
     }
 
-    /// Returns the account that the user wants to add.
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -545,7 +616,7 @@ impl AltsPanel {
         person: &Person,
         members: &[Member],
         checking: bool,
-    ) -> Option<Member> {
+    ) -> Option<Next> {
         let looking = self.run.busy();
         let ready = !looking && !checking && !members.is_empty();
         ui.horizontal_wrapped(|ui| {
@@ -584,6 +655,9 @@ impl AltsPanel {
         if !self.problem.is_empty() {
             ui.colored_label(ui.visuals().error_fg_color, &self.problem);
         }
+        if let Some(next) = show_ideas(ui, members, checking) {
+            return Some(next);
+        }
         let candidates = match self.run.answer.as_ref()? {
             Ok(candidates) => candidates,
             Err(problem) => {
@@ -617,7 +691,7 @@ impl AltsPanel {
                                 ui.hyperlink_to("Open page", &candidate.url);
                             }
                             if ui.small_button("Add as lead").clicked() {
-                                chosen = Some(candidate.member.clone());
+                                chosen = Some(Next::Add(candidate.member.clone()));
                             }
                         });
                         ui.weak(candidate.breakdown());
@@ -694,6 +768,8 @@ mod tests {
         ] {
             assert_eq!(names.compare(handle).points, points, "{handle}");
         }
+        let rooted = Names::new(vec!["cinnasbored".into()], BTreeSet::new());
+        assert_eq!(rooted.compare("barelycinna").points, 8);
         let official = Names::new(vec!["kim_official".into()], BTreeSet::new());
         assert_eq!(official.compare("nike_official").points, 0);
     }
@@ -901,7 +977,9 @@ mod tests {
             let output = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let clicked = panel.show(ui, &database, &person, members, false);
-                    chosen = chosen.take().or(clicked);
+                    if let Some(Next::Add(member)) = clicked {
+                        chosen = Some(member);
+                    }
                 });
             });
             let texts: Vec<_> = output
