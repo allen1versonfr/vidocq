@@ -150,7 +150,7 @@ fn listed(profile: &str, value: &Value, found: &mut Vec<Highlight>) {
 }
 
 /// The values in a list or in the fields of an object.
-fn inside(value: &Value) -> Vec<&Value> {
+pub(crate) fn inside(value: &Value) -> Vec<&Value> {
     match value {
         Value::Array(items) => items.iter().collect(),
         Value::Object(fields) => fields.values().collect(),

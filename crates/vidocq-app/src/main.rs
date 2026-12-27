@@ -13,6 +13,7 @@ mod broker_report;
 mod broker_report_page;
 mod car_page;
 mod changes;
+mod churn;
 mod cleansweep_folders;
 mod cleansweep_page;
 mod cleansweep_viewer;
@@ -2003,6 +2004,13 @@ fn main() -> eframe::Result {
             std::process::exit(2);
         };
         std::process::exit(highlights::watch::run(profile));
+    }
+    // For a scheduled task: one check for a changed handle, then exit.
+    if args.get(1).is_some_and(|arg| arg == "--watch-churn") {
+        let Some(profile) = args.get(2).and_then(|arg| arg.to_str()) else {
+            std::process::exit(2);
+        };
+        std::process::exit(churn::run(profile));
     }
     if args.get(1).is_some_and(|arg| arg == "test-sites") {
         let Some(path) = args.get(2).map(Path::new) else {
