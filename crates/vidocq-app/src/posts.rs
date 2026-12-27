@@ -25,7 +25,7 @@ use crate::{
 
 /// Enough for nearly every profile, and it keeps a mistake from filling the disk.
 const MOST: usize = 5_000;
-const LARGEST: usize = 300 * 1024 * 1024;
+pub const LARGEST: usize = 300 * 1024 * 1024;
 /// The profile counts as finished when nothing new shows up for this long.
 const QUIET: Duration = Duration::from_secs(15);
 /// Going slower than a person keeps the load on the site low.
@@ -555,13 +555,17 @@ pub const BUILT_IN: &str = r#"[...document.querySelectorAll('script[type="applic
     .map(script => script.textContent)"#;
 
 /// Waits until the user is signed in to the site.
+pub fn signed_in(window: &mut Window, site: Site) -> Result<bool, String> {
+    window.has_cookie(site.login(), Site::SESSION)
+}
+
 pub fn sign_in(
     window: &mut Window,
     site: Site,
     cancel: &AtomicBool,
     tell: &dyn Fn(Step),
 ) -> Result<(), String> {
-    if window.has_cookie(site.login(), Site::SESSION)? {
+    if signed_in(window, site)? {
         return Ok(());
     }
     tell(Step::NeedsLogin);

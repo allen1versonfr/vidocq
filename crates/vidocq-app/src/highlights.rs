@@ -4,6 +4,10 @@
 //! Vidocq opens one highlight after another like a visitor. Highlights of private
 //! accounts are only saved when the site shows them to the user. Videos are listed, but not
 //! saved.
+//!
+//! `watch` is the one-shot check that also archives stories and videos.
+
+pub mod watch;
 
 use std::{
     cell::Cell,
@@ -61,10 +65,12 @@ struct Highlight {
 /// One photo or video of a highlight.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Item {
+    /// The site's number for it. Empty when it was only seen by clicking through.
+    id: String,
     /// The day it was put online, if that is known.
     date: Option<String>,
     video: bool,
-    /// Where the photo is. Not used for videos.
+    /// Where the photo or video is. A video that was only clicked through has none.
     url: Option<String>,
 }
 
@@ -177,8 +183,18 @@ fn item(value: &Value) -> Item {
         .into_iter()
         .map(posts::number)
         .find(|time| *time > 0);
-    let url = (!video).then(|| posts::instagram_file(value).into_iter().next());
+    // Without an address of its own, a video would get the one of its cover picture.
+    let playable = !text(value, "video_url").is_empty()
+        || value["video_versions"]
+            .as_array()
+            .is_some_and(|versions| !versions.is_empty());
+    let url = (!video || playable).then(|| posts::instagram_file(value).into_iter().next());
     Item {
+        id: text(value, "id")
+            .split('_')
+            .next()
+            .unwrap_or_default()
+            .into(),
         date: time.map(clock::date),
         video,
         url: url.flatten(),
@@ -547,13 +563,23 @@ impl Reader<'_> {
     /// The photos and videos of one highlight, from the data of its page. Where that has
     /// none, Vidocq clicks through the highlight.
     fn read(&mut self, id: &str) -> Result<Vec<Item>, Trouble> {
-        const GONE: &str = "The site doesn't have it any more";
         let page = self.link(id);
-        self.visit(&page, GONE)?;
+        self.play(&page, id, &|answer| items(id, answer))
+    }
+
+    /// What plays on this page. `part` is in its address for as long as it plays.
+    fn play(
+        &mut self,
+        page: &str,
+        part: &str,
+        items: &dyn Fn(&Value) -> Option<Vec<Item>>,
+    ) -> Result<Vec<Item>, Trouble> {
+        const GONE: &str = "The site doesn't have it any more";
+        self.visit(page, GONE)?;
         let end = Instant::now() + OPENING;
         while Instant::now() < end && !self.enough() {
             let answers = self.answers()?;
-            let found = answers.iter().filter_map(|answer| items(id, answer));
+            let found = answers.iter().filter_map(items);
             if let Some(items) = found.max_by_key(Vec::len) {
                 return Ok(items);
             }
@@ -565,15 +591,15 @@ impl Reader<'_> {
             self.wait(Duration::from_millis(500))?;
         }
         // It plays by itself, so start again at its first photo.
-        self.visit(&page, GONE)?;
-        let items = self.click_through(id)?;
+        self.visit(page, GONE)?;
+        let items = self.click_through(part)?;
         if items.is_empty() {
             return Err(Trouble::This("The site didn't show what is in it".into()));
         }
         Ok(items)
     }
 
-    fn click_through(&mut self, id: &str) -> Result<Vec<Item>, Trouble> {
+    fn click_through(&mut self, part: &str) -> Result<Vec<Item>, Trouble> {
         let (mut items, mut seen) = (Vec::new(), HashSet::new());
         let (mut presses, mut pressed) = (0, Instant::now());
         while items.len() < MOST_ITEMS && presses <= MOST_PRESSES && !self.enough() {
@@ -581,7 +607,7 @@ impl Reader<'_> {
             // After its end comes the next highlight, or the profile.
             if state["path"]
                 .as_str()
-                .is_some_and(|path| !path.contains(id))
+                .is_some_and(|path| !path.contains(part))
             {
                 break;
             }
@@ -592,6 +618,7 @@ impl Reader<'_> {
                     if seen.insert(file_key(&url).to_owned()) {
                         new = true;
                         items.push(Item {
+                            id: String::new(),
                             date: None,
                             video: false,
                             url: Some(url),
@@ -601,6 +628,7 @@ impl Reader<'_> {
             } else if seen.insert(video.to_owned()) {
                 new = true;
                 items.push(Item {
+                    id: String::new(),
                     date: None,
                     video: true,
                     url: None,
@@ -808,7 +836,7 @@ fn collect(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use image::ImageFormat;
     use serde_json::json;
 
@@ -880,7 +908,8 @@ mod tests {
                  "video_versions": [{"width": 720, "url": "https://x/b.mp4"}]},
                 {"id": "3", "is_video": false, "display_url": "https://x/c"},
                 {"id": "4"}]}}]}}});
-        let photo = |date: Option<&str>, url: Option<&str>| Item {
+        let photo = |id: &str, date: Option<&str>, url: Option<&str>| Item {
+            id: id.into(),
             date: date.map(str::to_owned),
             video: false,
             url: url.map(str::to_owned),
@@ -889,13 +918,13 @@ mod tests {
         assert_eq!(
             items("111", &answer).unwrap(),
             [
-                photo(day, Some("https://x/a")),
+                photo("1", day, Some("https://x/a")),
                 Item {
                     video: true,
-                    ..photo(day, None)
+                    ..photo("2", day, Some("https://x/b.mp4"))
                 },
-                photo(None, Some("https://x/c")),
-                photo(None, None),
+                photo("3", None, Some("https://x/c")),
+                photo("4", None, None),
             ]
         );
         assert_eq!(items("333", &answer), None);
@@ -995,7 +1024,7 @@ mod tests {
 
     /// A made-up site on this computer. Highlight 111 has data, 222 can only be clicked
     /// through and 333 is gone.
-    fn made_up_site() -> String {
+    pub(super) fn made_up_site() -> String {
         use std::io::{Read, Write};
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", server.local_addr().unwrap());
@@ -1027,6 +1056,12 @@ mod tests {
                             "/closed/" => r#"<script type="application/json">
                                 {"user": {"username": "closed", "is_private": true}}</script>"#
                                 .to_owned(),
+                            "/stories/fixture/" => {
+                                let data = json!({"reels_media": [{"id": "7",
+                                    "user": {"username": "fixture"}, "items": [
+                                    {"id": "70_7", "display_url": format!("{base}/photo/7.png")}]}]});
+                                format!("<script type='application/json'>{data}</script>")
+                            }
                             "/stories/highlights/111/" => {
                                 let data = json!({"id": "highlight:111", "items": [
                                     {"display_url": format!("{base}/photo/1.png")},

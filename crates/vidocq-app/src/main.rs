@@ -1997,6 +1997,13 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
+    // For a scheduled task: one check of stories and highlights, then exit.
+    if args.get(1).is_some_and(|arg| arg == "--watch-stories") {
+        let Some(profile) = args.get(2).and_then(|arg| arg.to_str()) else {
+            std::process::exit(2);
+        };
+        std::process::exit(highlights::watch::run(profile));
+    }
     if args.get(1).is_some_and(|arg| arg == "test-sites") {
         let Some(path) = args.get(2).map(Path::new) else {
             std::process::exit(2);
