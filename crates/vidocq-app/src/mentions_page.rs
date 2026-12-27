@@ -1,23 +1,132 @@
-//! The "Mentions" page: whom the saved posts of a profile tag or mention, and whom Instagram
-//! suggested next to it. Nothing is asked on the web here.
+//! The "Mentions" page: whom the saved posts of a profile tag or mention, whom Instagram
+//! suggested next to it, and who shows up most in them. Nothing is asked on the web here.
 
-use std::path::Path;
+use std::{collections::HashMap, path::Path};
 
 use eframe::egui;
 
 use super::{
-    dialogs,
-    posts::{Manifest, Site},
+    dialogs, media,
+    posts::{Engaged, Manifest, Site},
 };
 
 const NOBODY: &str = "No tagged accounts were found in the saved posts.";
 const NONE_SUGGESTED: &str = "No suggested accounts were saved with these posts. Only Instagram shows them, and not on every profile. Save the posts again to look for them.";
+const NO_ENGAGEMENT: &str =
+    "No other accounts were found in the saved posts. Save the posts again to look for comments.";
 
 struct View {
     title: String,
     /// Usernames, each with the line that is shown for it.
     mentioned: Vec<(String, String)>,
     suggested: Vec<(String, String)>,
+    engaged: Vec<(String, String)>,
+    /// What the ranking was made from.
+    sources: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Tab {
+    #[default]
+    Mentioned,
+    Suggested,
+    Engagement,
+}
+
+/// The day of each saved post by its ID, from file names such as "2026-01-31 CODE 2.jpg".
+fn days(folder: &Path, days: &mut HashMap<String, String>) {
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        let mut words = stem.split(' ');
+        if let (Some(day), Some(id)) = (words.next(), words.next())
+            && day.len() == 10
+            && day.starts_with(|first: char| first.is_ascii_digit())
+        {
+            days.insert(id.to_owned(), day.to_owned());
+        }
+    }
+}
+
+fn engaged_line(one: &Engaged) -> String {
+    let posts = if one.posts == 1 { "post" } else { "posts" };
+    let mut line = format!("@{} - {} {posts}", one.name, one.posts);
+    let how: Vec<_> = [
+        (one.named, "tagged or mentioned in"),
+        (one.commented, "commented on"),
+        (one.tagged, "tagged this profile in"),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, what)| format!("{what} {count}"))
+    .collect();
+    line += &format!(" ({})", how.join(", "));
+    if let Some(day) = &one.newest {
+        line += &format!(", newest {day}");
+    }
+    line
+}
+
+/// The ranking of the chosen folder together with its partner: "Instagram - name" and
+/// "Instagram - name tagged" lie next to each other.
+fn engagement(folder: &Path, chosen: &Manifest) -> (Vec<(String, String)>, Vec<String>) {
+    let name = folder.file_name().unwrap_or_default().to_string_lossy();
+    let base = name.strip_suffix(" tagged").unwrap_or(&name);
+    let is_tagged = base.len() < name.len();
+    let partner = folder.with_file_name(if is_tagged {
+        base.to_owned()
+    } else {
+        format!("{name} tagged")
+    });
+    let kind = |tagged| {
+        if tagged {
+            "posts that tag the profile"
+        } else {
+            "the profile's own posts"
+        }
+    };
+    let mut days_of = HashMap::new();
+    days(folder, &mut days_of);
+    let mut sources = vec![format!("Looked through {}.", kind(is_tagged))];
+    let mut other = Manifest::default();
+    if !partner.join(media::MANIFEST).exists() {
+        sources.push(format!(
+            "No {} were found next to this folder.",
+            kind(!is_tagged)
+        ));
+    } else {
+        match Manifest::load(&partner) {
+            Ok(found) if found.platform == chosen.platform && found.username == chosen.username => {
+                days(&partner, &mut days_of);
+                sources.push(format!("Also looked through {}.", kind(!is_tagged)));
+                other = found;
+            }
+            Ok(_) => sources.push("The folder next to this one is of another profile.".into()),
+            Err(problem) => sources.push(format!(
+                "The folder next to this one was left out. {problem}"
+            )),
+        }
+    }
+    let (own, tagged) = if is_tagged {
+        (&other, chosen)
+    } else {
+        (chosen, &other)
+    };
+    let (comments, posts) = own.comment_total();
+    if posts > 0 {
+        sources.push(format!(
+            "Comments counted by the site: {comments}, on {posts} of the posts. Only some commenters' names are saved."
+        ));
+    }
+    let lines = own
+        .engagement(tagged, &days_of)
+        .into_iter()
+        .map(|one| {
+            let line = engaged_line(&one);
+            (one.name, line)
+        })
+        .collect();
+    (lines, sources)
 }
 
 #[derive(Default)]
@@ -25,8 +134,8 @@ pub struct MentionsPage {
     /// The folder that was chosen last.
     folder: String,
     view: Option<Result<View, String>>,
-    /// Whether the suggested accounts are on screen, instead of the mentioned ones.
-    show_suggested: bool,
+    /// The list that is on screen.
+    tab: Tab,
 }
 
 impl MentionsPage {
@@ -35,7 +144,10 @@ impl MentionsPage {
         self.view = Some(Manifest::load(folder).map(|manifest| {
             let site = Site::find(&manifest.platform)
                 .map_or(manifest.platform.as_str(), |site| site.name());
+            let (engaged, sources) = engagement(folder, &manifest);
             View {
+                engaged,
+                sources,
                 title: format!("Mentions of {site} / {}", manifest.username),
                 mentioned: manifest
                     .accounts()
@@ -78,27 +190,37 @@ impl MentionsPage {
         ui.add_space(8.0);
         ui.heading(&view.title);
         ui.horizontal(|ui| {
-            for (suggested, label, accounts) in [
-                (false, "Mentioned", &view.mentioned),
-                (true, "Suggested for you", &view.suggested),
+            for (tab, label, accounts) in [
+                (Tab::Mentioned, "Mentioned", &view.mentioned),
+                (Tab::Suggested, "Suggested for you", &view.suggested),
+                (Tab::Engagement, "Engagement", &view.engaged),
             ] {
                 let label = format!("{label} ({})", accounts.len());
-                ui.selectable_value(&mut self.show_suggested, suggested, label);
+                ui.selectable_value(&mut self.tab, tab, label);
             }
         });
-        let (accounts, nobody, about) = if self.show_suggested {
-            (
-                &view.suggested,
-                NONE_SUGGESTED,
-                "Accounts Instagram suggested on this profile. The choice can depend on the account you logged in with. Leads, not proof.",
-            )
-        } else {
-            (
+        let (accounts, nobody, about) = match self.tab {
+            Tab::Mentioned => (
                 &view.mentioned,
                 NOBODY,
                 "Accounts this profile tagged or mentioned in its posts. Leads, not proof.",
-            )
+            ),
+            Tab::Suggested => (
+                &view.suggested,
+                NONE_SUGGESTED,
+                "Accounts Instagram suggested on this profile. The choice can depend on the account you logged in with. Leads, not proof.",
+            ),
+            Tab::Engagement => (
+                &view.engaged,
+                NO_ENGAGEMENT,
+                "Accounts that show up most in the saved posts: tagged, commenting, or tagging this profile. Likes are not saved. Leads, not proof.",
+            ),
         };
+        if self.tab == Tab::Engagement {
+            for source in &view.sources {
+                ui.weak(source);
+            }
+        }
         if accounts.is_empty() {
             ui.label(nobody);
             return None;
@@ -108,7 +230,7 @@ impl MentionsPage {
         let mut clicked = None;
         let height = ui.text_style_height(&egui::TextStyle::Body);
         egui::ScrollArea::vertical()
-            .id_salt(("mentions_list", self.show_suggested))
+            .id_salt(("mentions_list", self.tab as u8))
             .auto_shrink([false, false])
             .show_rows(ui, height, accounts.len(), |ui, rows| {
                 for (name, line) in &accounts[rows] {
@@ -195,19 +317,53 @@ mod tests {
         let ctx = egui::Context::default();
         let mut page = MentionsPage::default();
         page.open(root.path());
-        let mut texts = |suggested| {
-            page.show_suggested = suggested;
+        let mut texts = |tab| {
+            page.tab = tab;
             draw(&mut page, &ctx, Vec::new());
             let (_, texts) = draw(&mut page, &ctx, Vec::new());
             Vec::from_iter(texts.into_iter().map(|(text, _)| text))
         };
         let has = |texts: &[String], wanted: &str| texts.iter().any(|text| text == wanted);
-        let mentioned = texts(false);
+        let mentioned = texts(Tab::Mentioned);
         assert!(has(&mentioned, "Mentioned (1)") && has(&mentioned, "Suggested for you (2)"));
         assert!(has(&mentioned, "@friend - 1 post") && !has(&mentioned, "@zoe"));
-        let suggested = texts(true);
+        let suggested = texts(Tab::Suggested);
         assert!(has(&suggested, "@adam") && has(&suggested, "@zoe"));
         assert!(!has(&suggested, "@friend - 1 post"));
+    }
+
+    #[test]
+    fn engagement_joins_the_tagged_folder_and_dates_from_the_files() {
+        let root = tempfile::tempdir().unwrap();
+        let save = |folder: &str, file: &str, lists: &str| {
+            let folder = root.path().join(folder);
+            std::fs::create_dir(&folder).unwrap();
+            let manifest =
+                format!(r#"{{"platform": "instagram", "username": "fixture", {lists}}}"#);
+            std::fs::write(folder.join("manifest.json"), manifest).unwrap();
+            std::fs::write(folder.join(file), "").unwrap();
+            folder
+        };
+        let own = save(
+            "Instagram - fixture",
+            "2026-01-05 a 2.jpg",
+            r#""mentions": {"a": ["zoe"]}"#,
+        );
+        let tagged = save(
+            "Instagram - fixture tagged",
+            "2026-02-05 t.mp4",
+            r#""posters": {"t": "zoe"}"#,
+        );
+        // Either folder of the two gives the same ranking.
+        for folder in [own, tagged] {
+            let mut page = MentionsPage::default();
+            page.open(&folder);
+            let view = page.view.unwrap().unwrap();
+            assert_eq!(
+                view.engaged[0].1,
+                "@zoe - 2 posts (tagged or mentioned in 1, tagged this profile in 1), newest 2026-02-05"
+            );
+        }
     }
 
     #[test]

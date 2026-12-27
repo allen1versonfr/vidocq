@@ -88,6 +88,32 @@ struct Post {
 /// The usernames that each post tags or mentions, by the post's ID.
 type Mentions = BTreeMap<String, BTreeSet<String>>;
 type Posters = BTreeMap<String, String>;
+/// The comments on each post of the profile, by the post's ID.
+type Comments = BTreeMap<String, Commented>;
+
+/// What the site showed about the comments on one post. Their text is not kept.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct Commented {
+    /// As the site counts them. Zero when it didn't say.
+    pub count: i64,
+    /// The few commenters that came with the post, not all of them.
+    pub names: BTreeSet<String>,
+}
+
+/// How often one account shows up in the saved posts. Each number counts posts.
+#[derive(Debug, Default, PartialEq)]
+pub struct Engaged {
+    pub name: String,
+    pub posts: usize,
+    /// Posts of the profile that tag or mention the account.
+    pub named: usize,
+    /// Posts of the profile that the account commented on.
+    pub commented: usize,
+    /// Posts of the account that tag the profile.
+    pub tagged: usize,
+    /// The day of the newest of these posts, where a saved file tells it.
+    pub newest: Option<String>,
+}
 
 /// The name of the folder and of the list in it. Usernames have no spaces, so the folder for
 /// tagged posts is never the one of another profile.
@@ -110,6 +136,8 @@ pub struct Manifest {
     /// Whom Instagram shows under "Suggested for you" on the profile.
     #[serde(default)]
     pub suggested: BTreeSet<String>,
+    #[serde(default)]
+    comments: Comments,
 }
 
 impl Manifest {
@@ -142,6 +170,7 @@ impl Manifest {
         mentions: Mentions,
         posters: Posters,
         suggested: BTreeSet<String>,
+        comments: Comments,
         folder: &Path,
     ) -> Result<(), String> {
         let mut manifest = Self::load(folder).unwrap_or_default();
@@ -152,6 +181,13 @@ impl Manifest {
         }
         manifest.posters.extend(posters);
         manifest.suggested.extend(suggested);
+        for (post, new) in comments {
+            let kept = manifest.comments.entry(post).or_default();
+            if new.count > 0 {
+                kept.count = new.count;
+            }
+            kept.names.extend(new.names);
+        }
         let text = serde_json::to_vec_pretty(&manifest).map_err(|error| error.to_string())?;
         media::write(folder, media::MANIFEST, &text).map_err(|error| {
             format!("The posts are saved, but not whom they mention or who posted them. {error}")
@@ -167,6 +203,53 @@ impl Manifest {
         });
         let tagged = self.posters.values().map(|poster| (poster.as_str(), owner));
         written.chain(tagged).collect()
+    }
+
+    /// The comments the site counted on the saved posts, and on how many posts.
+    pub fn comment_total(&self) -> (i64, usize) {
+        let counted = self.comments.values().filter(|post| post.count > 0);
+        (
+            counted.clone().map(|post| post.count).sum(),
+            counted.count(),
+        )
+    }
+
+    /// Ranks the accounts in the profile's own posts (`self`) and in the posts of others that
+    /// tag it, by the number of different posts they show up in, then by the newest one.
+    /// `days` has the day of each post by its ID.
+    pub fn engagement(&self, tagged: &Self, days: &HashMap<String, String>) -> Vec<Engaged> {
+        // For every account the posts it is named in, commented on and made.
+        let mut found: BTreeMap<&str, [BTreeSet<&str>; 3]> = BTreeMap::new();
+        let mut note = |name, kind: usize, post| found.entry(name).or_default()[kind].insert(post);
+        for (post, names) in &self.mentions {
+            for name in names {
+                note(name.as_str(), 0, post.as_str());
+            }
+        }
+        for (post, comments) in &self.comments {
+            for name in &comments.names {
+                note(name.as_str(), 1, post.as_str());
+            }
+        }
+        for (post, poster) in &tagged.posters {
+            note(poster.as_str(), 2, post.as_str());
+        }
+        let mut ranked: Vec<_> = found
+            .into_iter()
+            .map(|(name, kinds)| {
+                let all: BTreeSet<_> = kinds.iter().flatten().copied().collect();
+                Engaged {
+                    name: name.to_owned(),
+                    posts: all.len(),
+                    named: kinds[0].len(),
+                    commented: kinds[1].len(),
+                    tagged: kinds[2].len(),
+                    newest: all.iter().filter_map(|post| days.get(*post)).max().cloned(),
+                }
+            })
+            .collect();
+        ranked.sort_by(|a, b| (b.posts, &b.newest).cmp(&(a.posts, &a.newest)));
+        ranked
     }
 
     /// Every account with the number of posts that name it, the most named first.
@@ -193,6 +276,7 @@ struct Feed {
     tagged: bool,
     posters: Posters,
     suggested: BTreeSet<String>,
+    comments: Comments,
     private: bool,
     /// What the site said last about whether there are more posts.
     more: bool,
@@ -257,6 +341,31 @@ fn instagram_names<'a>(post: &'a Value, parts: &[&'a Value]) -> Vec<&'a str> {
         .into_iter()
         .map(|user| text(user, "username"))
         .collect()
+}
+
+/// The comment count of an Instagram post and whoever commented in the data that came with
+/// it, in the newer or the older format.
+fn instagram_comments(post: &Value) -> (i64, Vec<&str>) {
+    let older = [
+        "edge_media_to_comment",
+        "edge_media_preview_comment",
+        "edge_media_to_parent_comment",
+    ]
+    .map(|key| &post[key]);
+    let count = older
+        .iter()
+        .map(|list| number(&list["count"]))
+        .fold(number(&post["comment_count"]), i64::max);
+    let newer = ["preview_comments", "comments"]
+        .into_iter()
+        .flat_map(|key| items(&post[key]))
+        .map(|comment| &comment["user"]);
+    let edges = older
+        .into_iter()
+        .flat_map(|list| items(&list["edges"]))
+        .map(|edge| &edge["node"]["owner"]);
+    let names = newer.chain(edges).map(|user| text(user, "username"));
+    (count, names.collect())
 }
 
 /// Whom the caption of a TikTok post mentions, from its text and from the site's own list.
@@ -339,6 +448,16 @@ impl Feed {
         }
     }
 
+    /// Notes the comments on a post. Only for posts that were added.
+    fn comment(&mut self, profile: &str, id: &str, (count, names): (i64, Vec<&str>)) {
+        let names = others(Site::Instagram, profile, names);
+        if (count > 0 || !names.is_empty()) && self.seen.contains(id) {
+            let kept = self.comments.entry(id.to_owned()).or_default();
+            kept.count = kept.count.max(count);
+            kept.names.extend(names);
+        }
+    }
+
     /// Reads one answer of the site.
     fn read(&mut self, site: Site, profile: &str, answer: &str) {
         for value in values(answer) {
@@ -411,6 +530,7 @@ impl Feed {
             );
             if !self.tagged {
                 self.credit(Site::Instagram, profile, id, names);
+                self.comment(profile, id, instagram_comments(value));
             } else if self.seen.contains(id) {
                 self.posters.insert(id.to_owned(), poster.to_lowercase());
             }
@@ -678,6 +798,7 @@ fn collect(
     let mentions = std::mem::take(&mut feed.mentions);
     let posters = std::mem::take(&mut feed.posters);
     let suggested = std::mem::take(&mut feed.suggested);
+    let comments = std::mem::take(&mut feed.comments);
     let files = feed.files();
     if files.is_empty() {
         return Ok(summary);
@@ -704,7 +825,9 @@ fn collect(
         &summary,
     )?;
     if summary.new + summary.already > 0 {
-        Manifest::save(site, profile, mentions, posters, suggested, folder)?;
+        Manifest::save(
+            site, profile, mentions, posters, suggested, comments, folder,
+        )?;
     }
     Ok(summary)
 }
@@ -891,6 +1014,7 @@ mod tests {
                 Mentions::new(),
                 Posters::new(),
                 [name.to_owned()].into(),
+                Comments::new(),
                 root.path(),
             )
             .unwrap();
@@ -942,6 +1066,7 @@ mod tests {
                 mentions,
                 Posters::new(),
                 BTreeSet::new(),
+                Comments::new(),
                 &folder,
             )
             .unwrap();
@@ -1064,6 +1189,7 @@ mod tests {
                 Mentions::new(),
                 posters,
                 BTreeSet::new(),
+                Comments::new(),
                 root.path(),
             )
             .unwrap();
@@ -1084,6 +1210,95 @@ mod tests {
                 ("bea", "fixture")
             ]
         );
+    }
+
+    #[test]
+    fn comments_are_read_in_every_format_without_their_text() {
+        let by = |name: &str| json!({"user": {"username": name}, "text": "secret"});
+        let post = |code: &str, mut rest: Value| {
+            rest["code"] = json!(code);
+            rest["display_url"] = json!("https://x/a");
+            rest["user"] = json!({"username": "fixture"});
+            rest
+        };
+        let answer = json!({"user_timeline": [
+            post("new", json!({"comment_count": 9,
+                "preview_comments": [by("Zoe"), by("FIXTURE"), by("zoe")], "comments": [by("adam")]})),
+            post("old", json!({"edge_media_to_parent_comment": {"count": 2,
+                "edges": [{"node": {"owner": {"username": "bea"}, "text": "secret"}}]}})),
+            post("quiet", json!({"comment_count": 0}))]});
+        let comments = feed(Site::Instagram, &answer).comments;
+        let of = |count, names: &[&str]| Commented {
+            count,
+            names: names.iter().map(|name| (*name).to_owned()).collect(),
+        };
+        assert_eq!(
+            comments,
+            [
+                ("new".to_owned(), of(9, &["adam", "zoe"])),
+                ("old".to_owned(), of(2, &["bea"])),
+            ]
+            .into()
+        );
+        assert!(!serde_json::to_string(&comments).unwrap().contains("secret"));
+
+        // A later run that sees fewer names keeps the earlier ones.
+        let root = tempfile::tempdir().unwrap();
+        for run in [comments, [("new".to_owned(), of(0, &["cy"]))].into()] {
+            Manifest::save(
+                Site::Instagram,
+                "fixture",
+                Mentions::new(),
+                Posters::new(),
+                BTreeSet::new(),
+                run,
+                root.path(),
+            )
+            .unwrap();
+        }
+        let manifest = Manifest::load(root.path()).unwrap();
+        assert_eq!(manifest.comments["new"], of(9, &["adam", "cy", "zoe"]));
+        assert_eq!(manifest.comment_total(), (11, 2));
+    }
+
+    #[test]
+    fn accounts_are_ranked_by_posts_and_then_by_the_newest() {
+        let own: Manifest = serde_json::from_value(json!({
+            "platform": "instagram", "username": "fixture",
+            "mentions": {"a": ["zoe", "old"], "b": ["zoe"], "s": ["friend"]},
+            "comments": {"a": {"count": 3, "names": ["zoe", "new"]}}}))
+        .unwrap();
+        // "s" is a shared post, which is in both lists and counts once.
+        let tagged: Manifest = serde_json::from_value(json!({
+            "platform": "instagram", "username": "fixture",
+            "posters": {"s": "friend", "t": "friend"}}))
+        .unwrap();
+        let days = [
+            ("a", "2026-01-01"),
+            ("b", "2026-02-01"),
+            ("t", "2026-03-01"),
+        ]
+        .map(|(post, day)| (post.to_owned(), day.to_owned()))
+        .into();
+        let ranked = own.engagement(&tagged, &days);
+        let order: Vec<_> = ranked
+            .iter()
+            .map(|one| (one.name.as_str(), one.posts))
+            .collect();
+        // "new" and "old" tie completely, so they stay in the order of their names.
+        assert_eq!(order, [("friend", 2), ("zoe", 2), ("new", 1), ("old", 1)]);
+        assert_eq!(
+            ranked[1],
+            Engaged {
+                name: "zoe".into(),
+                posts: 2,
+                named: 2,
+                commented: 1,
+                tagged: 0,
+                newest: Some("2026-02-01".into()),
+            }
+        );
+        assert_eq!((ranked[0].named, ranked[0].tagged), (1, 2));
     }
 
     #[test]
