@@ -6,7 +6,8 @@ use std::path::Path;
 use eframe::egui;
 
 use super::{
-    follows::{self, Follows, SavedProfile},
+    follow_history::{self, Diff, FirstSeen, History},
+    follows::{self, Follows, List, SavedProfile},
     posts::Site,
 };
 
@@ -21,16 +22,24 @@ struct View {
     following_only: Vec<String>,
     /// They follow the profile, but it doesn't follow back.
     followers_only: Vec<String>,
+    /// What changed in each list at the newest run, and when its names were first seen.
+    changes: Vec<(&'static str, Diff, FirstSeen)>,
 }
 
 impl View {
-    fn new(follows: &Follows) -> Self {
+    fn new(follows: &Follows, history: &History) -> Self {
         let (following_only, followers_only) = follows::one_way(follows);
         Self {
             incomplete: follows.incomplete(),
             mutual: follows::mutual(follows),
             following_only,
             followers_only,
+            changes: [List::Following, List::Followers]
+                .into_iter()
+                .filter_map(|list| {
+                    Some((list.name(), history.diff(list)?, history.first_seen(list)))
+                })
+                .collect(),
         }
     }
 }
@@ -58,7 +67,11 @@ impl Loaded {
         let view = profiles
             .get(shown)
             .and_then(|profile| follows::saved(root, &profile.platform, &profile.username))
-            .map(|follows| View::new(&follows));
+            .map(|follows| {
+                // A damaged history shows no changes. The next run says what is wrong.
+                let history = follow_history::load(root, &follows.platform, &follows.username);
+                View::new(&follows, &history.unwrap_or_default())
+            });
         Self {
             profiles,
             shown,
@@ -90,7 +103,12 @@ fn headline(friends: usize) -> String {
 }
 
 /// Lists the names. Returns the one that was clicked.
-fn show_names(ui: &mut egui::Ui, id: &str, names: &[String]) -> Option<String> {
+fn show_names(
+    ui: &mut egui::Ui,
+    id: &str,
+    names: &[String],
+    first_seen: &FirstSeen,
+) -> Option<String> {
     if names.is_empty() {
         return None;
     }
@@ -103,7 +121,7 @@ fn show_names(ui: &mut egui::Ui, id: &str, names: &[String]) -> Option<String> {
             .auto_shrink([false, true])
             .show_rows(ui, height, names.len(), |ui, rows| {
                 for name in &names[rows] {
-                    if ui.link(format!("@{name}")).clicked() {
+                    if ui.link(follow_history::label(name, first_seen)).clicked() {
                         clicked = Some(name.clone());
                     }
                 }
@@ -124,7 +142,8 @@ impl View {
         if !self.mutual.is_empty() {
             ui.weak("Click a name to search for it on other sites.");
         }
-        let friend = show_names(ui, "friends", &self.mutual);
+        let undated = FirstSeen::new();
+        let friend = show_names(ui, "friends", &self.mutual, &undated);
         ui.add_space(6.0);
         let one_way = egui::CollapsingHeader::new("One-way")
             .id_salt("one_way")
@@ -135,11 +154,37 @@ impl View {
                     );
                 }
                 ui.label(format!("Follows them only: {}", self.following_only.len()));
-                let following = show_names(ui, "following_only", &self.following_only);
+                let following = show_names(ui, "following_only", &self.following_only, &undated);
                 ui.label(format!("Followers only: {}", self.followers_only.len()));
-                following.or(show_names(ui, "followers_only", &self.followers_only))
+                following.or(show_names(
+                    ui,
+                    "followers_only",
+                    &self.followers_only,
+                    &undated,
+                ))
             });
-        friend.or(one_way.body_returned.flatten())
+        let changes = egui::CollapsingHeader::new("Changes")
+            .id_salt("changes")
+            .show(ui, |ui| self.show_changes(ui));
+        friend
+            .or(one_way.body_returned.flatten())
+            .or(changes.body_returned.flatten())
+    }
+
+    fn show_changes(&self, ui: &mut egui::Ui) -> Option<String> {
+        if self.changes.is_empty() {
+            ui.label("No earlier run to compare with yet.");
+        }
+        let mut clicked = None;
+        for (list, diff, first_seen) in &self.changes {
+            ui.strong(format!("Under {list}, from {} to {}", diff.from, diff.to));
+            for (what, names) in [("New", &diff.followed), ("Gone", &diff.unfollowed)] {
+                ui.label(format!("{what}: {}", names.len()));
+                let id = format!("{what} {list}");
+                clicked = clicked.or(show_names(ui, &id, names, first_seen));
+            }
+        }
+        clicked
     }
 }
 

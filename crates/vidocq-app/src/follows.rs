@@ -21,7 +21,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    app_log, clock, media, photos,
+    app_log, clock,
+    follow_history::{self, FirstSeen},
+    media, photos,
     posts::{self, Site},
     sites,
     web::Window,
@@ -180,7 +182,7 @@ fn missing_from(names: &[String], other: &[String]) -> Vec<String> {
 
 /// The new and the gone names of one list. A list that was cut off at the limit doesn't
 /// tell who is missing from it.
-fn difference(old: &[String], new: &[String]) -> (Vec<String>, Vec<String>) {
+pub(crate) fn difference(old: &[String], new: &[String]) -> (Vec<String>, Vec<String>) {
     let unless_cut = |list: &[String], names: Vec<String>| {
         if list.len() >= MOST {
             Vec::new()
@@ -320,15 +322,20 @@ pub fn root() -> Option<PathBuf> {
 }
 
 /// The folder and the name of the file for this profile.
-fn place(root: &Path, platform: &str, username: &str) -> (PathBuf, String) {
+pub(crate) fn place(
+    root: &Path,
+    platform: &str,
+    username: &str,
+    ending: &str,
+) -> (PathBuf, String) {
     let folder = root.join(media::safe_name(&platform.to_lowercase()));
     let name = media::safe_name(&username.to_lowercase());
-    (folder, format!("{name}.json"))
+    (folder, format!("{name}.{ending}"))
 }
 
 /// The lists that were saved last for this profile.
 pub fn saved(root: &Path, platform: &str, username: &str) -> Option<Follows> {
-    let (folder, name) = place(root, platform, username);
+    let (folder, name) = place(root, platform, username, "json");
     let bytes = std::fs::read(folder.join(name)).ok()?;
     let mut follows: Option<Follows> = serde_json::from_slice(&bytes).ok();
     match &mut follows {
@@ -357,7 +364,7 @@ pub fn list(root: &Path) -> Vec<SavedProfile> {
                 return None;
             };
             // `saved` must find the same file again.
-            let (folder, name) = place(root, &profile.platform, &profile.username);
+            let (folder, name) = place(root, &profile.platform, &profile.username, "json");
             (Site::find(&profile.platform).is_some() && folder.join(name) == path)
                 .then_some(profile)
         })
@@ -370,7 +377,7 @@ pub fn list(root: &Path) -> Vec<SavedProfile> {
 }
 
 pub fn save(root: &Path, follows: &Follows) -> Result<(), String> {
-    let (folder, name) = place(root, &follows.platform, &follows.username);
+    let (folder, name) = place(root, &follows.platform, &follows.username, "json");
     std::fs::create_dir_all(&folder)
         .map_err(|error| format!("The folder could not be made ({error})"))?;
     let text = serde_json::to_vec_pretty(follows).map_err(|error| error.to_string())?;
@@ -383,6 +390,8 @@ pub struct Report {
     pub follows: Follows,
     /// When the last run was, and what changed since. Nothing on the first run.
     pub since: Option<(String, Changes)>,
+    /// When the names of the two lists were first seen, `Following` first.
+    pub first_seen: [FirstSeen; 2],
     /// What may be missing.
     pub notes: Vec<String>,
     /// The user stopped it before both lists were read.
@@ -422,7 +431,7 @@ fn finish(
         && old.as_ref().is_none_or(|old| old.following_partial);
     follows.followers_partial = !followers.complete(follows.followers.len())
         && old.as_ref().is_none_or(|old| old.followers_partial);
-    let notes = [
+    let mut notes: Vec<String> = [
         fill_up(
             List::Following,
             &mut follows.following,
@@ -435,8 +444,17 @@ fn finish(
             old.as_ref().map(|old| old.followers.as_slice()),
             followers,
         ),
-    ];
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     save(root, &follows)?;
+    // The lists are saved by now, so a history that fails only gets a note.
+    let history = follow_history::record(root, old.as_ref(), &follows).unwrap_or_else(|problem| {
+        notes.push(format!("This run was not added to the history. {problem}."));
+        Default::default()
+    });
+    let first_seen = [List::Following, List::Followers].map(|list| history.first_seen(list));
     let since = old.map(|old| {
         let changes = compare(&old, &follows);
         (old.fetched_at, changes)
@@ -444,7 +462,8 @@ fn finish(
     Ok(Report {
         follows,
         since,
-        notes: notes.into_iter().flatten().collect(),
+        first_seen,
+        notes,
         stopped: following.stopped || followers.stopped,
     })
 }
@@ -1044,7 +1063,7 @@ mod tests {
     fn a_list_cut_off_by_the_earlier_limit_makes_nobody_new() {
         let root = tempfile::tempdir().unwrap();
         // As Vidocq 0.47 saved it.
-        let (folder, name) = place(root.path(), "instagram", "fixture");
+        let (folder, name) = place(root.path(), "instagram", "fixture", "json");
         std::fs::create_dir_all(&folder).unwrap();
         let old = json!({"platform": "instagram", "username": "fixture", "fetched_at": "",
             "following": many(EARLIER_MOST), "followers": ["a"]});
@@ -1080,6 +1099,7 @@ mod tests {
         };
         let first = run(follows(&["a", "b", "c"], &["d"]), 3, 1);
         assert!(first.since.is_none() && first.notes.is_empty());
+        let started = first.follows.fetched_at;
 
         // One of three names, and one of the followers really left.
         let second = run(follows(&["e"], &[]), 3, 0);
@@ -1097,17 +1117,23 @@ mod tests {
             saved(root.path(), "instagram", "fixture"),
             Some(second.follows)
         );
+        // Both runs are in the history, also the name that is gone.
+        let history = follow_history::load(root.path(), "instagram", "fixture").unwrap();
+        assert_eq!(history.snapshots(List::Followers).len(), 2);
+        assert_eq!(history.diff(List::Followers).unwrap().unfollowed, ["d"]);
+        assert_eq!(second.first_seen[1]["d"], started);
+        assert_eq!(list(root.path()).len(), 1);
     }
 
     #[test]
     fn files_stay_inside_their_folder() {
         let root = Path::new("follows");
         assert_eq!(
-            place(root, "Instagram", "Fix.ture"),
+            place(root, "Instagram", "Fix.ture", "json"),
             (root.join("instagram"), "fix.ture.json".to_owned())
         );
         for name in ["../up", r"..\up", "con", "C:"] {
-            let (folder, file) = place(root, "tiktok", name);
+            let (folder, file) = place(root, "tiktok", name, "json");
             assert_eq!(folder, root.join("tiktok"));
             assert!(file.starts_with('_') && !file.contains(['/', '\\', ':']));
         }
@@ -1117,7 +1143,7 @@ mod tests {
     fn a_damaged_file_counts_as_none() {
         let root = tempfile::tempdir().unwrap();
         save(root.path(), &follows(&["a"], &[])).unwrap();
-        let (folder, name) = place(root.path(), "instagram", "fixture");
+        let (folder, name) = place(root.path(), "instagram", "fixture", "json");
         std::fs::write(folder.join(name), "damaged").unwrap();
         assert_eq!(saved(root.path(), "instagram", "fixture"), None);
     }

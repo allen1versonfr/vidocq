@@ -30,6 +30,7 @@ mod evaluation;
 mod export;
 mod fixture_feedback;
 mod fixture_runner;
+mod follow_history;
 mod follows;
 mod follows_page;
 mod friends_page;

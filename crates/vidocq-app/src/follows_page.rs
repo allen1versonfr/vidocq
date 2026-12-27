@@ -5,7 +5,8 @@ use std::{path::PathBuf, sync::mpsc};
 use eframe::egui;
 
 use super::{
-    follows::{self, Report, Run, Step},
+    follow_history,
+    follows::{self, List, Report, Run, Step},
     posts::Site,
     posts_page,
 };
@@ -25,18 +26,22 @@ pub struct FollowsPage {
     logins: Option<PathBuf>,
 }
 
-/// The lists to choose from, with their names.
-fn lists(report: &Report) -> Vec<(&'static str, &[String])> {
-    let mut lists: Vec<(_, &[String])> = vec![
-        ("Following", &report.follows.following),
-        ("Followers", &report.follows.followers),
+/// The lists to choose from, with their names and whose dates go with them.
+fn lists(report: &Report) -> Vec<(&'static str, List, &[String])> {
+    let mut lists: Vec<(_, _, &[String])> = vec![
+        ("Following", List::Following, &report.follows.following),
+        ("Followers", List::Followers, &report.follows.followers),
     ];
     if let Some((_, changes)) = &report.since {
         lists.extend([
-            ("Newly followed", changes.followed.as_slice()),
-            ("Unfollowed", &changes.unfollowed),
-            ("New followers", &changes.new_followers),
-            ("Lost followers", &changes.lost_followers),
+            (
+                "Newly followed",
+                List::Following,
+                changes.followed.as_slice(),
+            ),
+            ("Unfollowed", List::Following, &changes.unfollowed),
+            ("New followers", List::Followers, &changes.new_followers),
+            ("Lost followers", List::Followers, &changes.lost_followers),
         ]);
     }
     lists
@@ -224,7 +229,7 @@ impl FollowsPage {
         }
         let lists = lists(report);
         ui.horizontal_wrapped(|ui| {
-            for (index, (label, names)) in lists.iter().enumerate() {
+            for (index, (label, _, names)) in lists.iter().enumerate() {
                 let label = format!("{label} ({})", names.len());
                 ui.selectable_value(&mut self.shown, index, label);
             }
@@ -234,9 +239,10 @@ impl FollowsPage {
                 .hint_text("Search these names")
                 .desired_width(260.0),
         );
-        let Some((_, names)) = lists.get(self.shown) else {
+        let Some(&(_, list, names)) = lists.get(self.shown) else {
             return;
         };
+        let first_seen = &report.first_seen[usize::from(list == List::Followers)];
         let names = matching(names, &self.filter);
         if names.is_empty() {
             ui.label("No names here.");
@@ -251,7 +257,8 @@ impl FollowsPage {
                 .auto_shrink([false, true])
                 .show_rows(ui, height, names.len(), |ui, rows| {
                     for name in &names[rows] {
-                        ui.hyperlink_to(format!("@{name}"), listed.profile(name));
+                        let label = follow_history::label(name, first_seen);
+                        ui.hyperlink_to(label, listed.profile(name));
                     }
                 });
         });
@@ -271,6 +278,7 @@ mod tests {
                 ..Follows::default()
             },
             since: None,
+            first_seen: Default::default(),
             notes: Vec::new(),
             stopped: false,
         };
