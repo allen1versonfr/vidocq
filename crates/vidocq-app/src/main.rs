@@ -2012,6 +2012,13 @@ fn main() -> eframe::Result {
         };
         std::process::exit(churn::run(profile));
     }
+    // For a scheduled task: one check for new alt leads in what is saved, then exit.
+    if args.get(1).is_some_and(|arg| arg == "--watch-alts") {
+        let Some(profile) = args.get(2).and_then(|arg| arg.to_str()) else {
+            std::process::exit(2);
+        };
+        std::process::exit(alts::watch::run(profile));
+    }
     if args.get(1).is_some_and(|arg| arg == "test-sites") {
         let Some(path) = args.get(2).map(Path::new) else {
             std::process::exit(2);

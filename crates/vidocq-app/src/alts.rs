@@ -22,6 +22,8 @@ use crate::{
     results, roots, sites, variants,
 };
 
+pub mod watch;
+
 /// An account in a form that can be compared, see `leads::folded`.
 type Key = (String, String);
 
@@ -637,6 +639,49 @@ fn show_ideas(ui: &mut egui::Ui, members: &[Member], checking: bool) -> Option<N
     next
 }
 
+/// The rows and checks of the person's last check. Empty when there was none.
+fn last_check(database: &Connection, person: i64) -> Result<(Vec<Value>, Vec<Value>), String> {
+    let searches = history::person_searches(database, person).map_err(|error| error.to_string())?;
+    let last = match searches.first() {
+        Some((id, _)) => results::saved(database, *id)?,
+        None => None,
+    };
+    Ok(last.unwrap_or_default())
+}
+
+/// Adds the saved follow lists, what is newly followed and the matching pictures. Returns what
+/// is wrong with the person's own histories.
+fn gather(evidence: &mut Evidence) -> Vec<String> {
+    let mut problems = Vec::new();
+    if let Some(root) = follows::root() {
+        evidence.follows = follows::list(&root)
+            .iter()
+            .filter_map(|saved| follows::saved(&root, &saved.platform, &saved.username))
+            .collect();
+        for lists in &evidence.follows {
+            match follow_history::load(&root, &lists.platform, &lists.username) {
+                Ok(history) => evidence.new_follows.extend(new_follows(lists, &history)),
+                // Only the person's own histories give leads.
+                Err(why) if owns(&evidence.members, &lists.platform, &lists.username) => {
+                    problems.push(why);
+                }
+                Err(_) => {}
+            }
+        }
+    }
+    evidence.pictures = media::root().map_or(Vec::new(), |root| media::matches(&root));
+    problems
+}
+
+/// Whether this is a saved account of the person, and not only a lead.
+fn owns(members: &[Member], platform: &str, username: &str) -> bool {
+    let wanted = key(platform, username);
+    members.iter().any(|member| {
+        matches!(member, Member::Account { platform, username, lead: false, .. }
+            if key(platform, username) == wanted)
+    })
+}
+
 /// The search for one person and what it found.
 #[derive(Default)]
 pub struct AltsPanel {
@@ -656,14 +701,8 @@ impl AltsPanel {
         members: &[Member],
     ) {
         self.problem.clear();
-        let last = history::person_searches(database, person.id)
-            .map_err(|error| error.to_string())
-            .and_then(|searches| match searches.first() {
-                Some((id, _)) => results::saved(database, *id),
-                None => Ok(None),
-            });
-        let (rows, checks) = match last {
-            Ok(last) => last.unwrap_or_default(),
+        let (rows, checks) = match last_check(database, person.id) {
+            Ok(last) => last,
             Err(problem) => {
                 self.run.fail(problem);
                 return;
@@ -678,19 +717,8 @@ impl AltsPanel {
             ..Evidence::default()
         };
         self.run.start(ctx, move || {
-            if let Some(root) = follows::root() {
-                evidence.follows = follows::list(&root)
-                    .iter()
-                    .filter_map(|saved| follows::saved(&root, &saved.platform, &saved.username))
-                    .collect();
-                for lists in &evidence.follows {
-                    // A damaged history gives no leads. The next follows run says what is wrong.
-                    let history = follow_history::load(&root, &lists.platform, &lists.username);
-                    let found = new_follows(lists, &history.unwrap_or_default());
-                    evidence.new_follows.extend(found);
-                }
-            }
-            evidence.pictures = media::root().map_or(Vec::new(), |root| media::matches(&root));
+            // A damaged history gives no leads here. The next follows run says what is wrong.
+            gather(&mut evidence);
             Ok(rank(&evidence))
         });
     }
