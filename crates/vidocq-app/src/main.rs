@@ -24,6 +24,7 @@ mod dashboard;
 mod decoders;
 mod diagnostics;
 mod dialogs;
+mod digest;
 mod directory;
 mod document_check;
 mod email_page;
@@ -2018,6 +2019,13 @@ fn main() -> eframe::Result {
             std::process::exit(2);
         };
         std::process::exit(alts::watch::run(profile));
+    }
+    // For a scheduled task: one text of what is new about a profile, then exit.
+    if args.get(1).is_some_and(|arg| arg == "--digest") {
+        let Some(profile) = args.get(2).and_then(|arg| arg.to_str()) else {
+            std::process::exit(2);
+        };
+        std::process::exit(digest::run(profile));
     }
     if args.get(1).is_some_and(|arg| arg == "test-sites") {
         let Some(path) = args.get(2).map(Path::new) else {

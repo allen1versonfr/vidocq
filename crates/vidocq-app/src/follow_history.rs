@@ -68,6 +68,19 @@ impl History {
         let [.., old, new] = self.snapshots(list) else {
             return None;
         };
+        Some(Self::between(old, new))
+    }
+
+    /// The changes of every run after `since`, the oldest first.
+    pub fn diffs_since(&self, list: List, since: &str) -> Vec<Diff> {
+        self.snapshots(list)
+            .windows(2)
+            .filter(|pair| *pair[1].fetched_at >= *since)
+            .map(|pair| Self::between(&pair[0], &pair[1]))
+            .collect()
+    }
+
+    fn between(old: &Snapshot, new: &Snapshot) -> Diff {
         let (mut followed, mut unfollowed) = follows::difference(&old.names, &new.names);
         if old.partial {
             followed.clear();
@@ -75,12 +88,12 @@ impl History {
         if new.partial {
             unfollowed.clear();
         }
-        Some(Diff {
+        Diff {
             from: old.fetched_at.clone(),
             to: new.fetched_at.clone(),
             followed,
             unfollowed,
-        })
+        }
     }
 
     pub fn first_seen(&self, list: List) -> FirstSeen {

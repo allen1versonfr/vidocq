@@ -122,6 +122,45 @@ impl State {
     }
 }
 
+/// What the checks so far know of a profile's handle.
+pub struct Status {
+    /// The handle to look at next.
+    pub handle: String,
+    /// The answer first, then each rename after `since`.
+    pub lines: Vec<String>,
+}
+
+/// None when this profile was never checked.
+pub fn status(root: &Path, profile: &str, since: &str) -> Result<Option<Status>, String> {
+    let (parent, name) = follows::place(root, "churn", profile, "json");
+    let state_file = parent.join(name);
+    if !state_file.try_exists().map_err(|error| error.to_string())? {
+        return Ok(None);
+    }
+    let state = State::load(&state_file, profile)?;
+    let handle = &state.handle;
+    let now = if state.gone {
+        format!("GONE: @{handle}")
+    } else if handle != profile {
+        format!("Renamed to @{handle}")
+    } else {
+        format!("Still @{handle}")
+    };
+    let news = state.renames.iter().filter(|one| *one.seen >= *since);
+    let news = news.map(|one| {
+        let note = if one.verified {
+            "same id"
+        } else {
+            "id not checked"
+        };
+        format!("{} {} -> {} ({note})", one.seen, one.from, one.to)
+    });
+    Ok(Some(Status {
+        lines: std::iter::once(now).chain(news).collect(),
+        handle: state.handle,
+    }))
+}
+
 /// What opening the profile page showed.
 struct Visit {
     code: u16,

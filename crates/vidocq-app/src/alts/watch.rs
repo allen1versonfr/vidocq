@@ -61,7 +61,7 @@ impl State {
 }
 
 /// The saved person who has this Instagram account, or else the account on its own.
-fn subject(data: &Path, profile: &str) -> Result<Evidence, String> {
+pub fn subject(data: &Path, profile: &str) -> Result<Evidence, String> {
     let database = history::open(&data.join("history.sqlite"))
         .map_err(|error| format!("The saved people could not be opened ({error})"))?;
     let mut found = Vec::new();
@@ -95,6 +95,28 @@ fn subject(data: &Path, profile: &str) -> Result<Evidence, String> {
         checks,
         ..Evidence::default()
     })
+}
+
+/// The leads reported after `since`. None when this profile was never checked. The state has
+/// no times, so they come from the log, which is written first.
+pub fn new_since(data: &Path, profile: &str, since: &str) -> Result<Option<Vec<String>>, String> {
+    let (parent, name) = follows::place(data, "alts", profile, "json");
+    let state_file = parent.join(name);
+    if !state_file.try_exists().map_err(|error| error.to_string())? {
+        return Ok(None);
+    }
+    State::load(&state_file)?;
+    let log = std::fs::read(parent.join("alts.log"))
+        .map_err(|error| format!("The alt log could not be read ({error})"))?;
+    let leads = String::from_utf8_lossy(&log)
+        .lines()
+        .filter_map(|line| {
+            let (time, rest) = line.split_once(' ')?;
+            let lead = rest.strip_prefix(profile)?.strip_prefix(" NEW ")?;
+            (time >= since).then(|| lead.to_owned())
+        })
+        .collect();
+    Ok(Some(leads))
 }
 
 /// What is saved, ranked. Anything that could not be read fails the whole check.

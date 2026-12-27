@@ -74,6 +74,27 @@ impl State {
     }
 }
 
+/// The items saved after `since`, as their kind and file. None when nothing was ever saved.
+pub fn new_since(root: &Path, profile: &str, since: &str) -> Result<Option<Vec<String>>, String> {
+    let (parent, name) = follows::place(root, "stories", profile, "json");
+    let state_file = parent.join(name);
+    if !state_file.try_exists().map_err(|error| error.to_string())? {
+        return Ok(None);
+    }
+    let folder = parent.join(media::safe_name(profile));
+    let items = State::load(&state_file)?.items;
+    let new = items.iter().enumerate().filter(|(position, seen)| {
+        let known = items[..*position]
+            .iter()
+            .any(|old| old.sha256 == seen.sha256);
+        *seen.first_seen >= *since && !known
+    });
+    Ok(Some(
+        new.map(|(_, seen)| format!("{} {}", seen.kind, folder.join(&seen.file).display()))
+            .collect(),
+    ))
+}
+
 fn file_name(date: &str, kind: &str, sha256: &str, ending: &str) -> String {
     format!("{date} {kind} {}.{ending}", &sha256[..12])
 }
