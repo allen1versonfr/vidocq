@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use vidocq_core::normalize_username;
 
 use crate::{
-    address_lookup,
+    address_lookup, alts,
     changes::Change,
     history::{self, Kind, Person},
     investigation,
@@ -31,6 +31,9 @@ pub enum Member {
         username: String,
         url: String,
         engine: String,
+        /// Added from the alt accounts, and the user has not said yet that it belongs here.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        lead: bool,
     },
     /// In standard form, such as +12025550100.
     Phone { number: String },
@@ -62,7 +65,25 @@ impl Member {
             username,
             url: profile["url"].as_str().unwrap_or_default().to_owned(),
             engine,
+            lead: false,
         })
+    }
+
+    /// An account that may belong to a person. The row needs no check of its own.
+    pub fn alt(row: &Value, checks: &[Value]) -> Self {
+        let text = |key: &str| row["profile"][key].as_str().unwrap_or_default().to_owned();
+        let mut member = Self::from_row(row, checks).unwrap_or_else(|| {
+            let found = Lead {
+                platform: text("platform"),
+                username: text("username"),
+                source: String::new(),
+            };
+            Self::from_lead(&found, checks)
+        });
+        if let Self::Account { lead, .. } = &mut member {
+            *lead = true;
+        }
+        member
     }
 
     /// An account that a profile mentions.
@@ -94,10 +115,11 @@ impl Member {
             username,
             url,
             engine: engine.to_owned(),
+            lead: false,
         }
     }
 
-    fn same(&self, other: &Self) -> bool {
+    pub fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Name { name: a }, Self::Name { name: b }) => a.eq_ignore_ascii_case(b),
             (
@@ -120,8 +142,14 @@ impl Member {
         match self {
             Self::Name { name } => format!("Username {name}, on every site"),
             Self::Account {
-                platform, username, ..
-            } => format!("{username} on {platform}"),
+                platform,
+                username,
+                lead,
+                ..
+            } => {
+                let lead = if *lead { " (lead)" } else { "" };
+                format!("{username} on {platform}{lead}")
+            }
             Self::Phone { number } => format!("Phone number {number}"),
             Self::Address { address } => format!("Address {address}"),
         }
@@ -285,6 +313,7 @@ fn read_account(input: &str) -> Result<Member, String> {
         platform: site.name.clone(),
         username,
         engine: "native".into(),
+        lead: false,
     })
 }
 
@@ -323,6 +352,7 @@ pub struct PeoplePanel {
     overview: Option<Overview>,
     /// Finished lookups of phone numbers and addresses.
     running: Option<mpsc::Receiver<Answer>>,
+    alts: alts::AltsPanel,
 }
 
 impl Default for PeoplePanel {
@@ -337,6 +367,7 @@ impl Default for PeoplePanel {
             confirm_delete: false,
             overview: None,
             running: None,
+            alts: alts::AltsPanel::default(),
         }
     }
 }
@@ -443,6 +474,7 @@ impl PeoplePanel {
         self.confirm_delete = false;
         self.problem.clear();
         self.input.clear();
+        self.alts = alts::AltsPanel::default();
     }
 
     fn show_list(&mut self, ui: &mut egui::Ui, database: &Connection) {
@@ -530,12 +562,16 @@ impl PeoplePanel {
             );
         }
         let mut remove = None;
+        let mut settle = None;
         for (index, member) in members.iter().enumerate() {
             ui.push_id(("member", index), |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(member.describe());
-                    if let Member::Account { url, .. } = member {
+                    if let Member::Account { url, lead, .. } = member {
                         ui.hyperlink_to("Open page", url);
+                        if *lead && ui.small_button("Belongs to this person").clicked() {
+                            settle = Some(index);
+                        }
                     }
                     if ui.small_button("Remove").clicked() {
                         remove = Some(index);
@@ -543,11 +579,16 @@ impl PeoplePanel {
                 });
             });
         }
+        if let Some(Member::Account { lead, .. }) = settle.map(|index| &mut members[index]) {
+            *lead = false;
+        }
         if let Some(index) = remove {
             members.remove(index);
-            if let Err(error) = store(database, person.id, &members) {
-                *status = error;
-            }
+        }
+        if remove.or(settle).is_some()
+            && let Err(error) = store(database, person.id, &members)
+        {
+            *status = error;
         }
         self.show_add(ui, database, &person);
         ui.add_space(8.0);
@@ -582,6 +623,14 @@ impl PeoplePanel {
                 "Looks for every username on all sites, looks at every account again, and looks \
                  up every phone number and address. Do it again any time to see what changed.",
             );
+        }
+        ui.separator();
+        if let Some(member) = self.alts.show(ui, database, &person, &members, busy) {
+            *status = match add(database, person.id, &member) {
+                Ok(true) => format!("Added {} to {}.", member.describe(), person.name),
+                Ok(false) => format!("{} already has this.", person.name),
+                Err(error) => error,
+            };
         }
         self.show_latest(ui, database, &person, &members, status, &mut action);
         ui.add_space(10.0);
