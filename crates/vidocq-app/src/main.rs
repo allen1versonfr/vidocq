@@ -39,6 +39,7 @@ mod friends_page;
 mod gallery;
 mod handle_ideas;
 mod harvest;
+mod help;
 mod highlights;
 mod history;
 mod investigation;
@@ -1856,6 +1857,12 @@ impl App {
 
 fn main() -> eframe::Result {
     let args: Vec<_> = std::env::args_os().collect();
+    if args.get(1).is_some_and(|arg| arg == "--help") {
+        use std::io::Write;
+        // `print!` panics when the reader closes the pipe early.
+        let _ = std::io::stdout().write_all(help::TEXT.as_bytes());
+        return Ok(());
+    }
     if args
         .get(1)
         .is_some_and(|arg| arg == "--apply-github-update")
