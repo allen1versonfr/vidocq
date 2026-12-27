@@ -273,6 +273,7 @@ pub fn from_json(site: &Site, body: &Value) -> Option<ProfileDetails> {
         following: count(at(&paths.counts.following)),
         posts: count(at(&paths.counts.posts)),
         likes: count(at(&paths.counts.likes)),
+        private: None,
     })
 }
 
@@ -315,7 +316,8 @@ pub fn from_html(platform: &str, html: &str) -> Option<ProfileDetails> {
             scraper::Selector::parse("script#__UNIVERSAL_DATA_FOR_REHYDRATION__").unwrap();
         let data: Value =
             serde_json::from_str(&document.select(&selector).next()?.inner_html()).ok()?;
-        let user = &data["__DEFAULT_SCOPE__"]["webapp.user-detail"]["userInfo"]["user"];
+        let info = &data["__DEFAULT_SCOPE__"]["webapp.user-detail"]["userInfo"];
+        let user = &info["user"];
         return finish(ProfileDetails {
             account_id: id(&user["id"]),
             display_name: string(&user["nickname"]),
@@ -326,6 +328,8 @@ pub fn from_html(platform: &str, html: &str) -> Option<ProfileDetails> {
                 .and_then(link)
                 .into_iter()
                 .collect(),
+            followers: count(&info["stats"]["followerCount"]),
+            private: user["privateAccount"].as_bool(),
             ..Default::default()
         });
     }
@@ -536,9 +540,10 @@ mod tests {
         assert_eq!(details.bio, None);
         let details = from_html(
             "TikTok",
-            r#"<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__">{"__DEFAULT_SCOPE__":{"webapp.user-detail":{"userInfo":{"user":{"id":"9","nickname":"Fix","signature":"Hello","bioLink":{"link":"example.org"}}}}}}</script>"#,
+            r#"<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__">{"__DEFAULT_SCOPE__":{"webapp.user-detail":{"userInfo":{"user":{"id":"9","nickname":"Fix","signature":"Hello","bioLink":{"link":"example.org"},"privateAccount":true},"stats":{"followerCount":12}}}}}</script>"#,
         )
         .unwrap();
+        assert_eq!((details.private, details.followers), (Some(true), Some(12)));
         assert_eq!(details.bio.as_deref(), Some("Hello"));
         assert_eq!(details.links.len(), 1);
         let anchors: String = (0..12)

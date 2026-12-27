@@ -1417,6 +1417,15 @@ pub fn found_links(details: &Value) -> Vec<(&str, Vec<&str>)> {
     pages
 }
 
+pub fn show_trust(ui: &mut egui::Ui, trust: Trust) {
+    let color = match trust {
+        Trust::Confirmed => super::good_color(ui),
+        Trust::Inferred => super::caution_color(ui),
+        Trust::Found => ui.visuals().weak_text_color(),
+    };
+    ui.colored_label(color, trust.label());
+}
+
 fn show_match(
     ui: &mut egui::Ui,
     row: &mut Value,
@@ -1449,11 +1458,7 @@ fn show_match(
             ui.ctx().copy_text(url.clone());
         }
     });
-    let color = match trust {
-        Trust::Confirmed => super::good_color(ui),
-        Trust::Found => ui.visuals().weak_text_color(),
-    };
-    ui.colored_label(color, trust.label());
+    show_trust(ui, trust);
     show_details(ui, details);
     if let Some((sign, clues)) = sign {
         ui.horizontal_wrapped(|ui| {

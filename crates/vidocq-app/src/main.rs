@@ -4,6 +4,7 @@ mod account_evidence;
 mod address;
 mod address_lookup;
 mod address_page;
+mod alts;
 mod app_log;
 mod association;
 mod benchmark;

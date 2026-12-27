@@ -97,7 +97,7 @@ pub fn title(site: Site, profile: &str, tagged: bool) -> String {
 }
 
 /// Whose posts are in a folder, and whom they name. It lies next to them.
-#[derive(Debug, Default, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 pub struct Manifest {
     pub platform: String,
     pub username: String,
@@ -151,6 +151,17 @@ impl Manifest {
         media::write(folder, media::MANIFEST, &text).map_err(|error| {
             format!("The posts are saved, but not whom they mention or who posted them. {error}")
         })
+    }
+
+    /// Who named whom, once for each post.
+    pub fn named(&self) -> Vec<(&str, &str)> {
+        let owner = self.username.as_str();
+        let written = self.mentions.iter().flat_map(|(post, names)| {
+            let author = self.posters.get(post).map_or(owner, String::as_str);
+            names.iter().map(move |name| (author, name.as_str()))
+        });
+        let tagged = self.posters.values().map(|poster| (poster.as_str(), owner));
+        written.chain(tagged).collect()
     }
 
     /// Every account with the number of posts that name it, the most named first.
@@ -956,6 +967,14 @@ mod tests {
                 .into()
         );
         assert_eq!(manifest.accounts(), [("zoe".to_owned(), 1)]);
+        assert_eq!(
+            manifest.named(),
+            [
+                ("fixture", "zoe"),
+                ("friend", "fixture"),
+                ("bea", "fixture")
+            ]
+        );
     }
 
     #[test]

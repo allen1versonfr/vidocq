@@ -41,6 +41,9 @@ pub struct ProfileDetails {
     pub posts: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub likes: Option<u64>,
+    /// None means that the site did not say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub private: Option<bool>,
 }
 
 /// A link and the page that shows it.

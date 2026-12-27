@@ -65,7 +65,10 @@ fn graph(rows: &[Value], members: &[Member]) -> Graph {
         .iter()
         .filter_map(|member| match member {
             Member::Account {
-                platform, username, ..
+                platform,
+                username,
+                lead: false,
+                ..
             } => Some(folded(&json!({"platform":platform,"username":username}))),
             _ => None,
         })
@@ -535,6 +538,7 @@ mod tests {
             username: username.into(),
             url: String::new(),
             engine: "native".into(),
+            lead: false,
         }
     }
 

@@ -159,7 +159,7 @@ fn mentions(row: &Value) -> Vec<(Option<&'static sites::Site>, String)> {
 }
 
 /// Account keys with the username folded, because links rarely keep its exact case.
-fn folded(value: &Value) -> (String, String) {
+pub fn folded(value: &Value) -> (String, String) {
     let (platform, username) = account_key(value);
     (platform, username.to_lowercase())
 }
@@ -354,6 +354,8 @@ fn page(url: &Url) -> Option<String> {
 pub enum Trust {
     #[default]
     Found,
+    /// Several things point to it, but no account links to it. Only for alt candidates.
+    Inferred,
     /// Another matched account links to it or names it.
     Confirmed,
 }
@@ -362,6 +364,7 @@ impl Trust {
     pub fn label(self) -> &'static str {
         match self {
             Self::Found => "Found by username",
+            Self::Inferred => "Inferred from what they have in common",
             Self::Confirmed => "Confirmed by a link from another account",
         }
     }
@@ -429,6 +432,12 @@ pub struct Ties {
 impl Ties {
     fn add(&mut self, from: usize, to: usize, reason: String) {
         self.pairs.entry((from, to)).or_default().insert(reason);
+    }
+
+    /// What the first has in common with the second.
+    pub fn between(&self, from: usize, to: usize) -> impl Iterator<Item = &str> {
+        let reasons = self.pairs.get(&(from, to));
+        reasons.into_iter().flatten().map(String::as_str)
     }
 
     pub fn clues(&self, row: usize) -> Vec<String> {
