@@ -7,6 +7,12 @@ With no mode, or an unknown one, the window opens.
 
 <profile> is the handle of a saved person. What is saved is under %LOCALAPPDATA%\Vidocq.
 
+Faces
+  In Person graph, pick a person and open Faces. Choose a folder of saved
+  pictures and click Scan pictures. Vidocq compares faces with the person's
+  profile pictures on this computer. The first scan downloads the models
+  and runtime. Click a match to open the file.
+
 Modes
   --help                  Print this page. No arguments.
   --reports <folder>      Open the window with this reports folder.

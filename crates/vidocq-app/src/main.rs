@@ -31,6 +31,7 @@ mod document_check;
 mod email_page;
 mod evaluation;
 mod export;
+mod face_match;
 mod fixture_feedback;
 mod fixture_runner;
 mod follow_history;

@@ -1,6 +1,5 @@
 //! The "Person graph" page: the accounts found for one person and what links them, as a
-//! picture, and whom they follow in common. Everything comes from what is saved; nothing is
-//! asked on the web here.
+//! picture, whom they follow in common and faces in saved pictures.
 
 use std::{collections::BTreeSet, f32::consts::TAU, sync::Arc};
 
@@ -10,10 +9,12 @@ use serde_json::{Value, json};
 
 use crate::{
     close_circle::{self, Circle},
+    face_match::{Faces, Profile},
     follows,
     history::{self, Person},
     investigation::account_key,
     leads::{self, Sign},
+    media,
     people::{self, Member},
     results, sites,
 };
@@ -252,6 +253,7 @@ enum Tab {
     #[default]
     Picture,
     Circle,
+    Faces,
 }
 
 /// Returns the username to search for, when one was clicked.
@@ -305,6 +307,7 @@ struct View {
     checked: String,
     graph: Graph,
     circle: Circle,
+    faces: Option<Faces>,
     tab: Tab,
     selected: Option<usize>,
     /// A big picture starts at its middle.
@@ -322,14 +325,52 @@ impl View {
         if graph.nodes.is_empty() {
             return Err(NO_ACCOUNTS.into());
         }
-        let circle = follows::root().map_or_else(Circle::default, |root| {
-            close_circle::find(&root, &accounts(&rows, &members))
+        let accounts = accounts(&rows, &members);
+        let circle = follows::root()
+            .map_or_else(Circle::default, |root| close_circle::find(&root, &accounts));
+        let faces = media::root().map(|root| {
+            let mut profiles = std::collections::BTreeMap::new();
+            for row in &rows {
+                let profile = &row["profile"];
+                if row["removed"] == true || !accounts.contains(&folded(profile)) {
+                    continue;
+                }
+                if let (Some(site), Some(name)) =
+                    (profile["platform"].as_str(), profile["username"].as_str())
+                {
+                    profiles.insert(
+                        media::folder(&root, site, name),
+                        profile["picture"]["small"].as_str().map(str::to_owned),
+                    );
+                }
+            }
+            for member in &members {
+                if let Member::Account {
+                    platform,
+                    username,
+                    lead: false,
+                    ..
+                } = member
+                {
+                    profiles
+                        .entry(media::folder(&root, platform, username))
+                        .or_default();
+                }
+            }
+            Faces::new(
+                profiles
+                    .into_iter()
+                    .map(|(folder, small)| Profile { folder, small })
+                    .collect(),
+                root,
+            )
         });
         Ok(Self {
             name: person.name.clone(),
             checked,
             graph,
             circle,
+            faces,
             tab: Tab::default(),
             selected: None,
             centered: false,
@@ -342,7 +383,16 @@ impl View {
             ui.selectable_value(&mut self.tab, Tab::Picture, "Picture");
             let label = format!("Close circle ({})", self.circle.shared.len());
             ui.selectable_value(&mut self.tab, Tab::Circle, label);
+            ui.selectable_value(&mut self.tab, Tab::Faces, "Faces");
         });
+        if self.tab == Tab::Faces {
+            if let Some(faces) = &mut self.faces {
+                faces.show(ui);
+            } else {
+                ui.label("Vidocq has no data folder on this computer.");
+            }
+            return None;
+        }
         if self.tab == Tab::Circle {
             return show_circle(ui, &self.circle);
         }
@@ -848,6 +898,10 @@ mod tests {
         history::set_person(&database, search, Some(person)).unwrap();
         page.poll(false);
         says(&mut page, "GitLab / two");
+        assert_eq!(click(&mut page, &ctx, &database, "Faces"), None);
+        if media::root().is_some() {
+            says(&mut page, "Scan pictures");
+        }
         assert_eq!(click(&mut page, &ctx, &database, "Close circle (0)"), None);
         says(&mut page, NO_LISTS);
         assert_eq!(click(&mut page, &ctx, &database, "Picture"), None);

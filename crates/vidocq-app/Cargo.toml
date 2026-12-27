@@ -1,6 +1,6 @@
 [package]
 name = "vidocq-app"
-version = "0.68.0"
+version = "0.69.0"
 edition = "2024"
 
 [[bin]]
@@ -8,6 +8,8 @@ name = "Vidocq"
 path = "src/main.rs"
 
 [dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-23"] }
+zip = { version = "4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
 rusqlite = { version = "0.34", features = ["bundled", "backup"] }
 serde = { version = "1", features = ["derive"] }
