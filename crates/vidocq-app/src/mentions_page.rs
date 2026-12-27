@@ -1,5 +1,5 @@
-//! The "Mentions" page: whom the saved posts of a profile tag or mention. Nothing is asked
-//! on the web here.
+//! The "Mentions" page: whom the saved posts of a profile tag or mention, and whom Instagram
+//! suggested next to it. Nothing is asked on the web here.
 
 use std::path::Path;
 
@@ -11,11 +11,13 @@ use super::{
 };
 
 const NOBODY: &str = "No tagged accounts were found in the saved posts.";
+const NONE_SUGGESTED: &str = "No suggested accounts were saved with these posts. Only Instagram shows them, and not on every profile. Save the posts again to look for them.";
 
 struct View {
     title: String,
-    /// With the number of posts that name each.
-    accounts: Vec<(String, usize)>,
+    /// Usernames, each with the line that is shown for it.
+    mentioned: Vec<(String, String)>,
+    suggested: Vec<(String, String)>,
 }
 
 #[derive(Default)]
@@ -23,6 +25,8 @@ pub struct MentionsPage {
     /// The folder that was chosen last.
     folder: String,
     view: Option<Result<View, String>>,
+    /// Whether the suggested accounts are on screen, instead of the mentioned ones.
+    show_suggested: bool,
 }
 
 impl MentionsPage {
@@ -33,7 +37,23 @@ impl MentionsPage {
                 .map_or(manifest.platform.as_str(), |site| site.name());
             View {
                 title: format!("Mentions of {site} / {}", manifest.username),
-                accounts: manifest.accounts(),
+                mentioned: manifest
+                    .accounts()
+                    .into_iter()
+                    .map(|(name, count)| {
+                        let posts = if count == 1 { "post" } else { "posts" };
+                        let line = format!("@{name} - {count} {posts}");
+                        (name, line)
+                    })
+                    .collect(),
+                suggested: manifest
+                    .suggested
+                    .into_iter()
+                    .map(|name| {
+                        let line = format!("@{name}");
+                        (name, line)
+                    })
+                    .collect(),
             }
         }));
     }
@@ -57,20 +77,42 @@ impl MentionsPage {
         };
         ui.add_space(8.0);
         ui.heading(&view.title);
-        if view.accounts.is_empty() {
-            ui.label(NOBODY);
+        ui.horizontal(|ui| {
+            for (suggested, label, accounts) in [
+                (false, "Mentioned", &view.mentioned),
+                (true, "Suggested for you", &view.suggested),
+            ] {
+                let label = format!("{label} ({})", accounts.len());
+                ui.selectable_value(&mut self.show_suggested, suggested, label);
+            }
+        });
+        let (accounts, nobody, about) = if self.show_suggested {
+            (
+                &view.suggested,
+                NONE_SUGGESTED,
+                "Accounts Instagram suggested on this profile. The choice can depend on the account you logged in with. Leads, not proof.",
+            )
+        } else {
+            (
+                &view.mentioned,
+                NOBODY,
+                "Accounts this profile tagged or mentioned in its posts. Leads, not proof.",
+            )
+        };
+        if accounts.is_empty() {
+            ui.label(nobody);
             return None;
         }
-        ui.label("Accounts this profile tagged or mentioned in its posts. Leads, not proof.");
+        ui.label(about);
         ui.weak("Click a name to search for it on other sites.");
         let mut clicked = None;
         let height = ui.text_style_height(&egui::TextStyle::Body);
         egui::ScrollArea::vertical()
+            .id_salt(("mentions_list", self.show_suggested))
             .auto_shrink([false, false])
-            .show_rows(ui, height, view.accounts.len(), |ui, rows| {
-                for (name, count) in &view.accounts[rows] {
-                    let posts = if *count == 1 { "post" } else { "posts" };
-                    if ui.link(format!("@{name} - {count} {posts}")).clicked() {
+            .show_rows(ui, height, accounts.len(), |ui, rows| {
+                for (name, line) in &accounts[rows] {
+                    if ui.link(line).clicked() {
                         clicked = Some(name.clone());
                     }
                 }
@@ -142,6 +184,30 @@ mod tests {
             clicked = clicked.or(draw(&mut page, &ctx, vec![event]).0);
         }
         assert_eq!(clicked.as_deref(), Some("zoe"));
+    }
+
+    #[test]
+    fn suggested_accounts_have_a_list_of_their_own() {
+        let root = tempfile::tempdir().unwrap();
+        let manifest = r#"{"platform": "instagram", "username": "fixture",
+            "mentions": {"a": ["friend"]}, "suggested": ["adam", "zoe"]}"#;
+        std::fs::write(root.path().join("manifest.json"), manifest).unwrap();
+        let ctx = egui::Context::default();
+        let mut page = MentionsPage::default();
+        page.open(root.path());
+        let mut texts = |suggested| {
+            page.show_suggested = suggested;
+            draw(&mut page, &ctx, Vec::new());
+            let (_, texts) = draw(&mut page, &ctx, Vec::new());
+            Vec::from_iter(texts.into_iter().map(|(text, _)| text))
+        };
+        let has = |texts: &[String], wanted: &str| texts.iter().any(|text| text == wanted);
+        let mentioned = texts(false);
+        assert!(has(&mentioned, "Mentioned (1)") && has(&mentioned, "Suggested for you (2)"));
+        assert!(has(&mentioned, "@friend - 1 post") && !has(&mentioned, "@zoe"));
+        let suggested = texts(true);
+        assert!(has(&suggested, "@adam") && has(&suggested, "@zoe"));
+        assert!(!has(&suggested, "@friend - 1 post"));
     }
 
     #[test]

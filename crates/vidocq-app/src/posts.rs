@@ -107,6 +107,9 @@ pub struct Manifest {
     /// Who made each post, by the post's ID. Only for posts of others that tag the profile.
     #[serde(default)]
     posters: Posters,
+    /// Whom Instagram shows under "Suggested for you" on the profile.
+    #[serde(default)]
+    pub suggested: BTreeSet<String>,
 }
 
 impl Manifest {
@@ -138,6 +141,7 @@ impl Manifest {
         profile: &str,
         mentions: Mentions,
         posters: Posters,
+        suggested: BTreeSet<String>,
         folder: &Path,
     ) -> Result<(), String> {
         let mut manifest = Self::load(folder).unwrap_or_default();
@@ -147,6 +151,7 @@ impl Manifest {
             manifest.mentions.entry(post).or_default().extend(names);
         }
         manifest.posters.extend(posters);
+        manifest.suggested.extend(suggested);
         let text = serde_json::to_vec_pretty(&manifest).map_err(|error| error.to_string())?;
         media::write(folder, media::MANIFEST, &text).map_err(|error| {
             format!("The posts are saved, but not whom they mention or who posted them. {error}")
@@ -187,6 +192,7 @@ struct Feed {
     /// Set to read posts of others that tag the profile, instead of its own.
     tagged: bool,
     posters: Posters,
+    suggested: BTreeSet<String>,
     private: bool,
     /// What the site said last about whether there are more posts.
     more: bool,
@@ -262,6 +268,45 @@ fn tiktok_names(post: &Value) -> Vec<&str> {
     written.chain(listed).collect()
 }
 
+/// The valid usernames in small letters, without the profile itself.
+fn others<'a>(
+    site: Site,
+    profile: &str,
+    names: impl IntoIterator<Item = &'a str>,
+) -> BTreeSet<String> {
+    let listed = sites::find(site.name()).expect("both sites are in the site list");
+    names
+        .into_iter()
+        .filter(|name| listed.valid(name) && !name.eq_ignore_ascii_case(profile))
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// The usernames in a "Suggested for you" list, in the newer or the older format.
+fn suggested_names(list: &Value) -> impl Iterator<Item = &str> {
+    let inside = |entry: &'_ Value, key: &str| entry[key].is_object();
+    items(list)
+        .chain(items(&list["users"]))
+        .chain(items(&list["edges"]))
+        .map(move |entry| {
+            if inside(entry, "node") {
+                &entry["node"]
+            } else {
+                entry
+            }
+        })
+        // Suggested posts come in lists of the same name, but they are not accounts.
+        .filter(|entry| entry["code"].is_null() && entry["shortcode"].is_null())
+        .map(move |entry| {
+            if inside(entry, "user") {
+                &entry["user"]
+            } else {
+                entry
+            }
+        })
+        .map(|user| text(user, "username"))
+}
+
 /// The JSON texts in one answer of the site. It may hold several, one after another.
 pub fn values(answer: &str) -> impl Iterator<Item = Value> {
     let answer = answer.trim_start();
@@ -285,12 +330,7 @@ impl Feed {
 
     /// Notes whom a post names, except the profile itself. Only for posts that were added.
     fn credit(&mut self, site: Site, profile: &str, id: &str, names: Vec<&str>) {
-        let listed = sites::find(site.name()).expect("both sites are in the site list");
-        let names: BTreeSet<_> = names
-            .into_iter()
-            .filter(|name| listed.valid(name) && !name.eq_ignore_ascii_case(profile))
-            .map(str::to_lowercase)
-            .collect();
+        let names = others(site, profile, names);
         if !names.is_empty() && self.seen.contains(id) {
             self.mentions
                 .entry(id.to_owned())
@@ -379,7 +419,16 @@ impl Feed {
         if ours && let Some(more) = value["page_info"]["has_next_page"].as_bool() {
             self.more = more;
         }
+        // Data about another account can come with that account's own suggestions.
+        let of_other = !text(value, "username").is_empty() && !is_profile(value);
         for (key, inner) in fields {
+            let suggests = key == "suggested"
+                || key == "edge_related_profiles"
+                || key.contains("discover__chaining");
+            if suggests && !of_other {
+                let names = others(Site::Instagram, profile, suggested_names(inner));
+                self.suggested.extend(names);
+            }
             let lists = if self.tagged {
                 ["usertags__", "user_to_photos_of_you"]
             } else {
@@ -624,6 +673,7 @@ fn collect(
     };
     let mentions = std::mem::take(&mut feed.mentions);
     let posters = std::mem::take(&mut feed.posters);
+    let suggested = std::mem::take(&mut feed.suggested);
     let files = feed.files();
     if files.is_empty() {
         return Ok(summary);
@@ -650,7 +700,7 @@ fn collect(
         &summary,
     )?;
     if summary.new + summary.already > 0 {
-        Manifest::save(site, profile, mentions, posters, folder)?;
+        Manifest::save(site, profile, mentions, posters, suggested, folder)?;
     }
     Ok(summary)
 }
@@ -795,6 +845,59 @@ mod tests {
     }
 
     #[test]
+    fn suggested_accounts_are_read_in_every_format() {
+        let suggested = |answer: Value| Vec::from_iter(feed(Site::Instagram, &answer).suggested);
+        let by = |name: &str| json!({"username": name, "full_name": "Somebody"});
+        assert_eq!(
+            suggested(json!({"data": {"xdt_api__v1__discover__chaining": {
+                "users": [by("Zoe"), by("adam"), by("zoe"), by("FIXTURE"), by("two words"), {}, 5]}}})),
+            ["adam", "zoe"]
+        );
+        assert_eq!(
+            suggested(json!({"data": {"user": {"username": "fixture",
+                "edge_related_profiles": {"edges": [{"node": by("older")}, {"node": null}]}}}})),
+            ["older"]
+        );
+        // The list can also hold posts, which don't suggest their owner.
+        assert_eq!(
+            suggested(
+                json!({"suggested": [by("plain"), {"user": by("inner")}, {"node": by("node")},
+                {"code": "ad", "display_url": "https://x/a", "user": by("stranger")},
+                {"node": {"shortcode": "old", "user": by("stranger")}}]})
+            ),
+            ["inner", "node", "plain"]
+        );
+        for nobody in [
+            json!({"user": {"username": "friend",
+                "edge_related_profiles": {"edges": [{"node": by("theirs")}]}}}),
+            json!({"suggested": null, "edge_related_profiles": "odd"}),
+            json!({"users": [by("unrelated")]}),
+        ] {
+            assert!(suggested(nobody.clone()).is_empty(), "{nobody}");
+        }
+    }
+
+    #[test]
+    fn suggested_accounts_are_kept_by_later_runs() {
+        let root = tempfile::tempdir().unwrap();
+        for name in ["zoe", "adam"] {
+            Manifest::save(
+                Site::Instagram,
+                "fixture",
+                Mentions::new(),
+                Posters::new(),
+                [name.to_owned()].into(),
+                root.path(),
+            )
+            .unwrap();
+        }
+        let manifest = Manifest::load(root.path()).unwrap();
+        assert_eq!(Vec::from_iter(&manifest.suggested), ["adam", "zoe"]);
+        // The site suggests them, the profile doesn't name them.
+        assert!(manifest.accounts().is_empty() && manifest.named().is_empty());
+    }
+
+    #[test]
     fn tiktok_captions_are_read() {
         let names = |caption: Value, extra: Value| {
             let answer = json!({"id": "1", "createTime": 1, "author": {"uniqueId": "fixture"},
@@ -834,6 +937,7 @@ mod tests {
                 "Fixture",
                 mentions,
                 Posters::new(),
+                BTreeSet::new(),
                 &folder,
             )
             .unwrap();
@@ -955,6 +1059,7 @@ mod tests {
                 "fixture",
                 Mentions::new(),
                 posters,
+                BTreeSet::new(),
                 root.path(),
             )
             .unwrap();
