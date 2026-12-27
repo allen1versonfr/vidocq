@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     clock, dialogs, media,
-    photos::{Highlights, Missed, Step, Summary, Unread},
+    photos::{self, Highlights, Missed, Step, Summary, Unread},
     picture,
     posts::{self, Site, text},
     web::Window,
@@ -651,10 +651,19 @@ impl Reader<'_> {
         let names = folder_names(&highlights);
         highlights.truncate(MOST);
         let mut done = Highlights::default();
-        match self.save_all(folder, &highlights, &names, &mut summary, &mut done) {
+        let result = self.save_all(folder, &highlights, &names, &mut summary, &mut done);
+        // Whatever ended the run, what was saved gets listed.
+        let listed = photos::write_highlight_index(
+            &posts::title(Site::Instagram, self.profile, false),
+            &format!("{}/{}/", self.base, self.profile),
+            folder,
+            &summary,
+        );
+        match result {
             Err(Trouble::Stop) => summary.stopped = true,
             result => result?,
         }
+        listed.map_err(Trouble::All)?;
         summary.highlights = Some(done);
         Ok(summary)
     }
@@ -1097,13 +1106,13 @@ mod tests {
         let stopped = run(&base, "fixture", &folder, 2).unwrap();
         assert!(stopped.stopped);
         assert_eq!((stopped.new, stopped.highlights.unwrap().read), (2, 1));
-        assert_eq!(files(&folder), ["Summer"]);
+        assert_eq!(files(&folder), ["All highlights.html", "Summer"]);
         assert_eq!(files(&folder.join("Summer")), ["01.png", "02.png"]);
 
         // Private, but the site shows the highlight to this user.
         let folder = root.path().join("Hidden");
         assert_eq!(run(&base, "hidden", &folder, 0).unwrap().new, 2);
-        assert_eq!(files(&folder), ["highlight-111"]);
+        assert_eq!(files(&folder), ["All highlights.html", "highlight-111"]);
     }
 
     #[test]
@@ -1114,7 +1123,7 @@ mod tests {
         let folder = root.path().join("Fixture");
         let first = run(&base, "fixture", &folder, 0).unwrap();
         assert_eq!((first.new, first.already), (4, 0), "{first:?}");
-        assert_eq!(files(&folder), ["Food", "Summer"]);
+        assert_eq!(files(&folder), ["All highlights.html", "Food", "Summer"]);
         assert_eq!(files(&folder.join("Summer")), ["01.png", "02.png"]);
         assert_eq!(files(&folder.join("Food")), ["01.png", "02.png"]);
         assert_eq!(first.missed.len(), 1);

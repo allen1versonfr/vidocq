@@ -5,7 +5,7 @@
 //! read when the site shows them to the user.
 
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -99,6 +99,30 @@ pub struct Follows {
     pub following_partial: bool,
     #[serde(default)]
     pub followers_partial: bool,
+    /// What the site's own list data says about accounts, by username. Only Instagram tells.
+    #[serde(default)]
+    pub flags: BTreeMap<String, Flags>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Flags {
+    pub private: bool,
+    pub verified: bool,
+}
+
+/// Notes the flags of the accounts in one answer of the site.
+fn flags(answer: &str, found: &mut BTreeMap<String, Flags>) {
+    for value in posts::values(answer) {
+        for user in value["users"].as_array().into_iter().flatten() {
+            if let (Some(name), Some(private), Some(verified)) = (
+                user["username"].as_str(),
+                user["is_private"].as_bool(),
+                user["is_verified"].as_bool(),
+            ) {
+                found.insert(name.to_lowercase(), Flags { private, verified });
+            }
+        }
+    }
 }
 
 impl Follows {
@@ -597,6 +621,7 @@ struct Reader<'a> {
     username: &'a str,
     /// The site says that the profile is private. The user may see it all the same.
     private: bool,
+    flags: BTreeMap<String, Flags>,
     cancel: &'a AtomicBool,
     tell: &'a dyn Fn(Step),
 }
@@ -636,6 +661,7 @@ impl Reader<'_> {
         for reply in self.window.heard()? {
             refused |= reply.code == 429;
             self.notice_private(&reply.text);
+            flags(&reply.text, &mut self.flags);
         }
         Ok(refused)
     }
@@ -781,6 +807,7 @@ fn fetch(
         site,
         username,
         private: false,
+        flags: BTreeMap::new(),
         cancel,
         tell,
     };
@@ -792,7 +819,9 @@ fn fetch(
     {
         return Err(why.into());
     }
-    finish(root, load(site, username, &collected), following, followers)
+    let mut follows = load(site, username, &collected);
+    follows.flags = reader.flags;
+    finish(root, follows, following, followers)
 }
 
 #[cfg(test)]
@@ -816,6 +845,21 @@ mod tests {
             followers: names(followers),
             ..Follows::default()
         }
+    }
+
+    #[test]
+    fn flags_are_read_from_the_data_of_a_list() {
+        let mut found = BTreeMap::new();
+        flags(
+            r#"{"users":[{"username":"Quiet","is_private":true,"is_verified":false},
+                {"username":"untold"}]}"#,
+            &mut found,
+        );
+        let quiet = Flags {
+            private: true,
+            verified: false,
+        };
+        assert_eq!(found, BTreeMap::from([("quiet".to_owned(), quiet)]));
     }
 
     fn of(total: usize) -> Reading {

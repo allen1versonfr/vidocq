@@ -681,6 +681,49 @@ pub fn write_index(
         .map_err(|error| format!("The files are saved, but not their list ({error})"))
 }
 
+/// The list of all highlight files, which lie in one folder for each highlight. It has its own
+/// name, because saved posts of the same profile share the folder.
+pub fn write_highlight_index(
+    title: &str,
+    page: &str,
+    folder: &Path,
+    summary: &Summary,
+) -> Result<(), String> {
+    if summary.new + summary.already == 0 {
+        return Ok(());
+    }
+    let list = || -> std::io::Result<()> {
+        let mut names = BTreeSet::new();
+        for album in std::fs::read_dir(folder)? {
+            let album = album?;
+            if !album.file_type()?.is_dir() {
+                continue;
+            }
+            let title = album.file_name().to_string_lossy().into_owned();
+            for file in std::fs::read_dir(album.path())? {
+                let name = file?.file_name().to_string_lossy().into_owned();
+                let numbered = name.split_once('.').is_some_and(|(stem, _)| {
+                    stem.parse::<usize>().is_ok() && existing(&album.path(), stem).is_some()
+                });
+                if numbered {
+                    names.insert(format!("{title}/{name}"));
+                }
+            }
+        }
+        let about = "Each folder is one highlight.";
+        write_list(
+            "All highlights.html",
+            &names,
+            title,
+            page,
+            about,
+            folder,
+            summary,
+        )
+    };
+    list().map_err(|error| format!("The files are saved, but not their list ({error})"))
+}
+
 fn index(
     title: &str,
     page: &str,
@@ -696,6 +739,26 @@ fn index(
             names.insert(name);
         }
     }
+    write_list(
+        "All photos.html",
+        &names,
+        title,
+        page,
+        about,
+        folder,
+        summary,
+    )
+}
+
+fn write_list(
+    file: &str,
+    names: &BTreeSet<String>,
+    title: &str,
+    page: &str,
+    about: &str,
+    folder: &Path,
+    summary: &Summary,
+) -> std::io::Result<()> {
     let mut out = format!(
         "<!doctype html><meta charset=\"utf-8\"><title>{0}</title><style>body{{font:16px sans-serif;\
          margin:24px}}figure{{display:inline-block;width:240px;margin:8px;vertical-align:top}}\
@@ -710,16 +773,18 @@ fn index(
     );
     for name in names.iter().rev() {
         let hash = format!("{:x}", Sha256::digest(std::fs::read(folder.join(name))?));
+        // In an address, these would end the name of the file.
+        let address = report::escape(&name.replace('%', "%25").replace('#', "%23"));
         let name = report::escape(name);
         let shown = if name.ends_with(".mp4") {
-            format!("<video controls preload=\"none\" src=\"{name}\"></video>")
+            format!("<video controls preload=\"none\" src=\"{address}\"></video>")
         } else {
-            format!("<a href=\"{name}\"><img loading=\"lazy\" src=\"{name}\"></a>")
+            format!("<a href=\"{address}\"><img loading=\"lazy\" src=\"{address}\"></a>")
         };
         out += &format!("<figure>{shown}<figcaption>{name}<br>{hash}</figcaption></figure>");
     }
     out += &not_saved(summary);
-    std::fs::write(folder.join("All photos.html"), out)
+    std::fs::write(folder.join(file), out)
 }
 
 /// What the last run could not save, with links to look at it on the site.
@@ -793,6 +858,24 @@ mod tests {
             "https://img.vsco.co/cdn-cgi/image/width=480/aws-us-west-2/a/1/c/vsco2.jpg"
             <img src="https://vsco.co/logo.png"> <img src="https://example.org/im.vsco.co.jpg">"#;
         assert_eq!(pattern.find_iter(page).count(), 2);
+    }
+
+    #[test]
+    fn highlight_files_are_listed_with_their_folders() {
+        let root = tempfile::tempdir().unwrap();
+        let album = root.path().join("Trip #1");
+        std::fs::create_dir(&album).unwrap();
+        std::fs::write(album.join("01.jpg"), b"photo").unwrap();
+        std::fs::write(album.join("notes.txt"), b"other").unwrap();
+        let summary = Summary {
+            new: 1,
+            stopped: true,
+            ..Summary::default()
+        };
+        write_highlight_index("Instagram - fixture", "page", root.path(), &summary).unwrap();
+        let list = std::fs::read_to_string(root.path().join("All highlights.html")).unwrap();
+        assert!(list.contains("1 files") && list.contains("src=\"Trip %231/01.jpg\""));
+        assert!(!list.contains("notes.txt"));
     }
 
     fn missed(date: Option<&str>) -> Missed {

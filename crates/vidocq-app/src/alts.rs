@@ -9,8 +9,8 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use crate::{
-    dialogs,
-    follows::{self, Follows},
+    dialogs, follow_history,
+    follows::{self, Flags, Follows, List},
     handle_ideas,
     history::{self, Person},
     job::Job,
@@ -25,13 +25,14 @@ use crate::{
 /// An account in a form that can be compared, see `leads::folded`.
 type Key = (String, String);
 
-/// The most points of each signal. Together they are 100.
+/// The most points of each signal. A score stops at 100.
 const LINKS: u32 = 30;
 const PICTURE: u32 = 25;
 const USERNAME: u32 = 20;
 const FOLLOWS: u32 = 10;
 const TAGS: u32 = 10;
 const PRIVATE: u32 = 5;
+const NEW_FOLLOW: u32 = 10;
 /// A private account with at most this many followers is a small one.
 const FEW_FOLLOWERS: u64 = 150;
 /// Words in so many usernames that sharing one means nothing.
@@ -63,7 +64,8 @@ pub struct Candidate {
 impl Candidate {
     /// From 0 to 100.
     pub fn score(&self) -> u32 {
-        self.signals.iter().map(|signal| signal.points).sum()
+        let points: u32 = self.signals.iter().map(|signal| signal.points).sum();
+        points.min(100)
     }
 
     fn breakdown(&self) -> String {
@@ -88,6 +90,69 @@ pub struct Evidence {
     pub follows: Vec<Follows>,
     pub pictures: Vec<Group>,
     pub posts: Vec<Manifest>,
+    pub new_follows: Vec<NewFollow>,
+}
+
+/// An account that a profile follows since the run before.
+pub struct NewFollow {
+    pub platform: String,
+    /// Who follows it.
+    pub owner: String,
+    pub username: String,
+    /// The newest run, UTC.
+    pub seen: String,
+    pub flags: Option<Flags>,
+}
+
+/// The newly followed accounts in the history of one profile.
+fn new_follows(lists: &Follows, history: &follow_history::History) -> Vec<NewFollow> {
+    let Some(diff) = history.diff(List::Following) else {
+        return Vec::new();
+    };
+    let followed = diff.followed.into_iter();
+    followed
+        .map(|username| NewFollow {
+            platform: lists.platform.clone(),
+            owner: lists.username.clone(),
+            flags: lists.flags.get(&username).copied(),
+            username,
+            seen: diff.to.clone(),
+        })
+        .collect()
+}
+
+/// How much a newly followed account looks like an alt, and why. A verified one never does,
+/// and one that nothing is known about neither.
+fn looks_new(new: &NewFollow, details: &Value) -> Found {
+    let mut found = Found::default();
+    if new.flags.is_some_and(|flags| flags.verified) {
+        return found;
+    }
+    let mut why = Vec::new();
+    let mut points = 0;
+    if details["private"] == true || new.flags.is_some_and(|flags| flags.private) {
+        points += 4;
+        why.push("private".to_owned());
+    }
+    if let Some(followers) = details["followers"].as_u64()
+        && followers <= FEW_FOLLOWERS
+    {
+        points += 4;
+        why.push(format!("has only {followers} followers"));
+    }
+    if new.flags.is_some() {
+        points += 2;
+        why.push("is not verified".to_owned());
+    }
+    if points > 0 {
+        let day = new.seen.get(..10).unwrap_or(&new.seen);
+        let (owner, why) = (&new.owner, why.join(", "));
+        found.add(
+            points,
+            format!("Newly followed by {owner} (seen {day}): {why}"),
+        );
+    }
+    found
 }
 
 fn row(platform: &str, username: &str) -> Value {
@@ -300,6 +365,16 @@ pub fn rank(evidence: &Evidence) -> Vec<Candidate> {
         }
     }
 
+    let mut newly = BTreeMap::<Key, &NewFollow>::new();
+    for new in &evidence.new_follows {
+        let to = key(&new.platform, &new.username);
+        if own.contains_key(&key(&new.platform, &new.owner)) && !own.contains_key(&to) {
+            pool.entry(to.clone())
+                .or_insert_with(|| row(&new.platform, &new.username));
+            newly.insert(to, new);
+        }
+    }
+
     // Who follows whom, and who names whom in how many posts, always with an own account in it.
     let mut follow = BTreeSet::<(Key, Key)>::new();
     let mut named = BTreeMap::<(Key, Key), usize>::new();
@@ -453,7 +528,11 @@ pub fn rank(evidence: &Evidence) -> Vec<Candidate> {
                 private.add(PRIVATE, format!("Private, with only {followers} followers"));
             }
 
-            if link.points + look.points + handle.points == 0 {
+            let new = newly
+                .get(own_key)
+                .map_or_else(Found::default, |new| looks_new(new, details));
+
+            if link.points + look.points + handle.points + new.points == 0 {
                 return None;
             }
             let signals: Vec<_> = [
@@ -463,6 +542,7 @@ pub fn rank(evidence: &Evidence) -> Vec<Candidate> {
                 follows.signal("Follows", FOLLOWS),
                 tags.signal("Tags and mentions", TAGS),
                 private.signal("Small and private", PRIVATE),
+                new.signal("Newly followed", NEW_FOLLOW),
             ]
             .into_iter()
             .flatten()
@@ -603,6 +683,12 @@ impl AltsPanel {
                     .iter()
                     .filter_map(|saved| follows::saved(&root, &saved.platform, &saved.username))
                     .collect();
+                for lists in &evidence.follows {
+                    // A damaged history gives no leads. The next follows run says what is wrong.
+                    let history = follow_history::load(&root, &lists.platform, &lists.username);
+                    let found = new_follows(lists, &history.unwrap_or_default());
+                    evidence.new_follows.extend(found);
+                }
             }
             evidence.pictures = media::root().map_or(Vec::new(), |root| media::matches(&root));
             Ok(rank(&evidence))
@@ -899,6 +985,45 @@ mod tests {
                 ("Instagram / pixelwanderer2", 22, Trust::Inferred),
                 ("Instagram / zoyakhan", 19, Trust::Inferred),
             ]
+        );
+    }
+
+    #[test]
+    fn newly_followed_small_or_private_accounts_are_ranked_leads() {
+        let root = tempfile::tempdir().unwrap();
+        let lists = |day: &str, following: &[&str]| Follows {
+            platform: "instagram".into(),
+            username: "fixture".into(),
+            fetched_at: format!("2026-01-{day}T00:00:00Z"),
+            following: following.iter().map(|name| (*name).to_owned()).collect(),
+            flags: [
+                ("hush", true, false),
+                ("plain", false, false),
+                ("star", true, true),
+            ]
+            .into_iter()
+            .map(|(name, private, verified)| (name.to_owned(), Flags { private, verified }))
+            .collect(),
+            ..Follows::default()
+        };
+        let first = lists("01", &["old"]);
+        let second = lists("02", &["old", "plain", "hush", "star", "tiny", "unknown"]);
+        let history = follow_history::record(root.path(), Some(&first), &second).unwrap();
+        let rows = vec![profile("instagram", "tiny", json!({"followers":3}))];
+        let mut evidence = evidence(vec![account("Instagram", "fixture")], rows);
+        evidence.new_follows = new_follows(&second, &history);
+        let found = rank(&evidence);
+        assert_eq!(
+            short(&found),
+            [
+                ("Instagram / hush", 6, Trust::Inferred),
+                ("Instagram / tiny", 4, Trust::Inferred),
+                ("Instagram / plain", 2, Trust::Inferred),
+            ]
+        );
+        assert_eq!(
+            found[0].signals[0].reasons,
+            ["Newly followed by fixture (seen 2026-01-02): private, is not verified"]
         );
     }
 
