@@ -34,7 +34,7 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 const PAUSE: Duration = Duration::from_secs(1);
 /// After this many failures in a row the archive is left alone.
 const MOST_FAILURES: usize = 3;
-const FOLDER: &str = "_old";
+pub const FOLDER: &str = "_old";
 const MANIFEST: &str = "manifest.json";
 
 /// An account whose old pictures are wanted.
@@ -129,21 +129,21 @@ fn file_stem(folder: &Path, time: &str) -> String {
 
 /// What is known about a saved picture. The list of them lies in the same folder.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-struct Entry {
-    file: String,
+pub struct Entry {
+    pub file: String,
     /// When the page was copied: year, month, day and time in UTC as fourteen digits.
-    snapshot_time: String,
-    snapshot_url: String,
+    pub snapshot_time: String,
+    pub snapshot_url: String,
     image_url: String,
     /// Where the archive had the picture. It can be from another day than the page.
     image_snapshot_url: String,
-    sha256: String,
+    pub sha256: String,
     /// The look fingerprint. Empty for a blank picture, which has none.
     look: String,
 }
 
 /// The saved pictures that are still there.
-fn entries(folder: &Path) -> Vec<Entry> {
+pub fn entries(folder: &Path) -> Vec<Entry> {
     let mut entries: Vec<Entry> = std::fs::read(folder.join(MANIFEST))
         .ok()
         .and_then(|text| serde_json::from_slice(&text).ok())

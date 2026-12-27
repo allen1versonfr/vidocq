@@ -11,6 +11,7 @@ use vidocq_core::normalize_username;
 use crate::{
     address_lookup, alts,
     changes::Change,
+    dossier,
     history::{self, Kind, Person},
     investigation,
     leads::{self, Lead},
@@ -546,6 +547,14 @@ impl PeoplePanel {
             return None;
         }
         ui.heading(&person.name);
+        if ui
+            .button("Export dossier")
+            .on_hover_text("Saves a report on this person as one web page, to give to a client.")
+            .clicked()
+            && let Some(message) = dossier::save(database, &person)
+        {
+            *status = message;
+        }
         let mut members = match members(&person) {
             Ok(members) => members,
             Err(problem) => {

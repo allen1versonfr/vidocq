@@ -146,15 +146,15 @@ pub fn wanted(rows: &[Value]) -> Vec<Wanted> {
 
 /// What is known about a saved picture. It lies next to it.
 #[derive(Debug, PartialEq, Deserialize, Serialize)]
-struct Manifest {
+pub struct Manifest {
     platform: String,
     username: String,
     profile_url: String,
-    image_url: String,
+    pub image_url: String,
     /// UTC.
-    fetched_at: String,
-    file: String,
-    sha256: String,
+    pub fetched_at: String,
+    pub file: String,
+    pub sha256: String,
     /// The look fingerprint. Empty for a blank picture, which has none.
     look: String,
 }
@@ -167,7 +167,7 @@ impl Manifest {
 }
 
 /// The manifest in this folder, if its picture is still there and unchanged.
-fn saved(folder: &Path) -> Option<Manifest> {
+pub fn saved(folder: &Path) -> Option<Manifest> {
     let text = std::fs::read(folder.join(MANIFEST)).ok()?;
     let manifest: Manifest = serde_json::from_slice(&text).ok()?;
     let bytes = std::fs::read(folder.join(&manifest.file)).ok()?;

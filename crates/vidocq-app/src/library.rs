@@ -31,7 +31,7 @@ pub struct LibraryPanel {
     restore: Option<std::path::PathBuf>,
 }
 
-fn section(database: &Connection, id: i64, title: &str) -> Result<report::Section, String> {
+pub fn section(database: &Connection, id: i64, title: &str) -> Result<report::Section, String> {
     let load = |id| results::saved(database, id);
     let place = history::place(database, id)
         .map_err(|error| error.to_string())?

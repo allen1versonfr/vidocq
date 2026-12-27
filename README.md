@@ -29,6 +29,7 @@ Each match shows what the profile says about itself, such as a picture, name, bi
 - **Followers, following, posts and likes** are shown and saved when the site gives these numbers. "Posts" also stands for videos, stories or, on GitHub, public repositories. **Search again and compare** says how they changed. When a profile had at least three posts and now has none, it also says "Content looks wiped". The posts may be deleted or only hidden. A number that is missing in one of the two searches is never called a change.
 - **Save proof** saves exactly what the site answered when the account was found. Vidocq keeps its SHA-256 fingerprint and refuses to save a copy that no longer matches it. The report lists the fingerprint too, so keep a report somewhere else if you may need to show later that nothing was changed.
 - **Save report** makes one web page with the matches, notes, times and failed checks. It loads nothing from the internet. **Save as…** writes spreadsheets or raw data; formula-like cells are escaped.
+- **Export dossier** on a person's page makes a client-ready web page: identity details, accounts, findings and saved pictures, with sources, times and Confirmed, Found or Inferred labels.
 
 Matches appear while the search is still running. If you stop it, finished checks are kept and the rest are listed as not checked.
 

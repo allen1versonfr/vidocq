@@ -28,6 +28,7 @@ mod dialogs;
 mod digest;
 mod directory;
 mod document_check;
+mod dossier;
 mod email_page;
 mod evaluation;
 mod export;

@@ -41,7 +41,7 @@ pub fn escape(value: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-fn anchor(url: &str) -> String {
+pub fn anchor(url: &str) -> String {
     let safe = escape(url);
     if url.starts_with("https://") || url.starts_with("http://") {
         format!("<a href=\"{safe}\" rel=\"noreferrer\">{safe}</a>")
