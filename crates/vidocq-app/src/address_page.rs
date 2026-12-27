@@ -11,7 +11,7 @@ use crate::{
     clock,
     history::{Kind, Lookup},
     lookup::{self, Card, Shared},
-    phone_lookup,
+    phone_lookup, pivots,
     search_box::Glance,
     sources::Listing,
     web::Hit,
@@ -413,6 +413,7 @@ impl AddressPage {
                 }
             });
         });
+        pivots::show(ui, pivots::address(&place));
         self.card.show_web(ui, database);
         if !busy {
             self.card.show_changes(ui);

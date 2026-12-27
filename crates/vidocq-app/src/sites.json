@@ -1201,5 +1201,295 @@
       404
     ],
     "body_limit_kb": 2048
+  },
+  {
+    "name": "Mastodon (mas.to)",
+    "known": "trumpet",
+    "request": "https://mas.to/api/v1/accounts/lookup?acct={}",
+    "profile": "https://mas.to/@{}",
+    "aliases": ["https://mas.to/users/{}"],
+    "username": "^[A-Za-z0-9_]([A-Za-z0-9_.-]*[A-Za-z0-9_])?$",
+    "missing_status": [404],
+    "identity": "/username",
+    "id": {"path": "/id", "format": "digits"},
+    "details": {"picture": "/avatar", "name": ["/display_name"], "bio": "/note", "html": true, "joined": "/created_at", "links": ["/fields/*/value"], "counts": {"followers": "/followers_count", "following": "/following_count", "posts": "/statuses_count"}}
+  },
+  {
+    "name": "Mastodon (mastodon.world)",
+    "known": "mwadmin",
+    "request": "https://mastodon.world/api/v1/accounts/lookup?acct={}",
+    "profile": "https://mastodon.world/@{}",
+    "aliases": ["https://mastodon.world/users/{}"],
+    "username": "^[A-Za-z0-9_]([A-Za-z0-9_.-]*[A-Za-z0-9_])?$",
+    "missing_status": [404],
+    "identity": "/username",
+    "id": {"path": "/id", "format": "digits"},
+    "details": {"picture": "/avatar", "name": ["/display_name"], "bio": "/note", "html": true, "joined": "/created_at", "links": ["/fields/*/value"], "counts": {"followers": "/followers_count", "following": "/following_count", "posts": "/statuses_count"}}
+  },
+  {
+    "name": "Mastodon (techhub.social)",
+    "known": "TechHubAdmin",
+    "request": "https://techhub.social/api/v1/accounts/lookup?acct={}",
+    "profile": "https://techhub.social/@{}",
+    "aliases": ["https://techhub.social/users/{}"],
+    "username": "^[A-Za-z0-9_]([A-Za-z0-9_.-]*[A-Za-z0-9_])?$",
+    "missing_status": [404],
+    "identity": "/username",
+    "id": {"path": "/id", "format": "digits"},
+    "details": {"picture": "/avatar", "name": ["/display_name"], "bio": "/note", "html": true, "joined": "/created_at", "links": ["/fields/*/value"], "counts": {"followers": "/followers_count", "following": "/following_count", "posts": "/statuses_count"}}
+  },
+  {
+    "name": "Mastodon (mastodon.art)",
+    "known": "Curator",
+    "request": "https://mastodon.art/api/v1/accounts/lookup?acct={}",
+    "profile": "https://mastodon.art/@{}",
+    "aliases": ["https://mastodon.art/users/{}"],
+    "username": "^[A-Za-z0-9_]([A-Za-z0-9_.-]*[A-Za-z0-9_])?$",
+    "missing_status": [404],
+    "identity": "/username",
+    "id": {"path": "/id", "format": "digits"},
+    "details": {"picture": "/avatar", "name": ["/display_name"], "bio": "/note", "html": true, "joined": "/created_at", "links": ["/fields/*/value"], "counts": {"followers": "/followers_count", "following": "/following_count", "posts": "/statuses_count"}}
+  },
+  {
+    "name": "Mastodon (mastodon.xyz)",
+    "known": "TheKinrar",
+    "request": "https://mastodon.xyz/api/v1/accounts/lookup?acct={}",
+    "profile": "https://mastodon.xyz/@{}",
+    "aliases": ["https://mastodon.xyz/users/{}"],
+    "username": "^[A-Za-z0-9_]([A-Za-z0-9_.-]*[A-Za-z0-9_])?$",
+    "missing_status": [404],
+    "identity": "/username",
+    "id": {"path": "/id", "format": "digits"},
+    "details": {"picture": "/avatar", "name": ["/display_name"], "bio": "/note", "html": true, "joined": "/created_at", "links": ["/fields/*/value"], "counts": {"followers": "/followers_count", "following": "/following_count", "posts": "/statuses_count"}}
+  },
+  {
+    "name": "Mastodon (ioc.exchange)",
+    "known": "jerry",
+    "request": "https://ioc.exchange/api/v1/accounts/lookup?acct={}",
+    "profile": "https://ioc.exchange/@{}",
+    "aliases": ["https://ioc.exchange/users/{}"],
+    "username": "^[A-Za-z0-9_]([A-Za-z0-9_.-]*[A-Za-z0-9_])?$",
+    "missing_status": [404],
+    "identity": "/username",
+    "id": {"path": "/id", "format": "digits"},
+    "details": {"picture": "/avatar", "name": ["/display_name"], "bio": "/note", "html": true, "joined": "/created_at", "links": ["/fields/*/value"], "counts": {"followers": "/followers_count", "following": "/following_count", "posts": "/statuses_count"}}
+  },
+  {
+    "name": "Mastodon (universeodon.com)",
+    "known": "wild1145",
+    "request": "https://universeodon.com/api/v1/accounts/lookup?acct={}",
+    "profile": "https://universeodon.com/@{}",
+    "aliases": ["https://universeodon.com/users/{}"],
+    "username": "^[A-Za-z0-9_]([A-Za-z0-9_.-]*[A-Za-z0-9_])?$",
+    "missing_status": [404],
+    "identity": "/username",
+    "id": {"path": "/id", "format": "digits"},
+    "details": {"picture": "/avatar", "name": ["/display_name"], "bio": "/note", "html": true, "joined": "/created_at", "links": ["/fields/*/value"], "counts": {"followers": "/followers_count", "following": "/following_count", "posts": "/statuses_count"}}
+  },
+  {
+    "name": "Mastodon (mastodon.gamedev.place)",
+    "known": "aras",
+    "request": "https://mastodon.gamedev.place/api/v1/accounts/lookup?acct={}",
+    "profile": "https://mastodon.gamedev.place/@{}",
+    "aliases": ["https://mastodon.gamedev.place/users/{}"],
+    "username": "^[A-Za-z0-9_]([A-Za-z0-9_.-]*[A-Za-z0-9_])?$",
+    "missing_status": [404],
+    "identity": "/username",
+    "id": {"path": "/id", "format": "digits"},
+    "details": {"picture": "/avatar", "name": ["/display_name"], "bio": "/note", "html": true, "joined": "/created_at", "links": ["/fields/*/value"], "counts": {"followers": "/followers_count", "following": "/following_count", "posts": "/statuses_count"}}
+  },
+  {
+    "name": "Lemmy (programming.dev)",
+    "known": "snowe",
+    "request": "https://programming.dev/api/v3/user?username={}",
+    "profile": "https://programming.dev/u/{}",
+    "username": "^[A-Za-z0-9_]+$",
+    "missing_status": [404],
+    "identity": "/person_view/person/name",
+    "id": {"path": "/person_view/person/id", "format": "number"},
+    "details": {"picture": "/person_view/person/avatar", "name": ["/person_view/person/display_name"], "bio": "/person_view/person/bio", "joined": "/person_view/person/published", "counts": {"posts": "/person_view/counts/post_count"}}
+  },
+  {
+    "name": "Lemmy (sh.itjust.works)",
+    "known": "TheDude",
+    "request": "https://sh.itjust.works/api/v3/user?username={}",
+    "profile": "https://sh.itjust.works/u/{}",
+    "username": "^[A-Za-z0-9_]+$",
+    "missing_status": [404],
+    "identity": "/person_view/person/name",
+    "id": {"path": "/person_view/person/id", "format": "number"},
+    "details": {"picture": "/person_view/person/avatar", "name": ["/person_view/person/display_name"], "bio": "/person_view/person/bio", "joined": "/person_view/person/published", "counts": {"posts": "/person_view/counts/post_count"}}
+  },
+  {
+    "name": "Lemmy (lemmy.ml)",
+    "known": "dessalines",
+    "request": "https://lemmy.ml/api/v3/user?username={}",
+    "profile": "https://lemmy.ml/u/{}",
+    "username": "^[A-Za-z0-9_]+$",
+    "missing_status": [404],
+    "identity": "/person_view/person/name",
+    "id": {"path": "/person_view/person/id", "format": "number"},
+    "details": {"picture": "/person_view/person/avatar", "name": ["/person_view/person/display_name"], "bio": "/person_view/person/bio", "joined": "/person_view/person/published", "counts": {"posts": "/person_view/counts/post_count"}}
+  },
+  {
+    "name": "Arch Wiki",
+    "known": "Allan",
+    "request": "https://wiki.archlinux.org/api.php?action=query&list=users&ususers={}&format=json",
+    "profile": "https://wiki.archlinux.org/title/User:{}",
+    "case_sensitive": true,
+    "single": "/query/users",
+    "rules": [{"when": [{"path": "/query/users/0/invalid", "exists": true}], "outcome": "unsupported_username"}, {"when": [{"path": "/query/users/0/missing", "exists": true}], "outcome": "not_found"}],
+    "identity": "/query/users/0/name",
+    "id": {"path": "/query/users/0/userid", "format": "number"}
+  },
+  {
+    "name": "Speedrun.com",
+    "known": "zfg",
+    "request": "https://www.speedrun.com/api/v1/users?lookup={}",
+    "profile": "https://www.speedrun.com/users/{}",
+    "rules": [{"when": [{"path": "/data", "empty": true}], "outcome": "not_found"}],
+    "single": "/data",
+    "identity": "/data/0/names/international",
+    "id": {"path": "/data/0/id", "format": "text"},
+    "details": {"joined": "/data/0/signup"}
+  },
+  {
+    "name": "WordPress.com",
+    "known": "matt",
+    "request": "https://public-api.wordpress.com/rest/v1.1/sites/{}.wordpress.com",
+    "profile": "https://{}.wordpress.com/",
+    "username": "^[A-Za-z0-9]+$",
+    "lowercase": true,
+    "missing_status": [404],
+    "id": {"path": "/ID", "format": "number"},
+    "details": {"name": ["/name"], "bio": "/description", "links": ["/URL"]}
+  },
+  {
+    "name": "TETR.IO",
+    "known": "osk",
+    "request": "https://ch.tetr.io/api/users/{}",
+    "profile": "https://ch.tetr.io/u/{}",
+    "lowercase": true,
+    "missing_status": [404],
+    "identity": "/data/username",
+    "id": {"path": "/data/_id", "format": "text"}
+  },
+  {
+    "name": "Nightbot",
+    "known": "night",
+    "request": "https://api.nightbot.tv/1/channels/t/{}",
+    "profile": "https://nightbot.tv/t/{}",
+    "missing_status": [404],
+    "identity": "/channel/name",
+    "id": {"path": "/channel/_id", "format": "text"},
+    "details": {"picture": "/channel/avatar", "name": ["/channel/displayName"]}
+  },
+  {
+    "name": "Pronouns.page",
+    "known": "andrea",
+    "request": "https://pronouns.page/api/profile/get/{}?version=2",
+    "profile": "https://pronouns.page/@{}",
+    "missing_status": [404],
+    "identity": "/username",
+    "id": {"path": "/id", "format": "text"},
+    "details": {"picture": "/avatar"}
+  },
+  {
+    "name": "Roblox",
+    "known": "builderman",
+    "request": "https://users.roblox.com/v1/usernames/users?name={}",
+    "profile": "https://www.roblox.com/users/profile?username={}",
+    "post": "{\"usernames\":[\"{}\"]}",
+    "username": "^[A-Za-z0-9_]{3,20}$",
+    "rules": [{"when": [{"path": "/data", "empty": true}], "outcome": "not_found"}],
+    "single": "/data",
+    "identity": "/data/0/name",
+    "id": {"path": "/data/0/id", "format": "number"},
+    "details": {"name": ["/data/0/displayName"]}
+  },
+  {
+    "name": "LeetCode",
+    "known": "lee215",
+    "request": "https://leetcode.com/graphql?username={}",
+    "profile": "https://leetcode.com/u/{}",
+    "post": "{\"query\":\"{matchedUser(username:\\\"{}\\\"){username}}\"}",
+    "rules": [{"when": [{"path": "/data/matchedUser", "empty": true}], "outcome": "not_found"}],
+    "identity": "/data/matchedUser/username"
+  },
+  {
+    "name": "WakaTime",
+    "known": "alan",
+    "request": "https://wakatime.com/api/v1/users/{}",
+    "profile": "https://wakatime.com/@{}",
+    "missing_status": [404],
+    "identity": "/data/username",
+    "id": {"path": "/data/id", "format": "text"},
+    "details": {"picture": "/data/photo", "name": ["/data/display_name"], "bio": "/data/bio", "joined": "/data/created_at", "links": ["/data/website"]}
+  },
+  {
+    "name": "Trello",
+    "known": "trello",
+    "request": "https://trello.com/1/Members/{}",
+    "profile": "https://trello.com/u/{}",
+    "lowercase": true,
+    "missing_status": [404],
+    "identity": "/username",
+    "id": {"path": "/id", "format": "text"},
+    "details": {"name": ["/fullName"], "bio": "/bio"}
+  },
+  {
+    "name": "Open Collective",
+    "known": "webpack",
+    "request": "https://opencollective.com/{}.json",
+    "profile": "https://opencollective.com/{}",
+    "missing_status": [404],
+    "identity": "/slug"
+  },
+  {
+    "name": "Modrinth",
+    "known": "jellysquid3",
+    "request": "https://api.modrinth.com/v2/user/{}",
+    "profile": "https://modrinth.com/user/{}",
+    "missing_status": [404],
+    "identity": "/username",
+    "id": {"path": "/id", "format": "text"},
+    "details": {"picture": "/avatar_url", "name": ["/name"], "bio": "/bio", "joined": "/created"}
+  },
+  {
+    "name": "Vimeo",
+    "known": "staff",
+    "request": "https://vimeo.com/api/v2/{}/info.json",
+    "profile": "https://vimeo.com/{}",
+    "missing_status": [404],
+    "id": {"path": "/id", "format": "number"},
+    "profile_url": "/profile_url",
+    "details": {"name": ["/display_name"], "bio": "/bio", "location": ["/location"], "links": ["/url"]}
+  },
+  {
+    "name": "Manifold",
+    "known": "Austin",
+    "request": "https://api.manifold.markets/v0/user/{}",
+    "profile": "https://manifold.markets/{}",
+    "missing_status": [404],
+    "identity": "/username",
+    "id": {"path": "/id", "format": "text"},
+    "details": {"picture": "/avatarUrl", "name": ["/name"], "bio": "/bio", "links": ["/website"]}
+  },
+  {
+    "name": "SourceForge",
+    "known": "john",
+    "request": "https://sourceforge.net/rest/u/{}/profile",
+    "profile": "https://sourceforge.net/u/{}/profile/",
+    "missing_status": [404],
+    "identity": "/username",
+    "details": {"name": ["/name"], "joined": "/joined"}
+  },
+  {
+    "name": "ListenBrainz",
+    "known": "rob",
+    "request": "https://api.listenbrainz.org/1/user/{}/listens?count=1",
+    "profile": "https://listenbrainz.org/user/{}/",
+    "missing_status": [404],
+    "identity": "/payload/user_id"
   }
 ]

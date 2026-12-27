@@ -67,6 +67,7 @@ mod photo_page;
 mod photos;
 mod picture;
 mod picture_matches_page;
+mod pivots;
 mod platforms;
 mod posts;
 mod posts_page;

@@ -458,7 +458,7 @@ impl Site {
 }
 
 /// Stands for the username in an address. Small letters, because host names lose their case.
-const PLACE: &str = "username";
+const PLACE: &str = "vidocqplace";
 
 fn address_key(url: &Url, with_query: bool) -> Option<String> {
     let host = url.host_str()?;

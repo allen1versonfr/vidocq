@@ -6,7 +6,7 @@ use eframe::egui;
 use reqwest::Url;
 
 use crate::{
-    handle_ideas, lookup,
+    handle_ideas, lookup, pivots,
     search_box::{self, Glance},
     seeds::{SEEDS, Seed},
     sites,
@@ -510,6 +510,9 @@ impl NamePage {
         let idea = show_ideas(ui, &self.name).map(Next::Search);
         let email = show_emails(ui, &self.name, &read_school(&self.school)).map(Next::Email);
         let venmo = show_venmo(ui, &self.name).map(Next::Search);
+        if let Ok(person) = Person::read(&self.name, "") {
+            pivots::show(ui, pivots::name(&person.name));
+        }
         let mut relative = None;
         let found = self
             .answer

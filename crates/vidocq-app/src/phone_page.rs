@@ -11,6 +11,7 @@ use crate::{
     lookup::{self, Card, Shared},
     phone::{self, Facts},
     phone_lookup::{self, Report},
+    pivots,
     search_box::Glance,
     sources::Listing,
 };
@@ -335,6 +336,7 @@ impl PhonePage {
                 }
             });
         });
+        pivots::show(ui, pivots::phone(&facts.number));
         self.card.show_web(ui, database);
         if !busy {
             self.card.show_changes(ui);
