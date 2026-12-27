@@ -18,7 +18,9 @@ use super::{
     INSTAGRAM, Item, LARGEST, MOST, PAUSE, PHOTO_PAUSE, Reader, Trouble, file_key, inside, item,
 };
 use crate::{
-    clock, follows, media, photos,
+    clock, follows,
+    location_trail::{Place, Stop},
+    media, photos,
     posts::{self, Site, text},
     sites,
     web::Window,
@@ -37,6 +39,9 @@ struct Seen {
     file: String,
     /// UTC.
     first_seen: String,
+    /// The location sticker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    place: Option<Place>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -61,6 +66,20 @@ impl State {
         }
         self.items.push(seen);
         new
+    }
+
+    /// Adds the sticker to an item saved before. False when there is nothing to add.
+    fn place(&mut self, id: &str, media: &str, place: &Place) -> bool {
+        let known = self.items.iter_mut().find(|seen| {
+            !id.is_empty() && seen.id == id || !media.is_empty() && seen.media == media
+        });
+        match known {
+            Some(seen) if seen.place.is_none() => {
+                seen.place = Some(place.clone());
+                true
+            }
+            _ => false,
+        }
     }
 
     /// A missing file is an empty state. A damaged one is an error, so nothing writes over it.
@@ -93,6 +112,23 @@ pub fn new_since(root: &Path, profile: &str, since: &str) -> Result<Option<Vec<S
         new.map(|(_, seen)| format!("{} {}", seen.kind, folder.join(&seen.file).display()))
             .collect(),
     ))
+}
+
+/// The location stickers of the saved stories and highlights. The day is the one in the
+/// file's name.
+pub fn places(root: &Path, profile: &str) -> Result<Vec<Stop>, String> {
+    let (parent, name) = follows::place(root, "stories", profile, "json");
+    let items = State::load(&parent.join(name))?.items;
+    Ok(items
+        .into_iter()
+        .filter_map(|seen| {
+            Some(Stop {
+                day: seen.file.get(..10).unwrap_or_default().to_owned(),
+                place: seen.place?,
+                from: seen.kind,
+            })
+        })
+        .collect())
 }
 
 fn file_name(date: &str, kind: &str, sha256: &str, ending: &str) -> String {
@@ -142,6 +178,11 @@ impl Check {
         for (position, item) in items.iter().enumerate() {
             let media = item.url.as_deref().map(file_key).unwrap_or_default();
             if self.state.knows(&item.id, media) {
+                if let Some(place) = &item.place
+                    && self.state.place(&item.id, media, place)
+                {
+                    self.write_state()?;
+                }
                 continue;
             }
             let place = format!("{link}#{}", position + 1);
@@ -193,15 +234,12 @@ impl Check {
             sha256,
             file: file.clone(),
             first_seen: now,
+            place: item.place.clone(),
         });
         if new {
             media::write(&self.folder, &file, bytes).map_err(Trouble::All)?;
         }
-        let state = serde_json::to_vec_pretty(&self.state)
-            .map_err(|error| Trouble::All(error.to_string()))?;
-        let parent = self.state_file.parent().unwrap_or(Path::new("."));
-        let name = self.state_file.file_name().unwrap_or_default();
-        media::write(parent, &name.to_string_lossy(), &state).map_err(Trouble::All)?;
+        self.write_state()?;
         if new {
             let path = self.folder.join(file);
             self.found
@@ -209,6 +247,14 @@ impl Check {
                 .push(format!("NEW {kind} {}", path.display()));
         }
         Ok(())
+    }
+
+    fn write_state(&self) -> Result<(), Trouble> {
+        let state = serde_json::to_vec_pretty(&self.state)
+            .map_err(|error| Trouble::All(error.to_string()))?;
+        let parent = self.state_file.parent().unwrap_or(Path::new("."));
+        let name = self.state_file.file_name().unwrap_or_default();
+        media::write(parent, &name.to_string_lossy(), &state).map_err(Trouble::All)
     }
 
     /// Stories first, because they are the ones that expire.
@@ -349,6 +395,26 @@ mod tests {
             file: file.into(),
             ..Seen::default()
         }
+    }
+
+    #[test]
+    fn a_sticker_is_added_once_to_an_item_saved_before() {
+        let mut state = State {
+            items: vec![Seen {
+                id: "1".into(),
+                file: "2026-02-01 story s.jpg".into(),
+                kind: "story".into(),
+                ..Seen::default()
+            }],
+        };
+        let place = Place {
+            name: "Pier".into(),
+            at: None,
+        };
+        assert!(!state.place("2", "", &place));
+        assert!(state.place("1", "", &place));
+        assert!(!state.place("1", "", &place));
+        assert_eq!(state.items[0].place, Some(place));
     }
 
     #[test]

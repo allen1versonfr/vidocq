@@ -76,7 +76,7 @@ const MORE: [Extra; 14] = [
     (
         Page::Mentions,
         "Mentions",
-        "Shows whom the saved posts of an Instagram or TikTok profile tag or mention.",
+        "Shows whom the saved posts of an Instagram or TikTok profile tag or mention, and where Instagram ones were posted from.",
     ),
     (
         Page::Clips,

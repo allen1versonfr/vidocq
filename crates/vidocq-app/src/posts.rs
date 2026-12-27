@@ -17,7 +17,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    clock, leads, media,
+    clock, leads,
+    location_trail::Place,
+    media,
     photos::{self, File, Step, Summary},
     sites,
     web::Window,
@@ -91,6 +93,9 @@ type Posters = BTreeMap<String, String>;
 /// The comments on each post of the profile, by the post's ID.
 type Comments = BTreeMap<String, Commented>;
 
+/// The geotags of the profile's posts and of the ones that tag it, by the post's ID.
+type Places = BTreeMap<String, Place>;
+
 /// What the site showed about the comments on one post. Their text is not kept.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 pub struct Commented {
@@ -138,6 +143,8 @@ pub struct Manifest {
     pub suggested: BTreeSet<String>,
     #[serde(default)]
     comments: Comments,
+    #[serde(default)]
+    pub places: Places,
 }
 
 impl Manifest {
@@ -164,6 +171,7 @@ impl Manifest {
     }
 
     /// Adds to what earlier runs found, because a run can end before the older posts.
+    #[allow(clippy::too_many_arguments)]
     fn save(
         site: Site,
         profile: &str,
@@ -171,6 +179,7 @@ impl Manifest {
         posters: Posters,
         suggested: BTreeSet<String>,
         comments: Comments,
+        places: Places,
         folder: &Path,
     ) -> Result<(), String> {
         let mut manifest = Self::load(folder).unwrap_or_default();
@@ -180,6 +189,7 @@ impl Manifest {
             manifest.mentions.entry(post).or_default().extend(names);
         }
         manifest.posters.extend(posters);
+        manifest.places.extend(places);
         manifest.suggested.extend(suggested);
         for (post, new) in comments {
             let kept = manifest.comments.entry(post).or_default();
@@ -192,6 +202,11 @@ impl Manifest {
         media::write(folder, media::MANIFEST, &text).map_err(|error| {
             format!("The posts are saved, but not whom they mention or who posted them. {error}")
         })
+    }
+
+    /// Who made a post that tags the profile. None for the profile's own.
+    pub fn poster(&self, post: &str) -> Option<&str> {
+        self.posters.get(post).map(String::as_str)
     }
 
     /// Who named whom, once for each post.
@@ -277,6 +292,7 @@ struct Feed {
     posters: Posters,
     suggested: BTreeSet<String>,
     comments: Comments,
+    places: Places,
     private: bool,
     /// What the site said last about whether there are more posts.
     more: bool,
@@ -528,6 +544,11 @@ impl Feed {
                 time.unwrap_or(0),
                 parts.into_iter().map(instagram_file).collect(),
             );
+            if self.seen.contains(id)
+                && let Some(place) = Place::read(value)
+            {
+                self.places.insert(id.to_owned(), place);
+            }
             if !self.tagged {
                 self.credit(Site::Instagram, profile, id, names);
                 self.comment(profile, id, instagram_comments(value));
@@ -799,6 +820,7 @@ fn collect(
     let posters = std::mem::take(&mut feed.posters);
     let suggested = std::mem::take(&mut feed.suggested);
     let comments = std::mem::take(&mut feed.comments);
+    let places = std::mem::take(&mut feed.places);
     let files = feed.files();
     if files.is_empty() {
         return Ok(summary);
@@ -826,7 +848,7 @@ fn collect(
     )?;
     if summary.new + summary.already > 0 {
         Manifest::save(
-            site, profile, mentions, posters, suggested, comments, folder,
+            site, profile, mentions, posters, suggested, comments, places, folder,
         )?;
     }
     Ok(summary)
@@ -1015,6 +1037,7 @@ mod tests {
                 Posters::new(),
                 [name.to_owned()].into(),
                 Comments::new(),
+                Places::new(),
                 root.path(),
             )
             .unwrap();
@@ -1067,6 +1090,7 @@ mod tests {
                 Posters::new(),
                 BTreeSet::new(),
                 Comments::new(),
+                Places::new(),
                 &folder,
             )
             .unwrap();
@@ -1190,6 +1214,7 @@ mod tests {
                 posters,
                 BTreeSet::new(),
                 Comments::new(),
+                Places::new(),
                 root.path(),
             )
             .unwrap();
@@ -1252,6 +1277,7 @@ mod tests {
                 Posters::new(),
                 BTreeSet::new(),
                 run,
+                Places::new(),
                 root.path(),
             )
             .unwrap();
@@ -1299,6 +1325,35 @@ mod tests {
             }
         );
         assert_eq!((ranked[0].named, ranked[0].tagged), (1, 2));
+    }
+
+    #[test]
+    fn geotags_are_kept_with_the_saved_posts() {
+        let post = |code: &str, owner: &str| {
+            json!({"code": code, "display_url": "https://x/a", "user": {"username": owner},
+                "location": {"name": "Pier", "lat": 1.0, "lng": 2.0}})
+        };
+        let answer = json!({"user_timeline": [post("a", "fixture")],
+            "suggested": [post("ad", "stranger")]});
+        let places = feed(Site::Instagram, &answer).places;
+        assert_eq!(Vec::from_iter(places.keys()), ["a"]);
+
+        let root = tempfile::tempdir().unwrap();
+        for run in [places, Places::new()] {
+            Manifest::save(
+                Site::Instagram,
+                "fixture",
+                Mentions::new(),
+                Posters::new(),
+                BTreeSet::new(),
+                Comments::new(),
+                run,
+                root.path(),
+            )
+            .unwrap();
+        }
+        let manifest = Manifest::load(root.path()).unwrap();
+        assert_eq!(manifest.places["a"].at, Some((1.0, 2.0)));
     }
 
     #[test]

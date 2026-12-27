@@ -1,17 +1,25 @@
 //! The "Mentions" page: whom the saved posts of a profile tag or mention, whom Instagram
 //! suggested next to it, and who shows up most in them. Nothing is asked on the web here.
 
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use eframe::egui;
 
 use super::{
-    dialogs, media,
+    dialogs, highlights,
+    location_trail::{self, Stop},
+    media,
     posts::{Engaged, Manifest, Site},
 };
 
 const NOBODY: &str = "No tagged accounts were found in the saved posts.";
 const NONE_SUGGESTED: &str = "No suggested accounts were saved with these posts. Only Instagram shows them, and not on every profile. Save the posts again to look for them.";
+const NO_PLACES: &str =
+    "No places were found. Only Instagram ones are read. Save the posts again to look for them.";
+const ABOUT_PLACES: &str = "Places on the saved posts and on the stories saved by --watch-stories, oldest first. Posts by others that tag the profile are marked. A tag says what somebody picked, not where the phone was, and the day is the day it was posted.";
 const NO_ENGAGEMENT: &str =
     "No other accounts were found in the saved posts. Save the posts again to look for comments.";
 
@@ -23,6 +31,10 @@ struct View {
     engaged: Vec<(String, String)>,
     /// What the ranking was made from.
     sources: Vec<String>,
+    /// Oldest first.
+    trail: Vec<Stop>,
+    /// Why some places are missing.
+    trail_problem: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -31,6 +43,7 @@ enum Tab {
     Mentioned,
     Suggested,
     Engagement,
+    Places,
 }
 
 /// The day of each saved post by its ID, from file names such as "2026-01-31 CODE 2.jpg".
@@ -46,6 +59,139 @@ fn days(folder: &Path, days: &mut HashMap<String, String>) {
             days.insert(id.to_owned(), day.to_owned());
         }
     }
+}
+
+/// The geotags in the chosen folder and its partner, and the stickers of saved stories.
+fn places(folder: &Path, chosen: &Manifest, data: Option<&Path>) -> (Vec<Stop>, Option<String>) {
+    let (partner, is_tagged) = partner(folder);
+    let mut stops = Vec::new();
+    let mut problem = None;
+    let mut add = |folder: &Path, manifest: &Manifest, tagged: bool| {
+        let mut days_of = HashMap::new();
+        days(folder, &mut days_of);
+        stops.extend(manifest.places.iter().map(|(post, place)| Stop {
+            day: days_of.get(post).cloned().unwrap_or_default(),
+            place: place.clone(),
+            from: match manifest.poster(post) {
+                Some(poster) if tagged => format!("post by @{poster}"),
+                _ => "post".into(),
+            },
+        }));
+    };
+    add(folder, chosen, is_tagged);
+    if partner.join(media::MANIFEST).exists() {
+        match Manifest::load(&partner) {
+            Ok(other) if other.platform == chosen.platform && other.username == chosen.username => {
+                add(&partner, &other, !is_tagged);
+            }
+            Ok(_) => {}
+            Err(why) => problem = Some(why),
+        }
+    }
+    if chosen.platform == "instagram"
+        && let Some(data) = data
+    {
+        match highlights::watch::places(data, &chosen.username) {
+            Ok(found) => stops.extend(found),
+            Err(why) => problem = Some(why),
+        }
+    }
+    (location_trail::trail(stops), problem)
+}
+
+/// "Instagram - name" and "Instagram - name tagged" lie next to each other. Returns the
+/// other one, and whether the chosen one is the tagged one.
+fn partner(folder: &Path) -> (PathBuf, bool) {
+    let name = folder.file_name().unwrap_or_default().to_string_lossy();
+    match name.strip_suffix(" tagged") {
+        Some(base) => (folder.with_file_name(base), true),
+        None => (folder.with_file_name(format!("{name} tagged")), false),
+    }
+}
+
+/// The places with coordinates, numbered as in the list and joined in that order.
+fn sketch(ui: &mut egui::Ui, trail: &[Stop]) {
+    let (numbers, at): (Vec<_>, Vec<_>) = trail
+        .iter()
+        .enumerate()
+        .filter_map(|(index, stop)| Some((index + 1, stop.place.at?)))
+        .unzip();
+    if at.is_empty() {
+        return;
+    }
+    let size = egui::vec2(ui.available_width().min(640.0), 260.0);
+    let (area, painter) = ui.allocate_painter(size, egui::Sense::hover());
+    let inside = area.rect.shrink(24.0);
+    let points: Vec<_> = location_trail::project(&at, inside.width(), inside.height())
+        .into_iter()
+        .map(|(x, y)| inside.min + egui::vec2(x, y))
+        .collect();
+    let line = egui::Stroke::new(1.0_f32, ui.visuals().weak_text_color());
+    painter.add(egui::Shape::line(points.clone(), line));
+    // One dot for places on top of each other, with all their numbers.
+    let mut dots: Vec<(egui::Pos2, Vec<String>)> = Vec::new();
+    for (&point, number) in points.iter().zip(numbers) {
+        match dots.iter_mut().find(|(dot, _)| dot.distance(point) < 12.0) {
+            Some((_, here)) => here.push(number.to_string()),
+            None => dots.push((point, vec![number.to_string()])),
+        }
+    }
+    for (point, mut here) in dots {
+        if here.len() > 3 {
+            here.splice(2..here.len() - 1, ["…".to_owned()]);
+        }
+        painter.circle_filled(point, 4.0, ui.visuals().hyperlink_color);
+        painter.text(
+            point + egui::vec2(6.0, -6.0),
+            egui::Align2::LEFT_BOTTOM,
+            here.join(", "),
+            egui::TextStyle::Small.resolve(ui.style()),
+            ui.visuals().text_color(),
+        );
+    }
+    ui.weak(
+        "A sketch from the coordinates, north up. It has no streets; the links open a real map.",
+    );
+}
+
+fn show_places(ui: &mut egui::Ui, view: &View) {
+    if let Some(problem) = &view.trail_problem {
+        ui.colored_label(ui.visuals().error_fg_color, problem);
+    }
+    if view.trail.is_empty() {
+        ui.label(NO_PLACES);
+        return;
+    }
+    ui.label(ABOUT_PLACES);
+    egui::ScrollArea::vertical()
+        .id_salt("location_trail")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            sketch(ui, &view.trail);
+            for (index, stop) in view.trail.iter().enumerate() {
+                let day = match stop.day.as_str() {
+                    "" => "Day unknown",
+                    day => day,
+                };
+                let line = format!(
+                    "{}. {day} - {} ({})",
+                    index + 1,
+                    stop.place.name,
+                    stop.from
+                );
+                match stop.place.at {
+                    Some((lat, lng)) => {
+                        ui.hyperlink_to(
+                            line,
+                            format!("https://www.openstreetmap.org/?mlat={lat}&mlon={lng}#map=15/{lat}/{lng}"),
+                        );
+                    }
+                    None => {
+                        ui.label(line);
+                    }
+                }
+            }
+        });
 }
 
 fn engaged_line(one: &Engaged) -> String {
@@ -70,14 +216,7 @@ fn engaged_line(one: &Engaged) -> String {
 /// The ranking of the chosen folder together with its partner: "Instagram - name" and
 /// "Instagram - name tagged" lie next to each other.
 fn engagement(folder: &Path, chosen: &Manifest) -> (Vec<(String, String)>, Vec<String>) {
-    let name = folder.file_name().unwrap_or_default().to_string_lossy();
-    let base = name.strip_suffix(" tagged").unwrap_or(&name);
-    let is_tagged = base.len() < name.len();
-    let partner = folder.with_file_name(if is_tagged {
-        base.to_owned()
-    } else {
-        format!("{name} tagged")
-    });
+    let (partner, is_tagged) = partner(folder);
     let kind = |tagged| {
         if tagged {
             "posts that tag the profile"
@@ -131,6 +270,8 @@ fn engagement(folder: &Path, chosen: &Manifest) -> (Vec<(String, String)>, Vec<S
 
 #[derive(Default)]
 pub struct MentionsPage {
+    /// Where the stories of --watch-stories are noted.
+    data: Option<PathBuf>,
     /// The folder that was chosen last.
     folder: String,
     view: Option<Result<View, String>>,
@@ -139,13 +280,24 @@ pub struct MentionsPage {
 }
 
 impl MentionsPage {
+    pub fn new(data: Option<PathBuf>) -> Self {
+        Self {
+            data,
+            ..Self::default()
+        }
+    }
+
     fn open(&mut self, folder: &Path) {
         self.folder = folder.to_string_lossy().into_owned();
+        let data = self.data.as_deref();
         self.view = Some(Manifest::load(folder).map(|manifest| {
             let site = Site::find(&manifest.platform)
                 .map_or(manifest.platform.as_str(), |site| site.name());
             let (engaged, sources) = engagement(folder, &manifest);
+            let (trail, trail_problem) = places(folder, &manifest, data);
             View {
+                trail,
+                trail_problem,
                 engaged,
                 sources,
                 title: format!("Mentions of {site} / {}", manifest.username),
@@ -198,7 +350,13 @@ impl MentionsPage {
                 let label = format!("{label} ({})", accounts.len());
                 ui.selectable_value(&mut self.tab, tab, label);
             }
+            let label = format!("Places ({})", view.trail.len());
+            ui.selectable_value(&mut self.tab, Tab::Places, label);
         });
+        if self.tab == Tab::Places {
+            show_places(ui, view);
+            return None;
+        }
         let (accounts, nobody, about) = match self.tab {
             Tab::Mentioned => (
                 &view.mentioned,
@@ -215,6 +373,7 @@ impl MentionsPage {
                 NO_ENGAGEMENT,
                 "Accounts that show up most in the saved posts: tagged, commenting, or tagging this profile. Likes are not saved. Leads, not proof.",
             ),
+            Tab::Places => return None,
         };
         if self.tab == Tab::Engagement {
             for source in &view.sources {
@@ -364,6 +523,62 @@ mod tests {
                 "@zoe - 2 posts (tagged or mentioned in 1, tagged this profile in 1), newest 2026-02-05"
             );
         }
+    }
+
+    #[test]
+    fn places_of_posts_tagged_posts_and_stories_make_one_trail() {
+        let root = tempfile::tempdir().unwrap();
+        let save = |folder: &str, file: &str, text: String| {
+            let folder = root.path().join(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join(file), text).unwrap();
+            folder
+        };
+        let manifest =
+            |rest: &str| format!(r#"{{"platform": "instagram", "username": "fixture", {rest}}}"#);
+        let own = save(
+            "Instagram - fixture",
+            "manifest.json",
+            manifest(r#""places": {"a": {"name": "Pier", "at": [1.0, 2.0]}}"#),
+        );
+        save("Instagram - fixture", "2026-03-01 a.jpg", String::new());
+        save(
+            "Instagram - fixture tagged",
+            "manifest.json",
+            manifest(r#""posters": {"t": "zoe"}, "places": {"t": {"name": "Park"}}"#),
+        );
+        save(
+            "Instagram - fixture tagged",
+            "2026-01-01 t.jpg",
+            String::new(),
+        );
+        save(
+            "stories",
+            "fixture.json",
+            r#"{"items": [{"kind": "story", "id": "1", "media": "m", "sha256": "s",
+                "file": "2026-02-01 story s.jpg", "first_seen": "2026-02-01T00:00:00Z",
+                "place": {"name": "Cafe", "at": [1.1, 2.1]}}]}"#
+                .into(),
+        );
+        let ctx = egui::Context::default();
+        let mut page = MentionsPage::new(Some(root.path().to_owned()));
+        page.open(&own);
+        page.tab = Tab::Places;
+        draw(&mut page, &ctx, Vec::new());
+        let (_, texts) = draw(&mut page, &ctx, Vec::new());
+        let lines: Vec<_> = texts
+            .iter()
+            .map(|(text, _)| text.as_str())
+            .filter(|text| text.contains(". 20"))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "1. 2026-01-01 - Park (post by @zoe)",
+                "2. 2026-02-01 - Cafe (story)",
+                "3. 2026-03-01 - Pier (post)",
+            ]
+        );
     }
 
     #[test]

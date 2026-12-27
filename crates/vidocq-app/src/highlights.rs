@@ -25,7 +25,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    clock, dialogs, media,
+    clock, dialogs,
+    location_trail::Place,
+    media,
     photos::{self, Highlights, Missed, Step, Summary, Unread},
     picture,
     posts::{self, Site, text},
@@ -63,7 +65,7 @@ struct Highlight {
 }
 
 /// One photo or video of a highlight.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Item {
     /// The site's number for it. Empty when it was only seen by clicking through.
     id: String,
@@ -72,6 +74,8 @@ struct Item {
     video: bool,
     /// Where the photo or video is. A video that was only clicked through has none.
     url: Option<String>,
+    /// The location sticker. Only known from the data of the page.
+    place: Option<Place>,
 }
 
 /// The number in "highlight:17900000000000000" or in the address of a highlight.
@@ -198,6 +202,7 @@ fn item(value: &Value) -> Item {
         date: time.map(clock::date),
         video,
         url: url.flatten(),
+        place: Place::read(value),
     }
 }
 
@@ -622,6 +627,7 @@ impl Reader<'_> {
                             date: None,
                             video: false,
                             url: Some(url),
+                            place: None,
                         });
                     }
                 }
@@ -632,6 +638,7 @@ impl Reader<'_> {
                     date: None,
                     video: true,
                     url: None,
+                    place: None,
                 });
             }
             if new {
@@ -913,6 +920,7 @@ pub(crate) mod tests {
             date: date.map(str::to_owned),
             video: false,
             url: url.map(str::to_owned),
+            place: None,
         };
         let day = Some("2023-11-14");
         assert_eq!(

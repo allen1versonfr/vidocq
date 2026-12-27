@@ -47,6 +47,7 @@ mod investigation;
 mod job;
 mod leads;
 mod library;
+mod location_trail;
 mod lookup;
 mod media;
 mod mentions_page;
@@ -658,7 +659,7 @@ impl App {
             friends: friends_page::FriendsPage::default(),
             person_graph: person_graph_page::PersonGraphPage::default(),
             broker_report: broker_report_page::BrokerReportPage::default(),
-            mentions: mentions_page::MentionsPage::default(),
+            mentions: mentions_page::MentionsPage::new(data.clone()),
             picture_matches: picture_matches_page::PictureMatchesPage::default(),
             watch: watch_page::WatchPage::new(data.clone()),
             clips: clips_page::ClipsPage::default(),

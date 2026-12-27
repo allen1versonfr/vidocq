@@ -10,7 +10,8 @@ With no mode, or an unknown one, the window opens.
 Modes
   --help                  Print this page. No arguments.
   --reports <folder>      Open the window with this reports folder.
-  --watch-stories <profile>  Check stories and highlights once, save what is new.
+  --watch-stories <profile>  Check stories and highlights once, save what is new
+                            and any location stickers (Mentions page, Places).
   --watch-churn <profile>    Check once for a changed handle, follow the new one.
   --watch-alts <profile>     Check what is saved once for new alt account leads.
   --digest <profile>         Make one summary of what is new, from what is saved.
