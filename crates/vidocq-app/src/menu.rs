@@ -66,7 +66,7 @@ const MORE: [Extra; 14] = [
     (
         Page::PersonGraph,
         "Person graph",
-        "Draws the accounts found for a saved person, with lines for what links them.",
+        "Draws the accounts found for a saved person, and lists whom they follow in common.",
     ),
     (
         Page::BrokerReport,

@@ -1,13 +1,16 @@
 //! The "Person graph" page: the accounts found for one person and what links them, as a
-//! picture. Everything comes from the saved search; nothing is asked on the web here.
+//! picture, and whom they follow in common. Everything comes from what is saved; nothing is
+//! asked on the web here.
 
-use std::{f32::consts::TAU, sync::Arc};
+use std::{collections::BTreeSet, f32::consts::TAU, sync::Arc};
 
 use eframe::egui;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use crate::{
+    close_circle::{self, Circle},
+    follows,
     history::{self, Person},
     investigation::account_key,
     leads::{self, Sign},
@@ -27,6 +30,11 @@ const NOT_CHECKED: &str =
     "This person has no checked search yet. Check them on the People page first.";
 const NO_ACCOUNTS: &str = "The last check of this person has no accounts to show.";
 const NO_LINKS: &str = "No links between these accounts yet.";
+const NO_LISTS: &str = "No follow lists are saved for these accounts. Save them on the Following & \
+                        followers page (Instagram and TikTok), for at least two accounts on the \
+                        same site.";
+const NONE_SHARED: &str = "Nobody is followed by two of these accounts. It takes saved lists of at \
+                           least two accounts on the same site.";
 
 struct Node {
     /// Such as "GitHub / name".
@@ -214,11 +222,90 @@ fn show_text(ui: &egui::Ui, painter: &egui::Painter, place: egui::Rect, text: Ar
     painter.galley(place.min, text, ui.visuals().text_color());
 }
 
+/// The found accounts and the saved ones, each once. Leads are not counted as theirs.
+fn accounts(rows: &[Value], members: &[Member]) -> BTreeSet<(String, String)> {
+    let (leads, saved): (Vec<_>, Vec<_>) = members
+        .iter()
+        .filter_map(|member| match member {
+            Member::Account {
+                platform,
+                username,
+                lead,
+                ..
+            } => Some((
+                *lead,
+                folded(&json!({"platform":platform,"username":username})),
+            )),
+            _ => None,
+        })
+        .partition(|(lead, _)| *lead);
+    rows.iter()
+        .filter(|row| row["removed"] != true)
+        .map(|row| folded(&row["profile"]))
+        .filter(|found| !leads.iter().any(|(_, lead)| lead == found))
+        .chain(saved.into_iter().map(|(_, account)| account))
+        .collect()
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Tab {
+    #[default]
+    Picture,
+    Circle,
+}
+
+/// Returns the username to search for, when one was clicked.
+fn show_circle(ui: &mut egui::Ui, circle: &Circle) -> Option<String> {
+    if circle.read.is_empty() {
+        ui.label(NO_LISTS);
+        return None;
+    }
+    ui.weak(format!("Lists read: {}", circle.read.join(", ")));
+    if circle.incomplete {
+        ui.colored_label(
+            crate::caution_color(ui),
+            "A list is incomplete, so some accounts may be missing or ranked too low.",
+        );
+    }
+    if circle.shared.is_empty() {
+        ui.label(NONE_SHARED);
+        return None;
+    }
+    ui.label(
+        "Accounts that two or more of these accounts follow, the most followed first. They may \
+         be close to this person. Leads, not proof.",
+    );
+    ui.weak("Click a name to search for it on other sites.");
+    let mut clicked = None;
+    let height = ui.text_style_height(&egui::TextStyle::Body);
+    egui::ScrollArea::both()
+        .id_salt("close_circle")
+        .auto_shrink([false, false])
+        .show_rows(ui, height, circle.shared.len(), |ui, rows| {
+            // One line each, as the rows must all have the same height.
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            for shared in &circle.shared[rows] {
+                let line = format!(
+                    "@{} - followed by {}: {}",
+                    shared.name,
+                    shared.followed_by.len(),
+                    shared.followed_by.join(", ")
+                );
+                if ui.link(line).clicked() {
+                    clicked = Some(shared.name.clone());
+                }
+            }
+        });
+    clicked
+}
+
 /// What is on screen about one person.
 struct View {
     name: String,
     checked: String,
     graph: Graph,
+    circle: Circle,
+    tab: Tab,
     selected: Option<usize>,
     /// A big picture starts at its middle.
     centered: bool,
@@ -235,10 +322,15 @@ impl View {
         if graph.nodes.is_empty() {
             return Err(NO_ACCOUNTS.into());
         }
+        let circle = follows::root().map_or_else(Circle::default, |root| {
+            close_circle::find(&root, &accounts(&rows, &members))
+        });
         Ok(Self {
             name: person.name.clone(),
             checked,
             graph,
+            circle,
+            tab: Tab::default(),
             selected: None,
             centered: false,
         })
@@ -246,6 +338,14 @@ impl View {
 
     fn show(&mut self, ui: &mut egui::Ui) -> Option<String> {
         ui.weak(format!("Accounts checked {}", self.checked));
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.tab, Tab::Picture, "Picture");
+            let label = format!("Close circle ({})", self.circle.shared.len());
+            ui.selectable_value(&mut self.tab, Tab::Circle, label);
+        });
+        if self.tab == Tab::Circle {
+            return show_circle(ui, &self.circle);
+        }
         if self.graph.edges.is_empty() {
             ui.label(NO_LINKS);
         }
@@ -640,6 +740,22 @@ mod tests {
     }
 
     #[test]
+    fn the_circle_counts_found_and_saved_accounts_but_no_leads() {
+        let mut rows = linked();
+        rows[0]["removed"] = json!(true);
+        let mut lead = member("Reddit", "alone");
+        if let Member::Account { lead, .. } = &mut lead {
+            *lead = true;
+        }
+        let members = [lead, member("Instagram", "Saved"), member("GitLab", "two")];
+        let found: Vec<_> = accounts(&rows, &members)
+            .into_iter()
+            .map(|(platform, username)| format!("{platform}/{username}"))
+            .collect();
+        assert_eq!(found, ["gitlab/two", "instagram/saved", "lichess/three"]);
+    }
+
+    #[test]
     fn no_accounts_give_an_empty_graph() {
         let graph = graph(&[], &[member("GitHub", "one")]);
         assert!(graph.nodes.is_empty() && graph.edges.is_empty() && graph.rings.is_empty());
@@ -732,6 +848,9 @@ mod tests {
         history::set_person(&database, search, Some(person)).unwrap();
         page.poll(false);
         says(&mut page, "GitLab / two");
+        assert_eq!(click(&mut page, &ctx, &database, "Close circle (0)"), None);
+        says(&mut page, NO_LISTS);
+        assert_eq!(click(&mut page, &ctx, &database, "Picture"), None);
         assert_eq!(click(&mut page, &ctx, &database, "GitLab / two"), None);
         says(&mut page, "Links to GitHub / one");
         assert_eq!(

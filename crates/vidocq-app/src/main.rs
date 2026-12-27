@@ -20,6 +20,7 @@ mod cleansweep_viewer;
 mod clips;
 mod clips_page;
 mod clock;
+mod close_circle;
 mod dashboard;
 mod decoders;
 mod diagnostics;
