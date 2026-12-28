@@ -1,18 +1,22 @@
 //! Asks Yandex Images which pages show a picture, and lists the pictures saved by Vidocq.
 //!
-//! Yandex gets only the address of the picture and opens it by itself. This is the page that
-//! any visitor sees, so it needs no key and no login.
+//! For an address, Yandex opens the picture by itself. A file from this computer is uploaded
+//! first. This is the page that any visitor sees, so it needs no key and no login.
 
 use std::{
     collections::{HashMap, HashSet},
     io::Read,
-    path::Path,
+    path::{Path, PathBuf},
     sync::mpsc,
     thread,
     time::Duration,
 };
 
-use reqwest::{Url, blocking::Client, redirect::Policy};
+use reqwest::{
+    Url,
+    blocking::{Client, Response, multipart},
+    redirect::Policy,
+};
 use scraper::{ElementRef, Html, Selector};
 use serde_json::Value;
 
@@ -20,7 +24,11 @@ use crate::{app_log, clips, media};
 
 const ADDRESS: &str = "https://yandex.com/images/search";
 /// The list was seen with this browser name. Other names were not tried.
-const BROWSER: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+pub const BROWSER: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+/// The form that answers with the number of the picture. "images-apphost/image-download" was
+/// tried: it rejects this form and gives no number.
+const UPLOAD: &str = "https://yandex.com/images/search?rpt=imageview&format=json&request=%7B%22blocks%22%3A%5B%7B%22block%22%3A%22b-page_type_search-by-image__link%22%7D%5D%7D";
+const LARGEST_FILE: u64 = 8 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// An answer with many pages takes about 450 KB.
 const LARGEST: u64 = 4 * 1024 * 1024;
@@ -205,15 +213,21 @@ fn client() -> Result<Client, String> {
         .map_err(|error| error.to_string())
 }
 
+fn unsent(error: reqwest::Error) -> &'static str {
+    if error.is_timeout() {
+        "Yandex took too long to answer"
+    } else {
+        "Yandex could not be reached"
+    }
+}
+
 /// Loads the answer page. Problems never hold the address, because they go to the log.
 fn fetch(address: &str) -> Result<String, String> {
-    let response = client()?.get(address).send().map_err(|error| {
-        if error.is_timeout() {
-            "Yandex took too long to answer"
-        } else {
-            "Yandex could not be reached"
-        }
-    })?;
+    body(client()?.get(address).send().map_err(unsent)?)
+}
+
+/// The text of an answer, unless Yandex refused or it is too large.
+fn body(response: Response) -> Result<String, String> {
     if is_captcha(response.url().path()) {
         return Err(CAPTCHA.into());
     }
@@ -233,6 +247,70 @@ fn fetch(address: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&page).into_owned())
 }
 
+/// The file as it is, if it is a picture that can be sent.
+pub fn picture(path: &Path) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(LARGEST_FILE + 1).read_to_end(&mut bytes))
+        .map_err(|_| "The file could not be read")?;
+    if bytes.len() as u64 > LARGEST_FILE {
+        return Err("The picture is larger than 8 MB".into());
+    }
+    use image::ImageFormat::{Gif, Jpeg, Png, WebP};
+    match image::guess_format(&bytes) {
+        Ok(Jpeg | Png | Gif | WebP) => Ok(bytes),
+        _ => Err("Choose a JPEG, PNG, GIF or WebP picture".into()),
+    }
+}
+
+/// The question about an uploaded picture, from what Yandex answered to the upload.
+fn uploaded(answer: &str) -> Result<String, String> {
+    let answer: Value = serde_json::from_str(answer).map_err(|_| {
+        if is_captcha(answer) {
+            CAPTCHA
+        } else {
+            UNREADABLE
+        }
+    })?;
+    let id = find(&answer, "cbirId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .ok_or(UNREADABLE)?;
+    Url::parse_with_params(ADDRESS, [("rpt", "imageview"), ("cbir_id", id)])
+        .map(Into::into)
+        .map_err(|error| error.to_string())
+}
+
+/// Sends the file to Yandex and returns the question about it.
+fn upload(path: &Path) -> Result<String, String> {
+    // The name of the file stays here.
+    let part = multipart::Part::bytes(picture(path)?).file_name("picture");
+    let form = multipart::Form::new().part("upfile", part);
+    let response = client()?
+        .post(UPLOAD)
+        .multipart(form)
+        .send()
+        .map_err(unsent)?;
+    uploaded(&body(response)?)
+}
+
+fn ask(address: Result<String, String>) -> Result<Vec<Sighting>, String> {
+    let result = address
+        .and_then(|address| fetch(&address))
+        .and_then(|html| read(&html));
+    // The log must not name the picture or the pages.
+    app_log::note(match &result {
+        Ok(sightings) => format!("Reverse image search: {} pages", sightings.len()),
+        Err(problem) => format!("Reverse image search ended: {problem}"),
+    });
+    result
+}
+
+/// Uploads the file and waits for the pages. For use away from the window.
+pub fn ask_file(path: &Path) -> Result<Vec<Sighting>, String> {
+    ask(upload(path))
+}
+
 /// Dropping it leaves the search alone. Its answer is then thrown away.
 pub struct Run {
     pub answer: mpsc::Receiver<Result<Vec<Sighting>, String>>,
@@ -240,15 +318,21 @@ pub struct Run {
 
 /// Asks in the background. `address` comes from `search_url`.
 pub fn start(address: String, repaint: impl Fn() + Send + 'static) -> Run {
+    background(move || Ok(address), repaint)
+}
+
+/// Like `start`, for a file on this computer.
+pub fn start_file(path: PathBuf, repaint: impl Fn() + Send + 'static) -> Run {
+    background(move || upload(&path), repaint)
+}
+
+fn background(
+    address: impl FnOnce() -> Result<String, String> + Send + 'static,
+    repaint: impl Fn() + Send + 'static,
+) -> Run {
     let (sender, answer) = mpsc::channel();
     thread::spawn(move || {
-        let result = fetch(&address).and_then(|html| read(&html));
-        // The log must not name the picture or the pages.
-        app_log::note(match &result {
-            Ok(sightings) => format!("Reverse image search: {} pages", sightings.len()),
-            Err(problem) => format!("Reverse image search ended: {problem}"),
-        });
-        let _ = sender.send(result);
+        let _ = sender.send(ask(address()));
         repaint();
     });
     Run { answer }
@@ -471,6 +555,51 @@ mod tests {
         // A page in the results may be about captchas.
         let html = item("How showcaptcha works", "https://example.org/showcaptcha");
         assert_eq!(read(&html).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn only_pictures_are_uploaded() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("a.jpg");
+        assert!(picture(&file).is_err());
+        std::fs::write(&file, "secret notes").unwrap();
+        assert!(picture(&file).is_err());
+        std::fs::write(&file, b"\x89PNG\r\n\x1a\nrest").unwrap();
+        assert!(picture(&file).is_ok());
+        std::fs::File::create(&file)
+            .unwrap()
+            .set_len(LARGEST_FILE + 1)
+            .unwrap();
+        assert_eq!(
+            picture(&file),
+            Err("The picture is larger than 8 MB".into())
+        );
+    }
+
+    #[test]
+    fn the_answer_to_an_upload_becomes_a_question() {
+        assert_eq!(
+            uploaded(r#"{"blocks":[{"params":{"cbirId":"12/a_b"}}]}"#).unwrap(),
+            "https://yandex.com/images/search?rpt=imageview&cbir_id=12%2Fa_b"
+        );
+        for answer in ["{}", r#"{"cbirId":""}"#, "<html>"] {
+            assert_eq!(uploaded(answer), Err(UNREADABLE.into()), "{answer}");
+        }
+        assert_eq!(uploaded("<a href=/showcaptcha>"), Err(CAPTCHA.into()));
+    }
+
+    #[test]
+    #[ignore = "uploads a public painting to the real Yandex"]
+    fn live_yandex_takes_an_uploaded_painting() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("painting.png");
+        // A drawn picture: only the upload and the reading of the answer are checked.
+        image::RgbImage::from_fn(200, 200, |x, y| image::Rgb([x as u8, y as u8, 90]))
+            .save(&file)
+            .unwrap();
+        let found = fetch(&upload(&file).unwrap()).and_then(|html| read(&html));
+        println!("{:?}", found.as_ref().map(Vec::len));
+        assert!(found.is_ok());
     }
 
     #[test]

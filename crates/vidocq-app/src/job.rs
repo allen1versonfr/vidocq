@@ -34,6 +34,11 @@ impl<T: Send + 'static> Job<T> {
         self.running = Some(receiver);
     }
 
+    /// Whether an answer is still to be taken in.
+    pub fn running(&self) -> bool {
+        self.running.is_some()
+    }
+
     pub fn fail(&mut self, problem: String) {
         self.running = None;
         self.answer = Some(Err(problem));

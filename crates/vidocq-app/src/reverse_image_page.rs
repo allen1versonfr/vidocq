@@ -1,10 +1,18 @@
 //! The "Reverse image search" page: lists the web pages that show a picture.
 
-use std::sync::mpsc;
+use std::{
+    path::PathBuf,
+    sync::{atomic::Ordering, mpsc},
+    time::Duration,
+};
 
 use eframe::egui;
 
 use super::{
+    dialogs,
+    face_match::{self, Embedding},
+    face_search::{self, FaceRun, Progress, Report},
+    job::Job,
     media,
     reverse_image::{self, Run, SavedPicture, Sighting},
 };
@@ -17,6 +25,13 @@ fn headline(count: usize) -> String {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Tab {
+    #[default]
+    Full,
+    Face,
+}
+
 #[derive(Default)]
 pub struct ReverseImagePage {
     input: String,
@@ -25,13 +40,29 @@ pub struct ReverseImagePage {
     asked: String,
     problem: String,
     sightings: Option<Vec<Sighting>>,
+    /// The second search, with only the face. Stays empty for an address.
+    face: Job<FaceRun>,
+    tab: Tab,
+    crawl: Job<Report>,
+    progress: Progress,
     /// Read again whenever the page is opened, because other pages save pictures.
     saved: Option<Vec<SavedPicture>>,
 }
 
 impl ReverseImagePage {
     pub fn busy(&self) -> bool {
-        self.run.is_some()
+        self.run.is_some() || self.face.running() || self.crawl.running()
+    }
+
+    /// Forgets the last search and everything that came after it.
+    fn clear(&mut self) {
+        self.progress.stopped.store(true, Ordering::Relaxed);
+        self.progress = Progress::default();
+        self.run = None;
+        self.face = Job::default();
+        self.crawl = Job::default();
+        self.tab = Tab::Full;
+        self.sightings = None;
     }
 
     fn start(&mut self, ctx: &egui::Context) {
@@ -43,7 +74,7 @@ impl ReverseImagePage {
                 return;
             }
         };
-        self.sightings = None;
+        self.clear();
         self.asked = self.input.trim().to_owned();
         let repaint = ctx.clone();
         self.run = Some(reverse_image::start(address, move || {
@@ -51,9 +82,27 @@ impl ReverseImagePage {
         }));
     }
 
+    fn start_file(&mut self, ctx: &egui::Context, path: PathBuf) {
+        self.problem.clear();
+        self.clear();
+        self.asked = path.display().to_string();
+        let picture = path.clone();
+        self.face
+            .start(ctx, move || face_search::search_face(&picture));
+        let repaint = ctx.clone();
+        self.run = Some(reverse_image::start_file(path, move || {
+            repaint.request_repaint();
+        }));
+    }
+
     /// Takes in the answer, also while another page is open.
     pub fn poll(&mut self, open: bool) {
         if !open {
+            self.saved = None;
+        }
+        self.face.busy();
+        // A look through the pages may have saved pictures.
+        if self.crawl.running() && !self.crawl.busy() {
             self.saved = None;
         }
         let Some(run) = &self.run else {
@@ -79,7 +128,7 @@ impl ReverseImagePage {
 
     fn contents(&mut self, ui: &mut egui::Ui) {
         ui.heading("Reverse image search");
-        ui.label("Paste the address of a picture on the web.");
+        ui.label("Paste the address of a picture on the web, or choose a file on this computer.");
         let ready = !self.busy();
         let field = ui.add_enabled(
             ready,
@@ -95,16 +144,22 @@ impl ReverseImagePage {
             if ui.add(button).clicked() || enter {
                 self.start(ui.ctx());
             }
-        } else {
+            if ui.button("Choose file…").clicked()
+                && let Some(path) = dialogs::photo()
+            {
+                self.start_file(ui.ctx(), path);
+            }
+        } else if !self.crawl.running() {
             self.show_progress(ui);
         }
         if !self.problem.is_empty() {
             ui.colored_label(ui.visuals().error_fg_color, &self.problem);
         }
-        self.show_sightings(ui);
+        self.show_results(ui);
+        self.show_matches(ui);
         self.show_saved(ui);
         ui.add_space(8.0);
-        ui.weak("The address is sent to Yandex, a Russian search engine, which opens the picture itself. No login is needed. Vidocq doesn't save the answer.");
+        ui.weak("Yandex, a Russian search engine, gets the address, or the whole file you choose, including details stored in it such as where it was taken. A face found in a chosen file is sent to Yandex too. No login is needed. Vidocq doesn't save the answer, only the pictures it finds with the same face.");
     }
 
     fn show_progress(&mut self, ui: &mut egui::Ui) {
@@ -115,15 +170,46 @@ impl ReverseImagePage {
             stop = ui.button("Stop").clicked();
         });
         if stop {
-            self.run = None;
+            self.clear();
             self.problem = "Stopped.".into();
         }
     }
 
-    fn show_sightings(&self, ui: &mut egui::Ui) {
-        let Some(sightings) = &self.sightings else {
-            return;
+    fn show_results(&mut self, ui: &mut egui::Ui) {
+        if self.face.running() || self.face.answer.is_some() {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.tab, Tab::Full, "Full picture");
+                ui.selectable_value(&mut self.tab, Tab::Face, "Face");
+            });
+        }
+        let sightings = match self.tab {
+            Tab::Full => self.sightings.as_ref(),
+            Tab::Face => match &self.face.answer {
+                Some(Ok(FaceRun {
+                    sightings: Ok(sightings),
+                    ..
+                })) => Some(sightings),
+                Some(Ok(FaceRun {
+                    sightings: Err(problem),
+                    ..
+                }))
+                | Some(Err(problem)) => {
+                    ui.weak(format!("{problem}."));
+                    None
+                }
+                None => {
+                    ui.weak("Looking for a face…");
+                    None
+                }
+            },
         };
+        if let Some(sightings) = sightings {
+            self.show_sightings(ui, sightings);
+        }
+    }
+
+    fn show_sightings(&self, ui: &mut egui::Ui, sightings: &[Sighting]) {
         ui.add_space(8.0);
         ui.strong(headline(sightings.len()));
         ui.add(egui::Label::new(egui::RichText::new(&self.asked).weak()).truncate());
@@ -155,9 +241,98 @@ impl ReverseImagePage {
         });
     }
 
+    /// The face of the chosen file and the pages that can be looked at for it.
+    fn to_visit(&self) -> Option<(Embedding, Vec<Sighting>)> {
+        let Some(Ok(face)) = &self.face.answer else {
+            return None;
+        };
+        let pages = face_search::pages(
+            face.sightings.as_deref().unwrap_or_default(),
+            self.sightings.as_deref().unwrap_or_default(),
+        );
+        (!pages.is_empty()).then_some((face.source, pages))
+    }
+
+    fn show_matches(&mut self, ui: &mut egui::Ui) {
+        if self.crawl.running() {
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spinner();
+                ui.label(self.progress.line.lock().unwrap().as_str());
+                // What was found so far is still shown.
+                if ui.button("Stop").clicked() {
+                    self.progress.stopped.store(true, Ordering::Relaxed);
+                }
+            });
+            ui.ctx().request_repaint_after(Duration::from_millis(150));
+            return;
+        }
+        if self.run.is_none()
+            && !self.face.running()
+            && let Some((source, pages)) = self.to_visit()
+        {
+            ui.add_space(8.0);
+            let button = format!(
+                "Look for this face on {} {}",
+                pages.len(),
+                if pages.len() == 1 { "page" } else { "pages" }
+            );
+            if ui.button(button).clicked() {
+                self.progress = Progress::default();
+                let progress = self.progress.clone();
+                self.crawl.start(ui.ctx(), move || {
+                    face_search::crawl(pages, source, &progress)
+                });
+                return;
+            }
+        }
+        let report = match &mut self.crawl.answer {
+            Some(Ok(report)) => report,
+            Some(Err(problem)) => {
+                ui.colored_label(ui.visuals().error_fg_color, format!("{problem}."));
+                return;
+            }
+            None => return,
+        };
+        ui.add_space(8.0);
+        ui.strong("Pictures with a similar face");
+        ui.label(format!(
+            "{} matches · {} pages looked at · {} couldn't be opened",
+            report.matches.len(),
+            report.visited,
+            report.unopened
+        ));
+        ui.weak("Similarity measures how alike the faces look. Check the pictures yourself.");
+        egui::ScrollArea::vertical()
+            .id_salt("matches")
+            .max_height(360.0)
+            .auto_shrink([false, true])
+            .show_rows(ui, 76., report.matches.len(), |ui, rows| {
+                for found in &mut report.matches[rows] {
+                    ui.horizontal(|ui| {
+                        let texture = found.texture.get_or_insert_with(|| {
+                            let preview = found.preview.clone();
+                            ui.ctx()
+                                .load_texture("found_face", preview, Default::default())
+                        });
+                        let image = egui::Image::new(&*texture).sense(egui::Sense::click());
+                        if ui.add_sized([72., 72.], image).clicked() {
+                            dialogs::show(&found.path);
+                        }
+                        ui.vertical(|ui| {
+                            ui.strong(face_match::label(found.score).unwrap_or_default());
+                            ui.hyperlink_to(&found.page.title, &found.page.page_url);
+                            ui.weak(&found.page.domain);
+                        });
+                    });
+                }
+            });
+    }
+
     fn show_saved(&mut self, ui: &mut egui::Ui) {
         ui.add_space(12.0);
         ui.strong("Or pick a picture saved by Vidocq");
+        let ready = !self.busy();
         let saved = self.saved.get_or_insert_with(|| {
             media::root().map_or_else(Vec::new, |root| reverse_image::saved(&root))
         });
@@ -165,7 +340,6 @@ impl ReverseImagePage {
             ui.weak("There are none yet. Save pictures in the results saves some.");
             return;
         }
-        let ready = self.run.is_none();
         let mut chosen = None;
         ui.group(|ui| {
             let height = ui.spacing().interact_size.y;
@@ -248,6 +422,36 @@ mod tests {
             assert!(drawn.contains(text), "{text}");
         }
         // Drawing must not start a search.
+        assert!(!page.busy());
+    }
+
+    #[test]
+    fn a_face_brings_tabs_and_a_look_through_the_pages() {
+        let ctx = egui::Context::default();
+        let sighting = Sighting {
+            title: "Fixture page".into(),
+            page_url: "https://example.org/page".into(),
+            domain: "example.org".into(),
+            thumbnail: None,
+        };
+        let mut page = ReverseImagePage {
+            saved: Some(Vec::new()),
+            ..ReverseImagePage::default()
+        };
+        page.face.answer = Some(Ok(FaceRun {
+            source: [0.; 512],
+            sightings: Ok(vec![sighting]),
+        }));
+        let mut drawn = String::new();
+        for _ in 0..2 {
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| page.show(ui));
+            });
+            drawn = format!("{:?}", output.shapes);
+        }
+        for text in ["Full picture", "Face", "Look for this face on 1 page"] {
+            assert!(drawn.contains(text), "{text}");
+        }
         assert!(!page.busy());
     }
 

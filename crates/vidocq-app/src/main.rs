@@ -33,6 +33,7 @@ mod email_page;
 mod evaluation;
 mod export;
 mod face_match;
+mod face_search;
 mod fixture_feedback;
 mod fixture_runner;
 mod follow_history;

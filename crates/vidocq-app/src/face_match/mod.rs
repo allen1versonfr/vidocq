@@ -17,9 +17,9 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
-type Embedding = [f32; 512];
+pub type Embedding = [f32; 512];
 
-fn similarity(a: &Embedding, b: &Embedding) -> f32 {
+pub fn similarity(a: &Embedding, b: &Embedding) -> f32 {
     let dot = |a: &Embedding, b: &Embedding| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
     let length = (dot(a, a) * dot(b, b)).sqrt();
     if length > 0. && length.is_finite() {
@@ -29,7 +29,7 @@ fn similarity(a: &Embedding, b: &Embedding) -> f32 {
     }
 }
 
-fn label(score: f32) -> Option<&'static str> {
+pub fn label(score: f32) -> Option<&'static str> {
     if score >= 0.45 {
         Some("Likely match")
     } else if score >= 0.35 {
@@ -179,6 +179,11 @@ impl Detector {
     /// Left, top, right and bottom of each face.
     pub fn faces(&mut self, image: &RgbImage) -> Option<Vec<[f32; 4]>> {
         self.0.boxes(image)
+    }
+
+    /// What each face looks like, in the order of `faces`.
+    pub fn embeddings(&mut self, image: &RgbImage) -> Option<Vec<Embedding>> {
+        self.0.embeddings(image, &Progress::default()).ok()
     }
 }
 
