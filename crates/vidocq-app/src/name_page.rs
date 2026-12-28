@@ -1,6 +1,6 @@
 //! The "Real name" page: public profiles and pages that may belong to a person.
 
-use std::{collections::HashSet, sync::mpsc::TryRecvError};
+use std::{cmp::Reverse, collections::HashSet, sync::mpsc::TryRecvError};
 
 use eframe::egui;
 use reqwest::Url;
@@ -9,7 +9,7 @@ use crate::{
     handle_ideas, lookup, pivots,
     search_box::{self, Glance},
     seeds::{SEEDS, Seed},
-    sites,
+    sites, variants,
     web::{self, Hit},
     website_page,
 };
@@ -190,7 +190,7 @@ pub fn listed(text: &str) -> Vec<String> {
 /// Other names that people-finder pages show next to words such as "Related to".
 /// A place such as "New York" in such a list is shown too: many places are also names of people.
 fn related(texts: &[&str], own_name: &str) -> Vec<String> {
-    let own = Person::read(own_name, "").ok();
+    let own = Person::read(own_name, "", "", "").ok();
     let mut seen = HashSet::new();
     let mut names = Vec::new();
     for text in texts {
@@ -218,19 +218,30 @@ fn related(texts: &[&str], own_name: &str) -> Vec<String> {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Person {
     name: String,
-    /// A city, job or school.
-    detail: String,
+    city: String,
+    job: String,
+    /// The name of a school, when it was not given as a website.
+    school_name: String,
     /// The domain of a school's website, or empty.
     school: String,
+    /// The username the search started from, or empty.
+    handle: String,
 }
 
 impl Person {
-    fn read(name: &str, detail: &str) -> Result<Self, String> {
+    fn read(name: &str, city: &str, job: &str, school: &str) -> Result<Self, String> {
         let tidy = |text: &str| {
             let text = text.replace('"', " ");
             text.split_whitespace().collect::<Vec<_>>().join(" ")
         };
-        let (name, detail) = (tidy(name), tidy(detail));
+        let domain = read_school(school);
+        let school_name = if domain.is_empty() {
+            tidy(school)
+        } else {
+            String::new()
+        };
+        let (name, city, job) = (tidy(name), tidy(city), tidy(job));
+        let longest = [&name, &city, &job, &school_name].map(|text| text.len());
         Err(if name.is_empty() {
             "Type a name first."
         } else if name.contains('@') {
@@ -239,26 +250,45 @@ impl Person {
             "Names have no numbers in them. For a username, use the Search page."
         } else if words(&name).len() < 2 {
             "Type the first and the last name. For a username, use the Search page."
-        } else if name.len() > 100 || detail.len() > 100 {
-            "That's too long. Type one name, and one thing you know about the person."
+        } else if longest.into_iter().any(|length| length > 100) {
+            "That's too long. Keep each box short."
         } else {
             return Ok(Self {
                 name,
-                detail,
-                school: String::new(),
+                city,
+                job,
+                school_name,
+                school: domain,
+                handle: String::new(),
             });
         }
         .into())
     }
 
+    /// The city, job and school name that were filled in.
+    fn details(&self) -> impl Iterator<Item = &str> {
+        [&self.city, &self.job, &self.school_name]
+            .into_iter()
+            .map(String::as_str)
+            .filter(|detail| !detail.is_empty())
+    }
+
     fn queries(&self) -> Vec<String> {
-        let plain = format!("\"{}\" {}", self.name, self.detail);
-        let plain = plain.trim_end();
-        let sites = PROFILE_SITES.map(|site| format!("site:{site}"));
-        let mut queries = vec![
-            plain.to_owned(),
-            format!("{plain} ({})", sites.join(" OR ")),
-        ];
+        let quoted = format!("\"{}\"", self.name);
+        let mut plain: Vec<_> = self
+            .details()
+            .map(|detail| format!("{quoted} {detail}"))
+            .collect();
+        if plain.is_empty() {
+            plain.push(quoted);
+        }
+        let sites = PROFILE_SITES
+            .map(|site| format!("site:{site}"))
+            .join(" OR ");
+        let mut queries: Vec<_> = plain
+            .into_iter()
+            .flat_map(|plain| [plain.clone(), format!("{plain} ({sites})")])
+            .collect();
         if !self.school.is_empty() {
             let (name, school) = (&self.name, &self.school);
             let more = [
@@ -289,10 +319,31 @@ impl Person {
                     .any(|part| part[0] == name[0] && part[2] == name[1]))
     }
 
-    fn detail_in(&self, text: &str) -> bool {
+    /// The city, job and school name that the text has, each on its own.
+    fn details_in(&self, text: &str) -> Vec<String> {
         let text = words(text);
-        let detail = words(&self.detail);
-        !detail.is_empty() && detail.iter().all(|word| text.contains(word))
+        self.details()
+            .filter(|detail| {
+                let detail = words(detail);
+                !detail.is_empty() && detail.iter().all(|word| text.contains(word))
+            })
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Whether the text has the handle, or a part of it that says more than the name does.
+    fn handle_in(&self, text: &str) -> bool {
+        let (name, text) = (words(&self.name), words(text));
+        // Short parts and numbers, such as "x" or "92", are on too many pages.
+        let telling = |part: &String| {
+            part.len() >= 3 && part.chars().any(char::is_alphabetic) && !name.contains(part)
+        };
+        let whole = words(&self.handle);
+        (whole.iter().any(telling) && text.windows(whole.len()).any(|part| part == whole))
+            || variants::tokens(&self.handle)
+                .iter()
+                .map(|token| token.to_lowercase())
+                .any(|token| telling(&token) && text.contains(&token))
     }
 }
 
@@ -302,7 +353,9 @@ struct Match {
     account: Option<(String, String)>,
     /// A site that lists people with their address, age and family.
     finder: bool,
-    detail: bool,
+    /// The city, job and school name that the page has.
+    details: Vec<String>,
+    handle: bool,
 }
 
 #[derive(Default)]
@@ -336,14 +389,17 @@ impl Answer {
                     finder: web::is_people_finder(&hit.url),
                     hit,
                     account,
-                    detail: self.person.detail_in(&text),
+                    details: self.person.details_in(&text),
+                    handle: self.person.handle_in(&text),
                 });
             } else {
                 self.others.push(hit);
             }
         }
-        // Those with the city or job first. Otherwise the order of the search stays.
-        self.matches.sort_by_key(|found| !found.detail);
+        // Those with more of the city, job and school first, then those with the handle.
+        // Otherwise the order of the search stays.
+        self.matches
+            .sort_by_key(|found| (Reverse(found.details.len()), !found.handle));
     }
 }
 
@@ -360,8 +416,11 @@ pub enum Next {
 #[derive(Default)]
 pub struct NamePage {
     name: String,
-    detail: String,
+    city: String,
+    job: String,
     school: String,
+    /// The well-known person who was clicked, for their username.
+    seed: Option<&'static Seed>,
     problem: String,
     search: Option<web::Search>,
     needs_person: bool,
@@ -373,9 +432,8 @@ impl NamePage {
         self.problem.clear();
         self.answer = None;
         self.needs_person = false;
-        match Person::read(&self.name, &self.detail) {
-            Ok(mut person) => {
-                person.school = read_school(&self.school);
+        match self.person() {
+            Ok(person) => {
                 let repaint = ctx.clone();
                 let queries = person.queries();
                 self.search = Some(web::start(web::questions(&queries), move || {
@@ -390,20 +448,34 @@ impl NamePage {
         }
     }
 
+    /// The person in the boxes.
+    fn person(&self) -> Result<Person, String> {
+        let mut person = Person::read(&self.name, &self.city, &self.job, &self.school)?;
+        // The username is only theirs while the name is.
+        if let Some(seed) = self.seed.filter(|seed| seed.name == person.name) {
+            person.handle = seed.handle.into();
+        }
+        Ok(person)
+    }
+
     /// Looks up a name that was typed into the search box, such as "Jane Doe, Boston".
     pub fn open(&mut self, ctx: &egui::Context, text: &str) {
         let (name, detail) = search_box::split_person(text);
-        (self.name, self.detail) = (name.to_owned(), detail.to_owned());
-        // It was typed for somebody else.
+        (self.name, self.city) = (name.to_owned(), detail.to_owned());
+        // They were typed for somebody else.
+        self.job.clear();
         self.school.clear();
+        self.seed = None;
         self.start(ctx);
     }
 
     /// Starts over with a well-known person. Nothing is searched yet.
-    fn fill(&mut self, seed: &Seed) {
+    fn fill(&mut self, seed: &'static Seed) {
         self.name = seed.name.into();
+        self.seed = Some(seed);
         // They were typed for somebody else.
-        self.detail.clear();
+        self.city.clear();
+        self.job.clear();
         self.school.clear();
         self.problem.clear();
     }
@@ -465,15 +537,18 @@ impl NamePage {
 
     fn contents(&mut self, ui: &mut egui::Ui) -> Option<Next> {
         ui.heading("Find someone by their real name");
-        ui.label("Vidocq searches the web for public profiles and pages with this name.");
+        ui.label(
+            "Vidocq searches the web for public profiles and pages with this name. A city, job or school helps to tell people with the same name apart. All three are optional.",
+        );
         let mut enter = false;
         let boxes = [
             ("", &mut self.name, "First and last name"),
-            ("", &mut self.detail, "City, job or school (if you know it)"),
+            ("City (optional)", &mut self.city, "e.g. Chicago"),
+            ("Job (optional)", &mut self.job, "e.g. nurse"),
             (
-                "School website (optional)",
+                "School (optional)",
                 &mut self.school,
-                "e.g. uic.edu",
+                "Name or website, e.g. uic.edu",
             ),
         ];
         for (label, text, hint) in boxes {
@@ -510,7 +585,7 @@ impl NamePage {
         let idea = show_ideas(ui, &self.name).map(Next::Search);
         let email = show_emails(ui, &self.name, &read_school(&self.school)).map(Next::Email);
         let venmo = show_venmo(ui, &self.name).map(Next::Search);
-        if let Ok(person) = Person::read(&self.name, "") {
+        if let Ok(person) = Person::read(&self.name, "", "", "") {
             pivots::show(ui, pivots::name(&person.name));
         }
         let mut relative = None;
@@ -575,7 +650,7 @@ fn show_seeds(ui: &mut egui::Ui, chosen: &mut Option<&'static Seed>) -> Option<S
 /// Usernames that the person may have. Returns the one that was clicked.
 fn show_ideas(ui: &mut egui::Ui, name: &str) -> Option<String> {
     // Not for an email address or half a name.
-    let person = Person::read(name, "").ok()?;
+    let person = Person::read(name, "", "", "").ok()?;
     let ideas = handle_ideas::ideas(&person.name);
     if ideas.is_empty() {
         return None;
@@ -602,7 +677,7 @@ fn show_ideas(ui: &mut egui::Ui, name: &str) -> Option<String> {
 /// Addresses that the person may have at the school. Returns the one that was clicked.
 fn show_emails(ui: &mut egui::Ui, name: &str, school: &str) -> Option<String> {
     // Not for an email address or half a name.
-    let person = Person::read(name, "").ok()?;
+    let person = Person::read(name, "", "", "").ok()?;
     let emails = handle_ideas::email_ideas(&person.name, school);
     if emails.is_empty() {
         return None;
@@ -628,7 +703,7 @@ fn show_emails(ui: &mut egui::Ui, name: &str, school: &str) -> Option<String> {
 /// Venmo usernames that the person may have. Returns the one that was clicked.
 fn show_venmo(ui: &mut egui::Ui, name: &str) -> Option<String> {
     // Not for an email address or half a name.
-    let person = Person::read(name, "").ok()?;
+    let person = Person::read(name, "", "", "").ok()?;
     let ideas = handle_ideas::venmo_ideas(&person.name);
     if ideas.is_empty() {
         return None;
@@ -688,11 +763,11 @@ fn show_answer(
         ui.heading(format!("Possible matches for {}", answer.person.name));
         ui.colored_label(
             super::caution_color(ui),
-            "Many people share a name. Open each one and compare the photo, city and job before you believe it.",
+            "Many people share a name. Open each one and compare the photo, city, job and school before you believe it.",
         );
     } else if !searching && answer.problem.is_none() {
         ui.heading(format!("Nothing found for {}", answer.person.name));
-        ui.label("Check the spelling, or try it without the city or job. Many people can't be found this way.");
+        ui.label("Check the spelling, or try it without the city, job or school. Many people can't be found this way.");
     }
     let (finders, rest): (Vec<_>, Vec<_>) = answer.matches.iter().partition(|found| found.finder);
     let (profiles, pages): (Vec<_>, Vec<_>) =
@@ -713,10 +788,13 @@ fn show_answer(
         for found in list {
             ui.group(|ui| {
                 ui.set_width(ui.available_width());
-                if found.detail {
+                for detail in &found.details {
+                    ui.colored_label(super::good_color(ui), format!("Also says \"{detail}\""));
+                }
+                if found.handle {
                     ui.colored_label(
                         super::good_color(ui),
-                        format!("Also says \"{}\"", answer.person.detail),
+                        format!("Also matches the username \"{}\"", answer.person.handle),
                     );
                 }
                 if answer.person.on_school_site(&found.hit.url) {
@@ -772,13 +850,13 @@ mod tests {
     use super::*;
 
     fn person(name: &str, detail: &str) -> Person {
-        Person::read(name, detail).unwrap()
+        Person::read(name, detail, "", "").unwrap()
     }
 
     #[test]
     fn a_first_and_last_name_is_needed() {
         for wrong in ["", " ", "sarah", "sarah@example.com", "sarah miller 92"] {
-            assert!(Person::read(wrong, "").is_err(), "{wrong}");
+            assert!(Person::read(wrong, "", "", "").is_err(), "{wrong}");
         }
         let sarah = person("  Sarah   \"Miller\" ", " Denver ");
         assert_eq!(sarah.name, "Sarah Miller");
@@ -849,8 +927,93 @@ mod tests {
         assert!(sarah.named_in("Sarah J. Miller"));
         assert!(!sarah.named_in("Sarah Millerson"));
         assert!(!sarah.named_in("Sarah Smith and Tom Miller"));
-        assert!(sarah.detail_in("Lives in Denver, Colorado"));
-        assert!(!person("Sarah Miller", "").detail_in("Denver"));
+        assert_eq!(sarah.details_in("Lives in Denver, Colorado"), ["Denver"]);
+        assert!(person("Sarah Miller", "").details_in("Denver").is_empty());
+    }
+
+    #[test]
+    fn city_job_and_school_are_searched_and_found_on_their_own() {
+        let sarah = Person::read("Sarah Miller", "Denver", "nurse", "Regis College").unwrap();
+        let queries = sarah.queries();
+        assert_eq!(queries.len(), 6);
+        assert_eq!(
+            [&queries[0], &queries[2], &queries[4]],
+            [
+                "\"Sarah Miller\" Denver",
+                "\"Sarah Miller\" nurse",
+                "\"Sarah Miller\" Regis College",
+            ]
+        );
+        assert_eq!(sarah.details_in("A nurse in Boston"), ["nurse"]);
+        assert_eq!(sarah.details_in("Denver"), ["Denver"]);
+        assert!(sarah.details_in("Boston College").is_empty());
+        let website = Person::read("Sarah Miller", "", "", "uic.edu").unwrap();
+        assert_eq!(website.school, "uic.edu");
+        assert!(website.details().next().is_none());
+        assert_eq!(website.queries().len(), 5);
+    }
+
+    fn found(person: Person, texts: &[&str]) -> Vec<(String, bool)> {
+        let mut answer = Answer {
+            person,
+            ..Answer::default()
+        };
+        let hits = texts.iter().enumerate().map(|(n, text)| Hit {
+            title: "Sarah Miller".into(),
+            url: format!("https://example.org/{n}"),
+            text: (*text).into(),
+            exact: false,
+        });
+        answer.add(hits.collect());
+        let matches = answer.matches.into_iter();
+        matches
+            .map(|found| (found.hit.text, found.handle))
+            .collect()
+    }
+
+    #[test]
+    fn pages_with_the_handle_come_first_among_equals() {
+        let texts = [
+            "Teacher",
+            "Goes by pixelfox",
+            "Denver",
+            "Denver, PixelFox_92",
+        ];
+        let mut sarah = person("Sarah Miller", "Denver");
+        let plain = found(sarah.clone(), &texts);
+        assert!(plain.iter().all(|(_, handle)| !handle));
+        assert_eq!(
+            plain.iter().map(|(text, _)| text).collect::<Vec<_>>(),
+            [texts[2], texts[3], texts[0], texts[1]]
+        );
+        sarah.handle = "pixelfox_92".into();
+        assert_eq!(
+            found(sarah, &texts),
+            [texts[3], texts[2], texts[1], texts[0]]
+                .map(|text| (text.to_owned(), text.to_lowercase().contains("pixelfox")))
+        );
+    }
+
+    #[test]
+    fn parts_of_a_handle_that_say_nothing_are_not_counted() {
+        let mut sarah = person("Sarah Miller", "");
+        for handle in ["sarah_miller", "sarah-x-92", ""] {
+            sarah.handle = handle.into();
+            assert!(!sarah.handle_in("Sarah Miller, x, 92"), "{handle}");
+        }
+        sarah.handle = "sarahCodes".into();
+        assert!(sarah.handle_in("She codes"));
+        assert!(sarah.handle_in("@sarahcodes"));
+        assert!(!sarah.handle_in("Sarah Miller"));
+    }
+
+    #[test]
+    fn the_handle_of_a_well_known_person_stays_with_their_name() {
+        let mut page = NamePage::default();
+        page.fill(&SEEDS[0]);
+        assert_eq!(page.person().unwrap().handle, SEEDS[0].handle);
+        page.name = "Sarah Miller".into();
+        assert!(page.person().unwrap().handle.is_empty());
     }
 
     #[test]
@@ -995,7 +1158,7 @@ mod tests {
             answer.matches[0].account,
             Some(("GitHub".into(), "sarahm".into()))
         );
-        assert!(answer.matches[0].detail);
+        assert_eq!(answer.matches[0].details, ["Denver"]);
         assert_eq!(
             answer.matches[1].hit.text,
             "Lives at 12 Old Oak Street, Boulder"
@@ -1051,7 +1214,8 @@ mod tests {
         let ctx = egui::Context::default();
         let mut page = NamePage {
             name: "Sarah Miller".into(),
-            detail: "Denver".into(),
+            city: "Denver".into(),
+            job: "nurse".into(),
             school: "uic.edu".into(),
             ..NamePage::default()
         };
@@ -1059,8 +1223,8 @@ mod tests {
         assert!(click(&ctx, &mut page, &title).is_none());
         assert!(click(&ctx, &mut page, "Hasan Piker").is_none());
         assert_eq!(
-            Person::read(&page.name, &page.detail),
-            Ok(person("Hasan Piker", ""))
+            (&*page.name, &*page.city, &*page.job),
+            ("Hasan Piker", "", "")
         );
         assert!(page.school.is_empty() && page.search.is_none());
         let next = click(&ctx, &mut page, "hasanabi");
@@ -1079,7 +1243,7 @@ mod tests {
     fn live_name_search_finds_a_public_figure() {
         let mut page = NamePage {
             name: "Tim Berners-Lee".into(),
-            detail: "Oxford".into(),
+            city: "Oxford".into(),
             ..NamePage::default()
         };
         page.start(&egui::Context::default());
@@ -1090,7 +1254,7 @@ mod tests {
         }
         let answer = page.answer.unwrap();
         for found in &answer.matches {
-            println!("{} {:?} {}", found.detail, found.account, found.hit.url);
+            println!("{:?} {:?} {}", found.details, found.account, found.hit.url);
         }
         println!("problem: {:?}", answer.problem);
         assert!(answer.matches.len() > 3);
