@@ -59,6 +59,16 @@ fn summarize(bytes: &[u8]) -> Option<(String, String)> {
     imageops::overlay(&mut flat, &picture, 0, 0);
     let flat = DynamicImage::ImageRgba8(flat);
 
+    let look = fingerprint(&flat)?;
+    let mut small = Cursor::new(Vec::new());
+    flat.resize_to_fill(SMALL_SIDE, SMALL_SIDE, imageops::FilterType::Triangle)
+        .to_rgb8()
+        .write_to(&mut small, image::ImageFormat::Jpeg)
+        .ok()?;
+    Some((look, STANDARD.encode(small.into_inner())))
+}
+
+fn fingerprint(flat: &DynamicImage) -> Option<String> {
     let gray = flat
         .resize_exact(9, 9, imageops::FilterType::Triangle)
         .to_luma8();
@@ -78,17 +88,38 @@ fn summarize(bytes: &[u8]) -> Option<(String, String)> {
             look = look << 1 | u128::from(here > gray.get_pixel(x, y + 1)[0]);
         }
     }
-    let mut small = Cursor::new(Vec::new());
-    flat.resize_to_fill(SMALL_SIDE, SMALL_SIDE, imageops::FilterType::Triangle)
-        .to_rgb8()
-        .write_to(&mut small, image::ImageFormat::Jpeg)
-        .ok()?;
     let average = flat
         .resize_exact(1, 1, imageops::FilterType::Triangle)
         .to_rgb8();
     let [red, green, blue] = average.get_pixel(0, 0).0;
-    let look = format!("{look:032x}{red:02x}{green:02x}{blue:02x}");
-    Some((look, STANDARD.encode(small.into_inner())))
+    Some(format!("{look:032x}{red:02x}{green:02x}{blue:02x}"))
+}
+
+/// Whether one small copy shows the middle of the other. For use when `same_look` fails.
+pub fn cropped_look_match(first_small: &str, second_small: &str) -> bool {
+    let open = |small| {
+        let (size, raw) = pixels(small)?;
+        RgbaImage::from_raw(size[0] as u32, size[1] as u32, raw).map(DynamicImage::ImageRgba8)
+    };
+    let (Some(first), Some(second)) = (open(first_small), open(second_small)) else {
+        return false;
+    };
+    // shortcut: only center crops at these sizes, try a sliding window if users report offset crops.
+    let within = |whole: &DynamicImage, other: &DynamicImage| {
+        let Some(wanted) = fingerprint(other) else {
+            return false;
+        };
+        [100, 90, 80, 70].into_iter().any(|percent| {
+            let (width, height) = (
+                whole.width() * percent / 100,
+                whole.height() * percent / 100,
+            );
+            let (x, y) = ((whole.width() - width) / 2, (whole.height() - height) / 2);
+            fingerprint(&whole.crop_imm(x, y, width, height))
+                .is_some_and(|look| same_look(&look, &wanted))
+        })
+    };
+    within(&first, &second) || within(&second, &first)
 }
 
 pub fn same_look(first: &str, second: &str) -> bool {
@@ -151,6 +182,27 @@ mod tests {
             ));
         }
         assert!(!same_look("", ""));
+    }
+
+    #[test]
+    fn center_crops_match_and_different_pictures_do_not() {
+        let original = drawing(1, 400, image::ImageFormat::Png);
+        let mut cropped = Cursor::new(Vec::new());
+        decode(&original)
+            .unwrap()
+            .crop_imm(40, 40, 320, 320)
+            .write_to(&mut cropped, image::ImageFormat::Png)
+            .unwrap();
+        let (look, small) = summarize(&original).unwrap();
+        let (cropped_look, cropped_small) = summarize(&cropped.into_inner()).unwrap();
+        assert!(!same_look(&look, &cropped_look));
+        assert!(cropped_look_match(&small, &cropped_small));
+        assert!(cropped_look_match(&cropped_small, &small));
+        for seed in 2..8 {
+            assert!(!cropped_look_match(&sample(seed).1, &small));
+            assert!(!cropped_look_match(&sample(seed).1, &cropped_small));
+        }
+        assert!(!cropped_look_match("", ""));
     }
 
     #[test]

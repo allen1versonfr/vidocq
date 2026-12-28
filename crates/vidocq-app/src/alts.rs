@@ -468,12 +468,16 @@ pub fn rank(evidence: &Evidence) -> Vec<Candidate> {
                 let same_site = main_key.0 == own_key.0;
                 let hash = |row: &Value| row["profile"]["picture"]["hash"].clone();
                 let (first, second) = (hash(&all[main]), hash(row));
+                let small = |row: &Value| row["profile"]["picture"]["small"].clone();
                 if pictures.contains(&(main_key.clone(), own_key.clone()))
                     || same_site
-                        && picture::same_look(
+                        && (picture::same_look(
                             first.as_str().unwrap_or_default(),
                             second.as_str().unwrap_or_default(),
-                        )
+                        ) || picture::cropped_look_match(
+                            small(&all[main]).as_str().unwrap_or_default(),
+                            small(row).as_str().unwrap_or_default(),
+                        ))
                 {
                     if same_site {
                         let why = format!(
