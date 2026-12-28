@@ -30,6 +30,7 @@ Each match shows what the profile says about itself, such as a picture, name, bi
 - **Save proof** saves exactly what the site answered when the account was found. Vidocq keeps its SHA-256 fingerprint and refuses to save a copy that no longer matches it. The report lists the fingerprint too, so keep a report somewhere else if you may need to show later that nothing was changed.
 - **Save report** makes one web page with the matches, notes, times and failed checks. It loads nothing from the internet. **Save as…** writes spreadsheets or raw data; formula-like cells are escaped.
 - **Export dossier** on a person's page makes a client-ready web page: identity details, accounts, findings and saved pictures, with sources, times and Confirmed, Found or Inferred labels.
+- **Hide before sharing** on a person's page redacts **Export dossier** and **Save report**: the name becomes Subject, handles become Account 1, Account 2 and so on, and you can also black out faces, notes, local paths and web links. The saved data is unchanged.
 
 Matches appear while the search is still running. If you stop it, finished checks are kept and the rest are listed as not checked.
 

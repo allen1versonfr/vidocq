@@ -8,7 +8,9 @@ use rusqlite::Connection;
 use crate::{
     changes, clock, dialogs, export,
     history::{self, Case, Kind, Lookup, Summary},
-    lookup, report, results, username_web,
+    lookup,
+    redact::{self, Redaction},
+    report, results, username_web,
 };
 
 pub enum Action {
@@ -58,6 +60,7 @@ pub fn save_report(
     notes: &str,
     searches: &[(i64, String)],
     lookups: &[&Lookup],
+    hide: Option<(&history::Person, &Redaction)>,
 ) -> Option<String> {
     let sections: Result<Vec<_>, _> = searches
         .iter()
@@ -77,7 +80,16 @@ pub fn save_report(
     };
     let made = clock::now().replace('T', " ").replace('Z', " UTC");
     let page = report::page(title, notes, &made, &sections, &lookups);
-    let path = match dialogs::save("Report (web page)", "html", title)? {
+    let (page, title) = match hide {
+        Some((person, hide)) => {
+            match redact::apply(database, person, hide, page, title.to_owned()) {
+                Ok(redacted) => redacted,
+                Err(error) => return Some(error),
+            }
+        }
+        None => (page, title.to_owned()),
+    };
+    let path = match dialogs::save("Report (web page)", "html", &title)? {
         Ok(path) => path,
         Err(error) => return Some(error),
     };
@@ -239,6 +251,7 @@ impl LibraryPanel {
                     &case.notes,
                     &searches,
                     lookups,
+                    None,
                 ) {
                     *status = message;
                 }

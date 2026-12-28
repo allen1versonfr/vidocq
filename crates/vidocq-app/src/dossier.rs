@@ -14,6 +14,7 @@ use crate::{
     leads::{self, Trust},
     library, lookup, media, old_pictures,
     people::{self, Member},
+    redact::{self, Redaction},
     report::{anchor, escape},
     results, sites,
 };
@@ -493,13 +494,17 @@ pub fn page(
 }
 
 /// Asks for a place, writes the dossier there and opens it. Returns a message for the status bar.
-pub fn save(database: &Connection, person: &Person) -> Option<String> {
+pub fn save(database: &Connection, person: &Person, hide: &Redaction) -> Option<String> {
     let root = media::root();
     let page = match page(database, person, root.as_deref(), &clock::now()) {
         Ok(page) => page,
         Err(error) => return Some(error),
     };
     let title = format!("Vidocq dossier - {}", person.name);
+    let (page, title) = match redact::apply(database, person, hide, page, title) {
+        Ok(redacted) => redacted,
+        Err(error) => return Some(error),
+    };
     let path = match dialogs::save("Dossier (web page)", "html", &title)? {
         Ok(path) => path,
         Err(error) => return Some(error),

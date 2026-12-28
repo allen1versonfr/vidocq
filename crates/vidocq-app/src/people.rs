@@ -17,7 +17,9 @@ use crate::{
     leads::{self, Lead},
     library, lookup,
     phone::{self, Facts},
-    phone_lookup, phone_page, results, sites,
+    phone_lookup, phone_page,
+    redact::Redaction,
+    results, sites,
 };
 
 /// Something the user says belongs to a person.
@@ -354,6 +356,8 @@ pub struct PeoplePanel {
     /// Finished lookups of phone numbers and addresses.
     running: Option<mpsc::Receiver<Answer>>,
     alts: alts::AltsPanel,
+    /// What to leave out of exported files. The person on screen stays as saved.
+    redaction: Redaction,
 }
 
 impl Default for PeoplePanel {
@@ -369,6 +373,7 @@ impl Default for PeoplePanel {
             overview: None,
             running: None,
             alts: alts::AltsPanel::default(),
+            redaction: Redaction::default(),
         }
     }
 }
@@ -551,10 +556,11 @@ impl PeoplePanel {
             .button("Export dossier")
             .on_hover_text("Saves a report on this person as one web page, to give to a client.")
             .clicked()
-            && let Some(message) = dossier::save(database, &person)
+            && let Some(message) = dossier::save(database, &person, &self.redaction)
         {
             *status = message;
         }
+        self.redaction.show(ui);
         let mut members = match members(&person) {
             Ok(members) => members,
             Err(problem) => {
@@ -783,8 +789,9 @@ impl PeoplePanel {
                 .collect();
             let lookups: Vec<_> = lookups.iter().collect();
             let title = format!("Vidocq report - {}", person.name);
+            let hide = Some((person, &self.redaction));
             if let Some(message) =
-                library::save_report(database, &title, &notes, &searches, &lookups)
+                library::save_report(database, &title, &notes, &searches, &lookups, hide)
             {
                 *status = message;
             }

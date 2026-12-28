@@ -152,6 +152,11 @@ fn encode(session: &mut Session, img: &RgbImage, points: Points) -> ort::Result<
 }
 
 impl Models {
+    pub(super) fn boxes(&mut self, img: &RgbImage) -> Option<Vec<[f32; 4]>> {
+        let faces = detect(&mut self.detector, img).ok()?;
+        Some(faces.into_iter().map(|face| face.bounds).collect())
+    }
+
     pub(super) fn embeddings(
         &mut self,
         img: &RgbImage,

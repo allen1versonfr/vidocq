@@ -73,6 +73,7 @@ mod platforms;
 mod posts;
 mod posts_page;
 mod profile_details;
+mod redact;
 mod reliability;
 mod report;
 mod results;

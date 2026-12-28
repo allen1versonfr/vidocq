@@ -788,7 +788,9 @@ impl<R: Report> Card<R> {
             let button = egui::Button::new("Save report");
             if ui.add_enabled(!busy, button).clicked() {
                 let title = format!("Vidocq report - {}", lookup.name);
-                if let Some(message) = library::save_report(database, &title, "", &[], &[lookup]) {
+                if let Some(message) =
+                    library::save_report(database, &title, "", &[], &[lookup], None)
+                {
                     *status = message;
                 }
             }

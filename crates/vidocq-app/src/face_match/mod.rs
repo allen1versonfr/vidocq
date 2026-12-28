@@ -159,9 +159,36 @@ fn collect(root: &Path, progress: &Progress) -> Result<(Vec<PathBuf>, usize), St
     Ok((files, skipped))
 }
 
+/// The SCRFD detector, only when Face match already downloaded it: an export never downloads.
+pub struct Detector(inference::Models);
+
+impl Detector {
+    pub fn installed() -> Option<Self> {
+        let dir = media::root()?.with_file_name("faces");
+        let files = [
+            "onnxruntime-1.23.2.dll",
+            "scrfd_10g_bnkps.onnx",
+            "glintr100.onnx",
+        ];
+        if !files.iter().all(|file| dir.join(file).is_file()) {
+            return None;
+        }
+        models::load(&dir, &Progress::default()).ok().map(Self)
+    }
+
+    /// Left, top, right and bottom of each face.
+    pub fn faces(&mut self, image: &RgbImage) -> Option<Vec<[f32; 4]>> {
+        self.0.boxes(image)
+    }
+}
+
 fn read(path: &Path) -> Option<RgbImage> {
-    let mut reader = image::ImageReader::open(path)
-        .ok()?
+    decode(&fs::read(path).ok()?)
+}
+
+/// Turned upright, as the camera meant it.
+pub fn decode(bytes: &[u8]) -> Option<RgbImage> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
     let mut limits = image::Limits::default();
