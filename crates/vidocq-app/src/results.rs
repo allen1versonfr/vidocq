@@ -89,6 +89,10 @@ fn matches_filter(row: &Value, filter: &str) -> bool {
 /// Something the reviewer asked for that needs the network or another page.
 pub enum Action {
     Retry,
+    /// Ask again for this one check.
+    RetryOne(Value),
+    /// Open this page in a browser window for the user to look at.
+    Open(String),
     /// Run the same search again and show what changed.
     Repeat,
     /// Put this search on the watch list, or take it off.
@@ -1052,24 +1056,45 @@ impl ResultsPanel {
                                 for check in failed {
                                     ui.label(text(check, "platform"));
                                     ui.label(text(check, "username"));
-                                    if investigation::window_helps(check) {
-                                        let button = egui::Button::new("Check in a window").small();
-                                        let clicked = ui
-                                            .add_enabled(!busy, button)
-                                            .on_hover_text(
-                                                "Opens the page in a browser window, where you can answer \
-                                                 if the site asks whether you are a person.",
-                                            )
-                                            .clicked();
-                                        if clicked {
-                                            action = Some(Action::Window(
-                                                text(check, "platform").into(),
-                                                text(check, "username").into(),
-                                            ));
+                                    ui.horizontal(|ui| {
+                                        if investigation::retryable(check) {
+                                            let button = egui::Button::new("Retry").small();
+                                            if ui.add_enabled(!busy, button).clicked() {
+                                                action = Some(Action::RetryOne(check.clone()));
+                                            }
                                         }
-                                    } else {
-                                        ui.label("");
-                                    }
+                                        if investigation::window_helps(check) {
+                                            let button =
+                                                egui::Button::new("Check in a window").small();
+                                            let clicked = ui
+                                                .add_enabled(!busy, button)
+                                                .on_hover_text(
+                                                    "Opens the page in a browser window, where you \
+                                                     can answer if the site asks whether you are a \
+                                                     person.",
+                                                )
+                                                .clicked();
+                                            if clicked {
+                                                action = Some(Action::Window(
+                                                    text(check, "platform").into(),
+                                                    text(check, "username").into(),
+                                                ));
+                                            }
+                                        } else if let Some(page) =
+                                            investigation::page_to_open(check)
+                                        {
+                                            let clicked = ui
+                                                .small_button("Open in browser window")
+                                                .on_hover_text(
+                                                    "Opens the page for you to look at. Vidocq \
+                                                     does not read what it shows.",
+                                                )
+                                                .clicked();
+                                            if clicked {
+                                                action = Some(Action::Open(page));
+                                            }
+                                        }
+                                    });
                                     let mut reason = investigation::describe(check).to_owned();
                                     if let Some(wait) = check["retry_after_seconds"].as_u64() {
                                         reason.push_str(&format!(

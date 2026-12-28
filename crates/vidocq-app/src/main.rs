@@ -862,6 +862,26 @@ impl App {
         }
     }
 
+    fn retry_one(&mut self, ctx: &egui::Context, check: serde_json::Value) {
+        let checks = [check];
+        let engines: Vec<_> = investigation::retry_jobs(&checks, self.timeout, None)
+            .iter()
+            .map(|job| job.engine)
+            .collect();
+        let calibration = match self.calibration(&engines) {
+            Ok(calibration) => calibration,
+            Err(problem) => return self.status = problem,
+        };
+        let jobs = investigation::retry_jobs(&checks, self.timeout, calibration.as_ref());
+        if jobs.is_empty() {
+            self.status = "Vidocq no longer asks this site.".into();
+            return;
+        }
+        let record = self.results.record();
+        let (query, filed) = (self.results.query().to_owned(), self.results.filed());
+        self.launch(ctx, jobs, query, Target::Existing(record), filed);
+    }
+
     /// Says why when nothing was started. The web is only searched when `web` is set.
     fn try_again(
         &mut self,
@@ -1451,6 +1471,12 @@ impl App {
                     .show(ui, self.db.as_ref(), busy, watched, &mut self.status)
                 {
                     Some(results::Action::Retry) => self.ask_again(ctx, false),
+                    Some(results::Action::RetryOne(check)) => self.retry_one(ctx, check),
+                    Some(results::Action::Open(page)) => {
+                        if let Err(problem) = web::show_page(&page) {
+                            self.status = problem;
+                        }
+                    }
                     Some(results::Action::Repeat) => self.ask_again(ctx, true),
                     Some(results::Action::Watch) => self.toggle_watched(),
                     Some(results::Action::Follow(trail)) => match trail {

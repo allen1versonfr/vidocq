@@ -276,6 +276,31 @@ pub fn is_on_site(url: &str, site: &str) -> bool {
         .is_ok_and(|url| url.host_str().is_some_and(|host| belongs_to(host, site)))
 }
 
+/// Opens an ordinary window on this page with an empty temporary profile, and removes the
+/// profile when the user has closed it.
+// shortcut: a window still open when Vidocq quits leaves its profile in the temp folder.
+pub fn show_page(url: &str) -> Result<(), String> {
+    let program = find_browsers().into_iter().next();
+    let program = program.ok_or("No Microsoft Edge or Google Chrome was found.")?;
+    let profile = tempfile::Builder::new()
+        .prefix("vidocq-page-")
+        .tempdir()
+        .map_err(|error| error.to_string())?;
+    let folder = profile.path().to_owned();
+    let process =
+        start_program(&program, &folder, url, false).map_err(|error| error.to_string())?;
+    let mut browser = Browser {
+        program,
+        process,
+        away: true,
+        page: None,
+        profile: Some(profile),
+        kept: None,
+    };
+    thread::spawn(move || browser.wait_until_closed(&folder, &AtomicBool::new(false), None));
+    Ok(())
+}
+
 /// Edge comes with every Windows 10 and 11 computer. Chrome is the second choice.
 #[cfg(windows)]
 fn find_browsers() -> Vec<PathBuf> {
@@ -342,13 +367,22 @@ impl Browser {
         let folder = self.folder().ok_or(NOT_OPENED)?.to_owned();
         self.process =
             start_program(&self.program, &folder, url, false).map_err(|error| error.to_string())?;
+        self.wait_until_closed(&folder, cancel, Some(Duration::from_secs(300)))
+    }
+
+    fn wait_until_closed(
+        &mut self,
+        folder: &Path,
+        cancel: &AtomicBool,
+        limit: Option<Duration>,
+    ) -> Result<(), String> {
         let began = Instant::now();
         let mut gone = 0;
         // The program may hand over to another one and end, but the profile stays in use.
         while gone < 4 {
             let problem = if cancel.load(Ordering::Relaxed) {
                 Some("You stopped it")
-            } else if began.elapsed() > Duration::from_secs(300) {
+            } else if limit.is_some_and(|limit| began.elapsed() > limit) {
                 Some("The question in the browser window was not answered")
             } else {
                 None
@@ -360,7 +394,7 @@ impl Browser {
             }
             let ended = !matches!(self.process.try_wait(), Ok(None));
             let waits = began.elapsed() < Duration::from_secs(3);
-            gone = if ended && !waits && !in_use(&folder) {
+            gone = if ended && !waits && !in_use(folder) {
                 gone + 1
             } else {
                 0

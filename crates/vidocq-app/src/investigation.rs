@@ -127,6 +127,13 @@ pub fn window_helps(check: &Value) -> bool {
         && crate::sites::find(text(check, "platform")).is_some_and(|site| site.windowed())
 }
 
+/// The profile page of a check, for the user to look at. Only known for sites in Vidocq's list.
+pub fn page_to_open(check: &Value) -> Option<String> {
+    let site = crate::sites::find(text(check, "platform"))?;
+    let username = site.full_name(text(check, "username"));
+    site.valid(&username).then(|| site.profile(&username))
+}
+
 /// Whether asking again could give a different answer.
 pub fn retryable(check: &Value) -> bool {
     unanswered(check)
@@ -596,6 +603,20 @@ mod tests {
         assert!(repeat_jobs(&sherlock, 5, None).is_empty());
         let native = [check("native", "Reddit", "a", "match")];
         assert_eq!(repeat_jobs(&native, 5, None).len(), 1);
+    }
+
+    #[test]
+    fn one_failed_site_can_be_retried_and_opened() {
+        let failed = check("native", "GitHub", "fixture", "request_timeout");
+        let jobs = retry_jobs(std::slice::from_ref(&failed), 5, None);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].request.platforms, ["GitHub"]);
+        assert_eq!(describe(&failed), "The site took too long to answer");
+        assert_eq!(page_to_open(&failed).unwrap(), "https://github.com/fixture");
+        let unknown = check("sherlock", "Not a platform", "fixture", "blocked");
+        assert_eq!(page_to_open(&unknown), None);
+        let dots = check("native", "GitHub", "..", "blocked");
+        assert_eq!(page_to_open(&dots), None);
     }
 
     #[test]
