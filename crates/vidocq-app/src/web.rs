@@ -718,7 +718,12 @@ fn start_program(
     let mut command = Command::new(program);
     if steered {
         // Port 0 lets the browser pick a free one. It only listens on this computer.
-        command.arg("--remote-debugging-port=0");
+        command.args([
+            "--remote-debugging-port=0",
+            // Without this the page sees `navigator.webdriver` as true, and TikTok
+            // answers "This browser may not be secure" on its sign-in page.
+            "--disable-blink-features=AutomationControlled",
+        ]);
     }
     command
         .arg(format!("--user-data-dir={}", folder.display()))
