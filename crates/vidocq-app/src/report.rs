@@ -70,8 +70,9 @@ pub fn page(
          <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; \
          img-src data:; style-src 'unsafe-inline'\"><title>{0}</title><style>{STYLE}</style>\
          </head><body><h1>{0}</h1><p class=\"soft\">Made with Vidocq {1} on {2}</p>\
-         <p><b>How to read this:</b> \"Found\" means an account with that name exists on the site. \
-         It does not prove who owns it.</p>",
+         <p><b>How to read this:</b> \"Found\" means a site or page shows it, such as an account \
+         with that name. It does not prove who owns it. \"Confirmed\" means another matched \
+         account links to it or names it. \"Inferred\" is a guess.</p>",
         escape(title),
         env!("CARGO_PKG_VERSION"),
         escape(made)
@@ -122,7 +123,7 @@ fn push_section(out: &mut String, section: &Section) {
     if !section.changes.is_empty() {
         *out += "<h3>What changed since the search before</h3><ul>";
         for change in &section.changes {
-            *out += &format!("<li>{}</li>", escape(&change.text));
+            *out += &format!("<li>{} <i>Found</i></li>", escape(&change.text));
         }
         *out += "</ul>";
     }
@@ -158,7 +159,8 @@ fn push_hits(out: &mut String, hits: &[Hit]) {
         }
         for hit in list {
             *out += &format!(
-                "<p><b>{}</b> {}<br>{} (web page)</p>",
+                "<p><i>{}</i> <b>{}</b> {}<br>{} (web page)</p>",
+                leads::Trust::of_hit(hit.exact).word(),
                 escape(&hit.title),
                 escape(&hit.text),
                 anchor(&hit.url)
@@ -183,7 +185,7 @@ fn push_lookup(out: &mut String, lookup: &LookupSection) {
     *out += "<div class=\"card\"><h3>What public sources say</h3>";
     for owner in &listing.owners {
         *out += &format!(
-            "<p><b>{}</b> {}<br>{} ({})</p>",
+            "<p><i>Found</i> <b>{}</b> {}<br>{} ({})</p>",
             escape(&owner.name),
             escape(&owner.about),
             anchor(&owner.url),
@@ -192,7 +194,7 @@ fn push_lookup(out: &mut String, lookup: &LookupSection) {
     }
     for mention in &lookup.mentions {
         *out += &format!(
-            "<p><b>{}</b> mentions this in the profile or in the notes.</p>",
+            "<p><i>Found</i> <b>{}</b> mentions this in the profile or in the notes.</p>",
             escape(mention)
         );
     }
@@ -205,7 +207,10 @@ fn push_lookup(out: &mut String, lookup: &LookupSection) {
     }
     *out += "<p class=\"soft\">A listing can be out of date.</p></div><table>";
     for (label, value) in &lookup.rows {
-        *out += &format!("<tr><th>{label}</th><td>{}</td></tr>", escape(value));
+        *out += &format!(
+            "<tr><th>{label}</th><td>{}</td><td><i>Inferred</i></td></tr>",
+            escape(value)
+        );
     }
     *out += "</table>";
     for remark in &lookup.remarks {
@@ -254,9 +259,10 @@ fn push_match(
         anchor(text(profile, "url"))
     );
     let bio = ("Bio", text(details, "bio").to_owned());
+    let word = trust.word();
     for (label, value) in results::facts(details).into_iter().chain([bio]) {
         if !value.is_empty() {
-            *out += &format!("<br><b>{label}:</b> {}", escape(&value));
+            *out += &format!("<br><b>{label}:</b> {} <i>{word}</i>", escape(&value));
         }
     }
     let links: Vec<_> = details["links"]
@@ -267,19 +273,19 @@ fn push_match(
         .map(anchor)
         .collect();
     if !links.is_empty() {
-        *out += &format!("<br><b>Links:</b> {}", links.join(", "));
+        *out += &format!("<br><b>Links:</b> {} <i>{word}</i>", links.join(", "));
     }
     for (source, links) in results::found_links(details) {
         let links: Vec<_> = links.into_iter().map(anchor).collect();
         *out += &format!(
-            "<br><b>Links on</b> {}: {}",
+            "<br><b>Links on</b> {}: {} <i>{word}</i>",
             anchor(source),
             links.join(", ")
         );
     }
     if !clues.is_empty() {
         *out += &format!(
-            "<br><b>Same person as another account here?</b> {} (a hint, not proof): {}",
+            "<br><b>Same person as another account here?</b> {} (a hint, not proof): {} <i>Inferred</i>",
             if sign == leads::Sign::Strong {
                 "Strong sign"
             } else {
@@ -411,6 +417,13 @@ mod tests {
             "Less certain page",
             "https://github.com/fixture/page",
             "https://x.com/fixture",
+            "&lt;/script&gt; <i>Found</i>",
+            "&lt;/script&gt; <i>Confirmed</i>",
+            "a &amp; b <i>Found</i>",
+            "<i>Found</i> <b>&lt;script&gt;Forum",
+            "<i>Inferred</i> <b>Less certain page",
+            "<i>Found</i> <b>&lt;script&gt;Bakery",
+            "Washington D.C.</td><td><i>Inferred</i>",
         ] {
             assert!(page.contains(expected), "{expected}");
         }

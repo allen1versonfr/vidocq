@@ -17,6 +17,7 @@ use vidocq_core::{SearchRequest, normalize_username};
 use super::{
     Engine, SearchOutput, history,
     investigation::{self, Outcome},
+    leads::Trust,
     people, picture,
     results::{self, SavedPhotos, Saving},
     sites::{self, Site},
@@ -334,7 +335,9 @@ impl VscoPage {
                 if let Some(picture) = &answer.picture {
                     ui.image((picture.id(), egui::vec2(72.0, 72.0)));
                 }
-                ui.vertical(|ui| results::show_details(ui, &row["profile"]["details"]));
+                ui.vertical(|ui| {
+                    results::show_details(ui, &row["profile"]["details"], Trust::Found);
+                });
             });
             ui.horizontal_wrapped(|ui| {
                 let url = text(&row["profile"], "url");

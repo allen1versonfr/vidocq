@@ -584,8 +584,11 @@ impl PeoplePanel {
                     ui.label(member.describe());
                     if let Member::Account { url, lead, .. } = member {
                         ui.hyperlink_to("Open page", url);
-                        if *lead && ui.small_button("Belongs to this person").clicked() {
-                            settle = Some(index);
+                        if *lead {
+                            results::show_word(ui, leads::Trust::Inferred);
+                            if ui.small_button("Belongs to this person").clicked() {
+                                settle = Some(index);
+                            }
                         }
                     }
                     if ui.small_button("Remove").clicked() {

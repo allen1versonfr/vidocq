@@ -315,20 +315,20 @@ pub fn page(
             escape(&seen(row, searched))
         );
         let bio = ("Bio", text(details, "bio").to_owned());
-        for (label, value) in results::facts(details).into_iter().chain([bio]) {
+        for (name, value) in results::facts(details).into_iter().chain([bio]) {
             if !value.is_empty() {
-                out += &format!("<b>{label}:</b> {}<br>", escape(&value));
+                out += &format!("<b>{name}:</b> {} {label}<br>", escape(&value));
             }
         }
         for link in details["links"].as_array().into_iter().flatten() {
             if let Some(link) = link.as_str() {
-                out += &format!("<b>Link on the profile:</b> {}<br>", anchor(link));
+                out += &format!("<b>Link on the profile:</b> {} {label}<br>", anchor(link));
             }
         }
         for (source, links) in results::found_links(details) {
             let links: Vec<_> = links.into_iter().map(anchor).collect();
             out += &format!(
-                "<b>Links on</b> {}: {}<br>",
+                "<b>Links on</b> {}: {} {label}<br>",
                 anchor(source),
                 links.join(", ")
             );
@@ -378,15 +378,10 @@ pub fn page(
         }
         for hit in &search.web.hits {
             findings = true;
-            let trust = if hit.exact {
-                Trust::Found
-            } else {
-                Trust::Inferred
-            };
             out += &format!(
                 "<div class=\"card\">{} <b>{}</b><br>{}<br>Source: {}\
                  <p class=\"soft\">Web search of {}</p></div>",
-                badge(trust),
+                badge(Trust::of_hit(hit.exact)),
                 escape(&hit.title),
                 escape(&hit.text),
                 anchor(&hit.url),
@@ -420,14 +415,9 @@ pub fn page(
             );
         }
         for hit in &section.listing.web {
-            let trust = if hit.exact {
-                Trust::Found
-            } else {
-                Trust::Inferred
-            };
             out += &format!(
                 "<p>{} <b>{}</b> {}<br>Source: {} ({when})</p>",
-                badge(trust),
+                badge(Trust::of_hit(hit.exact)),
                 escape(&hit.title),
                 escape(&hit.text),
                 anchor(&hit.url)
@@ -547,7 +537,8 @@ mod tests {
         let row = |username: &str| {
             json!({"profile":{"platform":"github","username":username,
                 "url":format!("https://github.com/{username}"),
-                "details":{"display_name":"Fix <Ture>","email":"fix@example.org"}},
+                "details":{"display_name":"Fix <Ture>","email":"fix@example.org",
+                    "bio":format!("bio of {username}")}},
                 "evidence":[{"engine":"native","checked_at":"2025-01-02T03:04:05Z",
                     "proof":{"sha256":"abc123"}}]})
         };
@@ -587,6 +578,9 @@ mod tests {
             "https://example.org/p.png",
             "data:image/png;base64,",
             "abc123",
+            "bio of plain <span class=\"badge found\">Found</span>",
+            "bio of linked <span class=\"badge confirmed\">Confirmed</span>",
+            "bio of maybe <span class=\"badge inferred\">Inferred</span>",
             "GitHub / plain <span class=\"badge found\">Found</span>",
             "GitHub / linked <span class=\"badge confirmed\">Confirmed</span>",
             "GitHub / maybe <span class=\"badge inferred\">Inferred</span>",

@@ -1350,6 +1350,7 @@ fn show_leads(ui: &mut egui::Ui, leads: &[Trail], busy: bool) -> Option<Trail> {
     if !leads.is_empty() {
         ui.horizontal_wrapped(|ui| {
             ui.label("This profile mentions:");
+            show_word(ui, Trust::Inferred);
             for lead in leads {
                 let (label, help) = match lead {
                     Trail::Account(lead) => (
@@ -1396,22 +1397,23 @@ pub fn facts(details: &Value) -> Vec<(&'static str, String)> {
 }
 
 /// What the profile says about itself.
-pub fn show_details(ui: &mut egui::Ui, details: &Value) {
+pub fn show_details(ui: &mut egui::Ui, details: &Value, trust: Trust) {
+    let word = trust.word();
     let facts: Vec<_> = facts(details)
         .into_iter()
-        .map(|(label, value)| format!("{label}: {value}"))
+        .map(|(label, value)| format!("{label}: {value} ({word})"))
         .collect();
     if !facts.is_empty() {
         ui.add(egui::Label::new(facts.join("  ·  ")).wrap());
     }
     let bio = text(details, "bio");
     if !bio.is_empty() {
-        ui.add(egui::Label::new(format!("Bio: {bio}")).wrap());
+        ui.add(egui::Label::new(format!("Bio ({word}): {bio}")).wrap());
     }
     let links = details["links"].as_array();
     if let Some(links) = links.filter(|links| !links.is_empty()) {
         ui.horizontal_wrapped(|ui| {
-            ui.label("Links:");
+            ui.label(format!("Links ({word}):"));
             for link in links.iter().filter_map(Value::as_str) {
                 ui.hyperlink_to(link, link);
             }
@@ -1421,7 +1423,7 @@ pub fn show_details(ui: &mut egui::Ui, details: &Value) {
         ui.horizontal_wrapped(|ui| {
             ui.label("Links on");
             ui.hyperlink_to(source, source);
-            ui.label(":");
+            ui.label(format!("({word}):"));
             for link in links {
                 ui.hyperlink_to(link, link);
             }
@@ -1443,12 +1445,19 @@ pub fn found_links(details: &Value) -> Vec<(&str, Vec<&str>)> {
 }
 
 pub fn show_trust(ui: &mut egui::Ui, trust: Trust) {
-    let color = match trust {
+    ui.colored_label(trust_color(ui, trust), trust.label());
+}
+
+pub fn show_word(ui: &mut egui::Ui, trust: Trust) {
+    ui.colored_label(trust_color(ui, trust), trust.word());
+}
+
+fn trust_color(ui: &egui::Ui, trust: Trust) -> egui::Color32 {
+    match trust {
         Trust::Confirmed => super::good_color(ui),
         Trust::Inferred => super::caution_color(ui),
         Trust::Found => ui.visuals().weak_text_color(),
-    };
-    ui.colored_label(color, trust.label());
+    }
 }
 
 fn show_match(
@@ -1484,7 +1493,7 @@ fn show_match(
         }
     });
     show_trust(ui, trust);
-    show_details(ui, details);
+    show_details(ui, details, trust);
     if let Some((sign, clues)) = sign {
         ui.horizontal_wrapped(|ui| {
             ui.label("Same person as another account here?");
@@ -1508,6 +1517,7 @@ fn show_match(
             };
             ui.colored_label(color, label).on_hover_text(help);
             if !clues.is_empty() {
+                show_word(ui, Trust::Inferred);
                 ui.add(egui::Label::new(clues.join("  ·  ")).wrap());
             }
         });
@@ -1761,6 +1771,7 @@ pub fn show_change_list(ui: &mut egui::Ui, changes: &[Change]) {
         };
         ui.horizontal_wrapped(|ui| {
             ui.colored_label(color, word);
+            show_word(ui, Trust::Found);
             ui.label(&change.text);
         });
     }

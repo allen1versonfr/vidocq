@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 use crate::{
     address_lookup,
     history::{self, Kind, Lookup},
-    library, name_page, people, phone_lookup, report,
+    leads::Trust,
+    library, name_page, people, phone_lookup, report, results,
     search_box::{self, Glance},
     sources::{Listing, Owner},
     web::{self, Findings, Hit},
@@ -303,7 +304,10 @@ fn show_changes(ui: &mut egui::Ui, listing: &Listing, noun: &str) {
         Some(changes) => {
             ui.strong("What changed since last time");
             for change in changes {
-                ui.colored_label(super::caution_color(ui), change);
+                ui.horizontal_wrapped(|ui| {
+                    results::show_word(ui, Trust::Found);
+                    ui.colored_label(super::caution_color(ui), change);
+                });
             }
         }
     }
@@ -614,6 +618,7 @@ impl<R: Report> Card<R> {
                     super::good_color(ui),
                     egui::RichText::new(&owner.name).strong(),
                 );
+                results::show_word(ui, Trust::Found);
                 if !owner.about.is_empty() {
                     ui.label(&owner.about);
                 }
@@ -647,6 +652,7 @@ impl<R: Report> Card<R> {
                     super::good_color(ui),
                     egui::RichText::new(&mention.place).strong(),
                 );
+                results::show_word(ui, Trust::Found);
                 ui.label(format!("has this {noun} in the profile or in your notes."));
                 if ui.link("Open that search").clicked() {
                     *open = Some(mention.search);
@@ -672,7 +678,7 @@ impl<R: Report> Card<R> {
         ui.add_space(6.0);
         ui.strong(format!("About the {}", noun(R::KIND)));
         egui::Grid::new("lookup_facts")
-            .num_columns(2)
+            .num_columns(3)
             .show(ui, |ui| {
                 for (label, value) in report.rows() {
                     ui.label(label);
@@ -681,6 +687,7 @@ impl<R: Report> Card<R> {
                     } else {
                         ui.label(value);
                     }
+                    results::show_word(ui, Trust::Inferred);
                     ui.end_row();
                 }
             });
@@ -718,6 +725,7 @@ impl<R: Report> Card<R> {
                     super::good_color(ui),
                     egui::RichText::new(&hint.name).strong(),
                 );
+                results::show_word(ui, Trust::Inferred);
                 ui.weak(format!("looked up {}", hint.created));
                 if ui.link("Open").clicked() {
                     open = Some(hint.lookup);
@@ -902,7 +910,10 @@ fn pages(count: usize) -> String {
 }
 
 pub fn show_hit(ui: &mut egui::Ui, hit: &Hit) {
-    ui.hyperlink_to(&hit.title, &hit.url);
+    ui.horizontal_wrapped(|ui| {
+        results::show_word(ui, Trust::of_hit(hit.exact));
+        ui.hyperlink_to(&hit.title, &hit.url);
+    });
     let site = reqwest::Url::parse(&hit.url)
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned))

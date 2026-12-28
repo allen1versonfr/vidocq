@@ -6,7 +6,9 @@ use eframe::egui;
 use reqwest::Url;
 
 use crate::{
-    handle_ideas, lookup, pivots,
+    handle_ideas,
+    leads::Trust,
+    lookup, pivots, results,
     search_box::{self, Glance},
     seeds::{SEEDS, Seed},
     sites, variants,
@@ -661,6 +663,7 @@ fn show_ideas(ui: &mut egui::Ui, name: &str) -> Option<String> {
         .id_salt("handle_ideas")
         .default_open(true)
         .show(ui, |ui| {
+            results::show_word(ui, Trust::Inferred);
             ui.label("Guesses from the name. None of them is proof. Click one to search for it.");
             for idea in ideas {
                 ui.horizontal_wrapped(|ui| {
@@ -688,6 +691,7 @@ fn show_emails(ui: &mut egui::Ui, name: &str, school: &str) -> Option<String> {
         .id_salt("email_guesses")
         .default_open(true)
         .show(ui, |ui| {
+            results::show_word(ui, Trust::Inferred);
             ui.label(format!(
                 "Guesses at {school}. None of them is proof. Click one to check it on the Email page."
             ));
@@ -714,6 +718,7 @@ fn show_venmo(ui: &mut egui::Ui, name: &str) -> Option<String> {
         .id_salt("venmo_guesses")
         .default_open(true)
         .show(ui, |ui| {
+            results::show_word(ui, Trust::Inferred);
             ui.label("Venmo usernames are often the first and last name with a dash, sometimes with a number. Click one to search for it.");
             for idea in ideas {
                 if ui.link(&idea).clicked() {
@@ -740,6 +745,7 @@ fn show_related(ui: &mut egui::Ui, answer: &Answer, searching: bool) -> Option<S
     let mut wanted = None;
     ui.add_space(6.0);
     ui.strong(format!("Family or related names ({})", names.len()));
+    results::show_word(ui, Trust::Inferred);
     ui.weak("Names that people-finder sites list next to this person. They can be wrong or out of date. Click one to search it.");
     for name in names {
         // Like the button, so a click doesn't cut off a search that is still running.

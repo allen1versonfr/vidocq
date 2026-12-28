@@ -361,6 +361,20 @@ pub enum Trust {
 }
 
 impl Trust {
+    /// The label on a single finding. A profile detail takes the one of its account.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Found => "Found",
+            Self::Inferred => "Inferred",
+            Self::Confirmed => "Confirmed",
+        }
+    }
+
+    /// A web page that clearly shows what was looked up is found, any other is a guess.
+    pub fn of_hit(exact: bool) -> Self {
+        if exact { Self::Found } else { Self::Inferred }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Found => "Found by username",
